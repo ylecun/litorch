@@ -1,0 +1,330 @@
+;; LiTorch Object-Oriented GUI Library (backed by Qt 6)
+;;
+;; Because loading liblitorch_qt.so automatically installs a non-blocking REPL
+;; event hook, windows created from the interactive REPL are immediately live
+;; and reactive without blocking the prompt. In standalone scripts, call
+;; ((Application) 'run) at the end to keep the window open.
+
+(try qt-init
+     (catch _
+       (ffi-load-extension (or (resolve-load-path "build/liblitorch_qt.so")
+                               "build/liblitorch_qt.so"))))
+
+(qt-init)
+
+;; ==================== Application ====================
+
+(define-class Application ()
+  "Qt 6 application controller managing the GUI event loop."
+  (method (run)
+    "Enter the blocking Qt event loop until the last window closes."
+    (qt-run))
+  (method (quit)
+    "Request the Qt event loop to exit."
+    (qt-quit))
+  (method (process-events)
+    "Pump pending Qt GUI events immediately without blocking."
+    (qt-process-events)))
+
+;; ==================== Layouts ====================
+
+(define-class Layout ()
+  "Base layout manager arranging child Widgets and nested Layouts."
+  (fields handle (items '()))
+  (method (add item . rest)
+    "Add a Widget or nested Layout with an optional stretch factor."
+    (let ((stretch (if (null? rest) 0 (car rest))))
+      (setq items (cons item items))
+      (cond ((is-a? item Widget)
+             (qt-layout-add-widget! handle (item 'handle) stretch))
+            ((is-a? item Layout)
+             (qt-layout-add-layout! handle (item 'handle) stretch))
+            (else
+             (error "Layout.add: expected Widget or Layout, got" item)))
+      self))
+  (method (add-stretch . rest)
+    "Insert an expanding spacer with optional stretch weight (default 1)."
+    (let ((s (if (null? rest) 1 (car rest))))
+      (qt-layout-add-stretch! handle s)
+      self))
+  (method (set-spacing! px)
+    "Set spacing in pixels between child items."
+    (qt-layout-set-spacing! handle px)
+    self)
+  (method (set-margins! . args)
+    "Set outer margins: (set-margins! all) or (set-margins! left top right bottom)."
+    (apply qt-layout-set-margins! handle args)
+    self))
+
+(define-class VBox (Layout)
+  "Vertical box layout stacking widgets top-to-bottom."
+  (constructor widgets
+    "Create a VBox, optionally adding initial widgets/layouts."
+    (setq handle (qt-vbox-new))
+    (for-each (lambda (w) (self 'add w)) widgets)))
+
+(define-class HBox (Layout)
+  "Horizontal box layout arranging widgets left-to-right."
+  (constructor widgets
+    "Create an HBox, optionally adding initial widgets/layouts."
+    (setq handle (qt-hbox-new))
+    (for-each (lambda (w) (self 'add w)) widgets)))
+
+(define-class Grid (Layout)
+  "2D grid layout placing widgets at explicit (row col [row-span col-span]) cells."
+  (constructor ()
+    "Create an empty Grid layout."
+    (setq handle (qt-grid-new)))
+  (method (add-at widget row col . rest)
+    "Place widget at grid cell (row, col) with optional row-span and col-span."
+    (setq items (cons widget items))
+    (let ((rspan (if (>= (length rest) 1) (car rest) 1))
+          (cspan (if (>= (length rest) 2) (cadr rest) 1)))
+      (qt-grid-add-widget! handle (widget 'handle) row col rspan cspan)
+      self)))
+
+;; ==================== Base Widget & Window ====================
+
+(define-class Widget ()
+  "Base class for all Qt 6 GUI widgets."
+  (fields handle (layout-ref '()))
+  (constructor ()
+    "Create a generic container Widget."
+    (setq handle (qt-widget-new)))
+  (method (show) "Show this widget on screen." (qt-widget-show handle) self)
+  (method (hide) "Hide this widget." (qt-widget-hide handle) self)
+  (method (close) "Close this widget." (qt-widget-close handle))
+  (method (visible?) "Return #t if this widget is visible." (qt-widget-visible? handle))
+  (method (set-title! t) "Set the window title string." (qt-widget-set-title! handle t) self)
+  (method (title) "Return the window title string." (qt-widget-title handle))
+  (method (resize! w h) "Resize widget to (w, h) pixels." (qt-widget-resize! handle w h) self)
+  (method (width) "Return current width in pixels." (qt-widget-width handle))
+  (method (height) "Return current height in pixels." (qt-widget-height handle))
+  (method (set-min-size! w h) "Set minimum (width, height) in pixels." (qt-widget-set-min-size! handle w h) self)
+  (method (set-fixed-size! w h) "Fix widget size to (width, height) pixels." (qt-widget-set-fixed-size! handle w h) self)
+  (method (set-enabled! b) "Enable or disable user interaction." (qt-widget-set-enabled! handle b) self)
+  (method (enabled?) "Return #t if enabled." (qt-widget-enabled? handle))
+  (method (set-tooltip! s) "Set hover tooltip text." (qt-widget-set-tooltip! handle s) self)
+  (method (set-style! css) "Apply a Qt stylesheet (QSS) string." (qt-widget-set-style! handle css) self)
+  (method (set-layout! lay)
+    "Attach a Layout (VBox, HBox, Grid) to this widget."
+    (setq layout-ref lay)
+    (qt-widget-set-layout! handle (lay 'handle))
+    self)
+  (method (update!) "Schedule a repaint of this widget." (qt-widget-update! handle) self)
+  (method (set-focus!) "Give keyboard focus to this widget." (qt-widget-set-focus! handle) self))
+
+(define-class Window (Widget)
+  "Top-level application window with dialog helpers."
+  (constructor args
+    "Create a Window with optional (title) or (title width height)."
+    (setq handle (qt-widget-new))
+    (when (>= (length args) 1)
+      (qt-widget-set-title! handle (car args)))
+    (when (>= (length args) 3)
+      (qt-widget-resize! handle (cadr args) (caddr args))))
+  (method (message-box title text)
+    "Show an informational modal dialog."
+    (qt-message-box handle title text))
+  (method (open-file-dialog . args)
+    "Show a file open dialog, returning selected path string or ()."
+    (apply qt-file-dialog-open handle args))
+  (method (save-file-dialog . args)
+    "Show a file save dialog, returning selected path string or ()."
+    (apply qt-file-dialog-save handle args)))
+
+;; ==================== Standard Controls ====================
+
+(define-class Label (Widget)
+  "Non-editable text display widget."
+  (constructor args
+    "Create a Label with optional initial text."
+    (setq handle (apply qt-label-new args)))
+  (method (text) "Return label text." (qt-label-text handle))
+  (method (set-text! s) "Set label text." (qt-label-set-text! handle s) self))
+
+(define-class Button (Widget)
+  "Clickable push button with Scheme closure callback."
+  (constructor args
+    "Create a Button with optional caption text."
+    (setq handle (apply qt-button-new args)))
+  (method (text) "Return button caption." (qt-button-text handle))
+  (method (set-text! s) "Set button caption." (qt-button-set-text! handle s) self)
+  (method (on-click cb) "Register 0-arg callback (lambda () ...) invoked when clicked." (qt-button-on-click! handle cb) self)
+  (method (click!) "Programmatically trigger a button click." (qt-button-click! handle) self))
+
+(define-class LineEdit (Widget)
+  "Single-line text input field."
+  (constructor args
+    "Create a LineEdit with optional initial text."
+    (setq handle (apply qt-line-edit-new args)))
+  (method (text) "Return current input text." (qt-line-edit-text handle))
+  (method (set-text! s) "Set input text." (qt-line-edit-set-text! handle s) self)
+  (method (set-placeholder! s) "Set placeholder hint text." (qt-line-edit-set-placeholder! handle s) self)
+  (method (on-change cb) "Register (lambda (text) ...) called when text changes." (qt-line-edit-on-change! handle cb) self)
+  (method (on-return cb) "Register (lambda () ...) called when Return is pressed." (qt-line-edit-on-return! handle cb) self))
+
+(define-class TextEdit (Widget)
+  "Multi-line text editor or read-only log area."
+  (constructor args
+    "Create a TextEdit with optional initial text."
+    (setq handle (apply qt-text-edit-new args)))
+  (method (text) "Return full plain text content." (qt-text-edit-text handle))
+  (method (set-text! s) "Replace text content." (qt-text-edit-set-text! handle s) self)
+  (method (append! s) "Append a paragraph of text." (qt-text-edit-append! handle s) self)
+  (method (set-readonly! b) "Set read-only mode (#t or #f)." (qt-text-edit-set-readonly! handle b) self))
+
+(define-class CheckBox (Widget)
+  "Boolean toggle checkbox with label."
+  (constructor args
+    "Create a CheckBox with optional caption."
+    (setq handle (apply qt-checkbox-new args)))
+  (method (checked?) "Return #t if checked." (qt-checkbox-checked? handle))
+  (method (set-checked! b) "Set checked state (#t or #f)." (qt-checkbox-set-checked! handle b) self)
+  (method (on-toggle cb) "Register (lambda (checked?) ...) callback." (qt-checkbox-on-toggle! handle cb) self))
+
+(define-class Slider (Widget)
+  "Integer range slider widget."
+  (constructor args
+    "Create a Slider via (Slider lo hi [val]) or (Slider 'vertical)."
+    (if (and (>= (length args) 2) (number? (car args)))
+        (begin
+          (setq handle (qt-slider-new 'horizontal))
+          (qt-slider-set-range! handle (car args) (cadr args))
+          (when (>= (length args) 3)
+            (qt-slider-set-value! handle (caddr args))))
+        (setq handle (apply qt-slider-new args))))
+  (method (set-range! lo hi) "Set minimum and maximum integer values." (qt-slider-set-range! handle lo hi) self)
+  (method (value) "Return current slider integer value." (qt-slider-value handle))
+  (method (set-value! v) "Set current slider value." (qt-slider-set-value! handle v) self)
+  (method (on-change cb) "Register (lambda (val) ...) callback." (qt-slider-on-change! handle cb) self))
+
+(define-class SpinBox (Widget)
+  "Floating-point numeric spinbox input."
+  (constructor args
+    "Create a SpinBox with optional (lo hi [val])."
+    (setq handle (qt-spinbox-new))
+    (when (>= (length args) 2)
+      (qt-spinbox-set-range! handle (car args) (cadr args)))
+    (when (>= (length args) 3)
+      (qt-spinbox-set-value! handle (caddr args))))
+  (method (set-range! lo hi) "Set numeric range [lo, hi]." (qt-spinbox-set-range! handle lo hi) self)
+  (method (set-step! s) "Set single-step increment." (qt-spinbox-set-step! handle s) self)
+  (method (set-decimals! n) "Set number of displayed decimal places." (qt-spinbox-set-decimals! handle n) self)
+  (method (value) "Return current float value." (qt-spinbox-value handle))
+  (method (set-value! v) "Set current value." (qt-spinbox-set-value! handle v) self)
+  (method (on-change cb) "Register (lambda (val) ...) callback." (qt-spinbox-on-change! handle cb) self))
+
+(define-class ProgressBar (Widget)
+  "Progress bar indicator widget."
+  (constructor args
+    "Create a ProgressBar with optional (lo hi)."
+    (setq handle (qt-progress-new))
+    (when (>= (length args) 2)
+      (qt-progress-set-range! handle (car args) (cadr args))))
+  (method (set-range! lo hi) "Set min/max range." (qt-progress-set-range! handle lo hi) self)
+  (method (value) "Return current progress integer." (qt-progress-value handle))
+  (method (set-value! v) "Set current progress integer." (qt-progress-set-value! handle v) self))
+
+(define-class ComboBox (Widget)
+  "Drop-down selection list widget."
+  (constructor items
+    "Create a ComboBox populated with optional initial items."
+    (setq handle (qt-combo-new))
+    (for-each (lambda (it) (qt-combo-add-item! handle it)) items))
+  (method (add-item! s) "Append one item string." (qt-combo-add-item! handle s) self)
+  (method (add-items! lst)
+    "Append a list of item strings."
+    (for-each (lambda (it) (qt-combo-add-item! handle it)) lst)
+    self)
+  (method (current-index) "Return selected 0-based index." (qt-combo-current-index handle))
+  (method (current-text) "Return selected item text." (qt-combo-current-text handle))
+  (method (set-current-index! i) "Select item by index." (qt-combo-set-current-index! handle i) self)
+  (method (on-change cb) "Register (lambda (idx text) ...) callback." (qt-combo-on-change! handle cb) self))
+
+;; ==================== Canvas & PyTorch Tensor Viewer ====================
+
+(define-class Canvas (Widget)
+  "2D vector drawing surface and direct PyTorch Tensor image viewer with mouse/keyboard events."
+  (fields (buf-w 320) (buf-h 240))
+  (constructor args
+    "Create a Canvas with optional backing resolution (width height), default 320x240."
+    (let ((w (if (>= (length args) 1) (car args) 320))
+          (h (if (>= (length args) 2) (cadr args) 240)))
+      (setq buf-w w buf-h h handle (qt-canvas-new w h))))
+  (method (clear . args) "Fill canvas with color (default dark slate)." (apply qt-canvas-clear! handle args) self)
+  (method (draw-line x1 y1 x2 y2 . rest)
+    "Draw line segment from (x1,y1) to (x2,y2) with optional [color line-width]."
+    (apply qt-canvas-draw-line! handle x1 y1 x2 y2 rest) self)
+  (method (draw-rect x y w h . rest)
+    "Draw rectangle at (x,y,w,h) with optional [fill-color stroke-color line-width]."
+    (apply qt-canvas-draw-rect! handle x y w h rest) self)
+  (method (draw-circle cx cy r . rest)
+    "Draw circle at (cx,cy) with radius r and optional [fill-color stroke-color line-width]."
+    (apply qt-canvas-draw-circle! handle cx cy r rest) self)
+  (method (draw-text x y txt . rest)
+    "Draw text at (x,y) with optional [color point-size]."
+    (apply qt-canvas-draw-text! handle x y txt rest) self)
+  (method (draw-polyline pts . rest)
+    "Draw connected line segments through '((x y) ...) with optional [color line-width]."
+    (apply qt-canvas-draw-polyline! handle pts rest) self)
+  (method (draw-polygon pts . rest)
+    "Draw filled/stroked polygon through '((x y) ...) with optional [fill stroke line-width]."
+    (apply qt-canvas-draw-polygon! handle pts rest) self)
+  (method (set-tensor! t . rest)
+    "Render a PyTorch Tensor ([H,W], [H,W,3], or [3,H,W]) onto the canvas; optional [auto-scale?]."
+    (apply qt-canvas-set-tensor! handle t rest) self)
+  (method (save! path) "Save canvas image to PNG/image file path." (qt-canvas-save! handle path))
+  (method (on-mouse-press cb) "Register (lambda (x y button) ...) mouse press handler." (qt-canvas-on-mouse-press! handle cb) self)
+  (method (on-mouse-move cb) "Register (lambda (x y buttons) ...) mouse move handler." (qt-canvas-on-mouse-move! handle cb) self)
+  (method (on-mouse-release cb) "Register (lambda (x y button) ...) mouse release handler." (qt-canvas-on-mouse-release! handle cb) self)
+  (method (on-key-press cb) "Register (lambda (key-sym) ...) keyboard press handler." (qt-canvas-on-key-press! handle cb) self)
+  (method (on-key-release cb) "Register (lambda (key-sym) ...) keyboard release handler." (qt-canvas-on-key-release! handle cb) self))
+
+;; Subclass of Canvas specialized for live 2D line plots (e.g. training loss curves)
+(define-class PlotCanvas (Canvas)
+  "Canvas subclass for auto-scaled 2D line plots (e.g. live loss curves or waveforms)."
+  (fields (bg "#181824") (grid-color "#303048"))
+  (constructor args
+    "Create a PlotCanvas with optional (width height)."
+    (apply super 'init args))
+  (method (plot! ys . rest)
+    "Plot numeric list ys with optional [color title]."
+    (let* ((color (if (>= (length rest) 1) (car rest) "#66e0ff"))
+           (title (if (>= (length rest) 2) (cadr rest) ""))
+           (n (length ys)))
+      (self 'clear bg)
+      (let ((pad-l 45) (pad-r 15) (pad-t 28) (pad-b 24))
+        (let ((pw (- buf-w pad-l pad-r))
+              (ph (- buf-h pad-t pad-b)))
+          (self 'draw-rect pad-l pad-t pw ph #f grid-color 1.0)
+          (when (> (string-length title) 0)
+            (self 'draw-text pad-l 18 title "#e0e0f0" 11))
+          (when (>= n 2)
+            (let* ((ymin (apply min ys))
+                   (ymax (apply max ys))
+                   (span (if (= ymax ymin) 1.0 (- ymax ymin)))
+                   (pts (let loop ((i 0) (rest-y ys) (acc '()))
+                          (if (null? rest-y)
+                              (reverse acc)
+                              (let ((px (+ pad-l (* (/ i (- n 1.0)) pw)))
+                                    (py (+ pad-t (- ph (* (/ (- (car rest-y) ymin) span) ph)))))
+                                (loop (+ i 1) (cdr rest-y) (cons (list px py) acc)))))))
+              (self 'draw-polyline pts color 2.0)
+              (self 'draw-text 4 (+ pad-t 10) (format "~a" ymax) "#9090b0" 8)
+              (self 'draw-text 4 (+ pad-t ph) (format "~a" ymin) "#9090b0" 8))))))
+    self))
+
+;; ==================== Timer ====================
+
+(define-class Timer ()
+  "Periodic or one-shot Qt timer firing a Scheme closure."
+  (fields handle)
+  (constructor ()
+    "Create a stopped Timer."
+    (setq handle (qt-timer-new)))
+  (method (start! ms) "Start timer firing every ms milliseconds." (qt-timer-start! handle ms) self)
+  (method (stop!) "Stop timer." (qt-timer-stop! handle) self)
+  (method (active?) "Return #t if timer is currently running." (qt-timer-active? handle))
+  (method (set-single-shot! b) "Set one-shot mode (#t) vs repeating (#f)." (qt-timer-set-single-shot! handle b) self)
+  (method (on-timeout cb) "Register 0-arg (lambda () ...) callback fired on each tick." (qt-timer-on-timeout! handle cb) self))

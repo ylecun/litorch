@@ -1,0 +1,840 @@
+#pragma once
+
+#include "gc.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace litorch {
+
+enum class ValKind : uint8_t {
+    Nil = 0,
+    Void,
+    Bool,
+    Int,
+    Float,
+    Char,
+    // Heap-allocated (RcObject*)
+    Symbol,
+    String,
+    Cons,
+    Vector,
+    Dict,
+    Env,
+    Closure,
+    Macro,
+    Builtin,
+    Tensor,
+    Optimizer,
+    Pointer,
+    FFILib,
+    FFIFunc,
+    FFICallback,
+    Class,
+    Instance,
+    Super,
+    Box,
+    Proto,
+    VmClosure,
+};
+
+class HeapObject;
+class SymbolObj;
+class StringObj;
+class ConsObj;
+class VectorObj;
+class DictObj;
+class EnvObj;
+class ClosureObj;
+class MacroObj;
+class BuiltinObj;
+class TensorObj;
+class OptimizerObj;
+class PointerObj;
+class FFILibObj;
+class FFIFuncObj;
+class FFICallbackObj;
+class ClassObj;
+class InstanceObj;
+class SuperObj;
+class BoxObj;
+class ProtoObj;
+class VmClosureObj;
+
+class Val;
+
+class LispError : public std::runtime_error {
+public:
+    explicit LispError(const std::string& msg) : std::runtime_error(msg) {}
+};
+
+class HeapObject : public RcObject {
+public:
+    explicit HeapObject(ValKind kind) : kind_(kind) {}
+    ValKind kind() const { return kind_; }
+
+    virtual std::string type_name() const = 0;
+    virtual std::string to_repr() const = 0;
+    virtual std::string to_display() const { return to_repr(); }
+    virtual bool equal_to(const HeapObject* other) const { return this == other; }
+
+private:
+    ValKind kind_;
+};
+
+// Lightweight 16-byte tagged Lisp value with automatic intrusive reference counting.
+class Val {
+public:
+    Val() : kind_(ValKind::Nil), i_(0) {}
+
+    static Val nil() { return Val(); }
+    static Val make_void() {
+        Val v;
+        v.kind_ = ValKind::Void;
+        return v;
+    }
+    static Val make_bool(bool b) {
+        Val v;
+        v.kind_ = ValKind::Bool;
+        v.b_ = b;
+        return v;
+    }
+    static Val make_int(int64_t n) {
+        Val v;
+        v.kind_ = ValKind::Int;
+        v.i_ = n;
+        return v;
+    }
+    static Val make_float(double d) {
+        Val v;
+        v.kind_ = ValKind::Float;
+        v.f_ = d;
+        return v;
+    }
+    static Val make_char(char c) {
+        Val v;
+        v.kind_ = ValKind::Char;
+        v.c_ = c;
+        return v;
+    }
+
+    // Adopt a freshly allocated HeapObject* (refcount already 1).
+    static Val adopt(HeapObject* obj) {
+        Val v;
+        v.kind_ = obj->kind();
+        v.obj_ = obj;
+        return v;
+    }
+
+    // Borrow an existing HeapObject* (increments refcount).
+    static Val borrow(HeapObject* obj) {
+        Val v;
+        v.kind_ = obj->kind();
+        v.obj_ = obj;
+        if (obj) obj->retain();
+        return v;
+    }
+
+    template <typename T>
+    static Val from_rc(const Rc<T>& rc) {
+        return borrow(rc.get());
+    }
+
+    template <typename T>
+    static Val from_rc(Rc<T>&& rc) {
+        return adopt(rc.detach());
+    }
+
+    Val(const Val& other) : kind_(other.kind_), i_(other.i_) {
+        if (is_heap() && obj_) {
+            obj_->retain();
+        }
+    }
+
+    Val(Val&& other) noexcept : kind_(other.kind_), i_(other.i_) {
+        other.kind_ = ValKind::Nil;
+        other.i_ = 0;
+    }
+
+    ~Val() {
+        if (is_heap() && obj_) {
+            obj_->release();
+        }
+    }
+
+    Val& operator=(const Val& other) {
+        if (this != &other) {
+            HeapObject* old = is_heap() ? obj_ : nullptr;
+            kind_ = other.kind_;
+            i_ = other.i_;
+            if (is_heap() && obj_) {
+                obj_->retain();
+            }
+            if (old) old->release();
+        }
+        return *this;
+    }
+
+    Val& operator=(Val&& other) noexcept {
+        if (this != &other) {
+            HeapObject* old = is_heap() ? obj_ : nullptr;
+            kind_ = other.kind_;
+            i_ = other.i_;
+            other.kind_ = ValKind::Nil;
+            other.i_ = 0;
+            if (old) old->release();
+        }
+        return *this;
+    }
+
+    inline void assign_int_nonheap(int64_t n) {
+        kind_ = ValKind::Int;
+        i_ = n;
+    }
+    inline void assign_float_nonheap(double d) {
+        kind_ = ValKind::Float;
+        f_ = d;
+    }
+    inline void assign_bool_nonheap(bool b) {
+        kind_ = ValKind::Bool;
+        b_ = b;
+    }
+    inline void copy_nonheap(const Val& other) {
+        kind_ = other.kind_;
+        i_ = other.i_;
+    }
+
+    inline ValKind kind() const { return kind_; }
+    inline bool is_heap() const { return static_cast<uint8_t>(kind_) >= static_cast<uint8_t>(ValKind::Symbol); }
+
+    inline bool is_nil() const { return kind_ == ValKind::Nil; }
+    inline bool is_void() const { return kind_ == ValKind::Void; }
+    inline bool is_bool() const { return kind_ == ValKind::Bool; }
+    inline bool is_int() const { return kind_ == ValKind::Int; }
+    inline bool is_float() const { return kind_ == ValKind::Float; }
+    inline bool is_number() const { return kind_ == ValKind::Int || kind_ == ValKind::Float; }
+    inline bool is_char() const { return kind_ == ValKind::Char; }
+    inline bool is_symbol() const { return kind_ == ValKind::Symbol; }
+    inline bool is_string() const { return kind_ == ValKind::String; }
+    inline bool is_cons() const { return kind_ == ValKind::Cons; }
+    inline bool is_vector() const { return kind_ == ValKind::Vector; }
+    inline bool is_dict() const { return kind_ == ValKind::Dict; }
+    inline bool is_env() const { return kind_ == ValKind::Env; }
+    inline bool is_closure() const { return kind_ == ValKind::Closure; }
+    inline bool is_macro() const { return kind_ == ValKind::Macro; }
+    inline bool is_builtin() const { return kind_ == ValKind::Builtin; }
+    inline bool is_tensor() const { return kind_ == ValKind::Tensor; }
+    inline bool is_optimizer() const { return kind_ == ValKind::Optimizer; }
+    inline bool is_pointer() const { return kind_ == ValKind::Pointer; }
+    inline bool is_ffi_lib() const { return kind_ == ValKind::FFILib; }
+    inline bool is_ffi_func() const { return kind_ == ValKind::FFIFunc; }
+    inline bool is_ffi_callback() const { return kind_ == ValKind::FFICallback; }
+    inline bool is_class() const { return kind_ == ValKind::Class; }
+    inline bool is_instance() const { return kind_ == ValKind::Instance; }
+    inline bool is_super() const { return kind_ == ValKind::Super; }
+    inline bool is_box() const { return kind_ == ValKind::Box; }
+    inline bool is_proto() const { return kind_ == ValKind::Proto; }
+    inline bool is_vm_closure() const { return kind_ == ValKind::VmClosure; }
+
+    inline bool is_procedure() const {
+        return is_closure() || is_vm_closure() || is_builtin() || is_ffi_func() || is_class() || is_super();
+    }
+
+    // Scheme truthiness: ONLY #f is false; everything else (including '() and 0) is true!
+    inline bool is_truthy() const {
+        return !(kind_ == ValKind::Bool && !b_);
+    }
+
+    inline bool as_bool() const { return b_; }
+    inline int64_t as_int() const { return i_; }
+    inline double as_float() const { return f_; }
+    inline char as_char() const { return c_; }
+    inline double as_number() const {
+        if (kind_ == ValKind::Int) return static_cast<double>(i_);
+        if (kind_ == ValKind::Float) return f_;
+        throw LispError("expected a number, got " + type_name());
+    }
+    inline HeapObject* as_heap() const { return is_heap() ? obj_ : nullptr; }
+
+    SymbolObj* as_symbol() const;
+    StringObj* as_string() const;
+    ConsObj* as_cons() const;
+    VectorObj* as_vector() const;
+    DictObj* as_dict() const;
+    EnvObj* as_env() const;
+    ClosureObj* as_closure() const;
+    MacroObj* as_macro() const;
+    BuiltinObj* as_builtin() const;
+    TensorObj* as_tensor() const;
+    OptimizerObj* as_optimizer() const;
+    PointerObj* as_pointer() const;
+    FFILibObj* as_ffi_lib() const;
+    FFIFuncObj* as_ffi_func() const;
+    FFICallbackObj* as_ffi_callback() const;
+    ClassObj* as_class() const;
+    InstanceObj* as_instance() const;
+    SuperObj* as_super() const;
+    BoxObj* as_box() const;
+    ProtoObj* as_proto() const;
+    VmClosureObj* as_vm_closure() const;
+
+    std::string type_name() const;
+    std::string to_repr() const;
+    std::string to_display() const;
+
+    bool eq(const Val& other) const;
+    bool eqv(const Val& other) const;
+    bool equal(const Val& other) const;
+
+private:
+    ValKind kind_;
+    union {
+        bool b_;
+        int64_t i_;
+        double f_;
+        char c_;
+        HeapObject* obj_;
+    };
+};
+
+// ---------------- Concrete HeapObject Subclasses ----------------
+
+class SymbolObj : public HeapObject {
+public:
+    explicit SymbolObj(std::string name)
+        : HeapObject(ValKind::Symbol), name_(std::move(name)) {}
+
+    const std::string& name() const { return name_; }
+    std::string type_name() const override { return "symbol"; }
+    std::string to_repr() const override { return name_; }
+
+private:
+    std::string name_;
+};
+
+// Global interned symbol table.
+SymbolObj* intern_symbol(const std::string& name);
+Val make_symbol(const std::string& name);
+
+class StringObj : public HeapObject {
+public:
+    explicit StringObj(std::string s)
+        : HeapObject(ValKind::String), value_(std::move(s)) {}
+
+    const std::string& value() const { return value_; }
+    std::string& value_mut() { return value_; }
+
+    std::string type_name() const override { return "string"; }
+    std::string to_repr() const override;
+    std::string to_display() const override { return value_; }
+    bool equal_to(const HeapObject* other) const override;
+
+private:
+    std::string value_;
+};
+
+inline Val make_string(std::string s) {
+    return Val::adopt(new StringObj(std::move(s)));
+}
+
+class ConsObj : public HeapObject {
+public:
+    ConsObj(Val car, Val cdr)
+        : HeapObject(ValKind::Cons), car_(std::move(car)), cdr_(std::move(cdr)) {}
+
+    const Val& car() const { return car_; }
+    const Val& cdr() const { return cdr_; }
+    void set_car(Val v) { car_ = std::move(v); }
+    void set_cdr(Val v) { cdr_ = std::move(v); }
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override {
+        if (car_.is_heap()) fn(car_.as_heap());
+        if (cdr_.is_heap()) fn(cdr_.as_heap());
+    }
+    void clear_children() override {
+        car_ = Val::nil();
+        cdr_ = Val::nil();
+    }
+
+    std::string type_name() const override { return "pair"; }
+    std::string to_repr() const override;
+    std::string to_display() const override;
+    bool equal_to(const HeapObject* other) const override;
+
+private:
+    Val car_;
+    Val cdr_;
+};
+
+inline Val make_cons(Val car, Val cdr) {
+    return Val::adopt(new ConsObj(std::move(car), std::move(cdr)));
+}
+
+class VectorObj : public HeapObject {
+public:
+    explicit VectorObj(std::vector<Val> elems)
+        : HeapObject(ValKind::Vector), elems_(std::move(elems)) {}
+
+    const std::vector<Val>& elems() const { return elems_; }
+    std::vector<Val>& elems_mut() { return elems_; }
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override {
+        for (const auto& v : elems_) {
+            if (v.is_heap()) fn(v.as_heap());
+        }
+    }
+    void clear_children() override {
+        elems_.clear();
+    }
+
+    std::string type_name() const override { return "vector"; }
+    std::string to_repr() const override;
+    bool equal_to(const HeapObject* other) const override;
+
+private:
+    std::vector<Val> elems_;
+};
+
+inline Val make_vector(std::vector<Val> elems) {
+    return Val::adopt(new VectorObj(std::move(elems)));
+}
+
+class DictObj : public HeapObject {
+public:
+    DictObj() : HeapObject(ValKind::Dict) {}
+
+    std::unordered_map<std::string, Val>& map() { return map_; }
+    const std::unordered_map<std::string, Val>& map() const { return map_; }
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override {
+        for (const auto& kv : map_) {
+            if (kv.second.is_heap()) fn(kv.second.as_heap());
+        }
+    }
+    void clear_children() override {
+        map_.clear();
+    }
+
+    std::string type_name() const override { return "dict"; }
+    std::string to_repr() const override;
+    bool equal_to(const HeapObject* other) const override;
+
+private:
+    std::unordered_map<std::string, Val> map_;
+};
+
+inline Val make_dict() {
+    return Val::adopt(new DictObj());
+}
+
+// Scheme lexical environment frame (optionally bound to an InstanceObj for direct field access).
+class EnvObj : public HeapObject {
+public:
+    explicit EnvObj(Rc<EnvObj> parent = nullptr, Rc<InstanceObj> bound_self = nullptr);
+    ~EnvObj() override;
+
+    EnvObj* parent() const { return parent_.get(); }
+    InstanceObj* bound_self() const { return bound_self_.get(); }
+
+    void define(SymbolObj* sym, Val val);
+    void define(const std::string& name, Val val);
+
+    bool lookup(SymbolObj* sym, Val& out) const;
+    Val get(SymbolObj* sym) const;
+    void set(SymbolObj* sym, Val val);
+
+    // Returns stable pointer to Val slot in this frame (for VM inline global cache).
+    Val* find_local_slot(SymbolObj* sym);
+
+    // Global primitive override tracking (so VM fast opcodes stay 100% sound if user redefines +,-,etc.).
+    void enable_prim_tracking() { track_prims_ = true; }
+    uint64_t prim_epoch() const { return prim_epoch_; }
+
+    const std::unordered_map<SymbolObj*, Val>& bindings() const { return bindings_; }
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override;
+    void clear_children() override;
+
+    std::string type_name() const override { return "environment"; }
+    std::string to_repr() const override { return "#<environment>"; }
+
+private:
+    Rc<EnvObj> parent_;
+    Rc<InstanceObj> bound_self_;
+    std::unordered_map<SymbolObj*, Val> bindings_;
+    bool track_prims_ = false;
+    uint64_t prim_epoch_ = 0;
+};
+
+// Mutable single-slot box used for captured mutable lexical variables in compiled VM closures.
+class BoxObj : public HeapObject {
+public:
+    explicit BoxObj(Val v = Val::nil()) : HeapObject(ValKind::Box), val_(std::move(v)) {}
+
+    Val& value() { return val_; }
+    const Val& value() const { return val_; }
+    void set(Val v) { val_ = std::move(v); }
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override {
+        if (val_.is_heap()) fn(val_.as_heap());
+    }
+    void clear_children() override {
+        val_ = Val::nil();
+    }
+
+    std::string type_name() const override { return "box"; }
+    std::string to_repr() const override { return "#<box " + val_.to_repr() + ">"; }
+
+private:
+    Val val_;
+};
+
+class ClosureObj : public HeapObject {
+public:
+    ClosureObj(std::vector<SymbolObj*> params,
+               SymbolObj* rest_param,
+               Val body,
+               Rc<EnvObj> env,
+               std::string name = "",
+               std::string doc = "",
+               std::string source_file = "")
+        : HeapObject(ValKind::Closure),
+          params_(std::move(params)),
+          rest_param_(rest_param),
+          body_(std::move(body)),
+          env_(std::move(env)),
+          name_(std::move(name)),
+          doc_(std::move(doc)),
+          source_file_(std::move(source_file)) {}
+
+    const std::vector<SymbolObj*>& params() const { return params_; }
+    SymbolObj* rest_param() const { return rest_param_; }
+    const Val& body() const { return body_; }
+    const Rc<EnvObj>& env() const { return env_; }
+    const std::string& name() const { return name_; }
+    void set_name(std::string n) { name_ = std::move(n); }
+    const std::string& doc() const { return doc_; }
+    void set_doc(std::string d) { doc_ = std::move(d); }
+    const std::string& source_file() const { return source_file_; }
+    void set_source_file(std::string f) { source_file_ = std::move(f); }
+    std::string format_signature(size_t skip_params = 0) const;
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override {
+        if (body_.is_heap()) fn(body_.as_heap());
+        if (env_) fn(env_.get());
+    }
+    void clear_children() override {
+        body_ = Val::nil();
+        env_.reset();
+    }
+
+    std::string type_name() const override { return "procedure"; }
+    std::string to_repr() const override {
+        if (name_.empty()) return "#<procedure>";
+        return "#<procedure:" + name_ + ">";
+    }
+
+private:
+    std::vector<SymbolObj*> params_;
+    SymbolObj* rest_param_;
+    Val body_;
+    Rc<EnvObj> env_;
+    std::string name_;
+    std::string doc_;
+    std::string source_file_;
+};
+
+class MacroObj : public HeapObject {
+public:
+    MacroObj(std::vector<SymbolObj*> params,
+             SymbolObj* rest_param,
+             Val body,
+             Rc<EnvObj> env,
+             std::string name = "",
+             std::string doc = "",
+             std::string source_file = "")
+        : HeapObject(ValKind::Macro),
+          params_(std::move(params)),
+          rest_param_(rest_param),
+          body_(std::move(body)),
+          env_(std::move(env)),
+          name_(std::move(name)),
+          doc_(std::move(doc)),
+          source_file_(std::move(source_file)) {}
+
+    const std::vector<SymbolObj*>& params() const { return params_; }
+    SymbolObj* rest_param() const { return rest_param_; }
+    const Val& body() const { return body_; }
+    const Rc<EnvObj>& env() const { return env_; }
+    const std::string& name() const { return name_; }
+    const std::string& doc() const { return doc_; }
+    void set_doc(std::string d) { doc_ = std::move(d); }
+    const std::string& source_file() const { return source_file_; }
+    void set_source_file(std::string f) { source_file_ = std::move(f); }
+    std::string format_signature() const;
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override {
+        if (body_.is_heap()) fn(body_.as_heap());
+        if (env_) fn(env_.get());
+    }
+    void clear_children() override {
+        body_ = Val::nil();
+        env_.reset();
+    }
+
+    std::string type_name() const override { return "macro"; }
+    std::string to_repr() const override {
+        if (name_.empty()) return "#<macro>";
+        return "#<macro:" + name_ + ">";
+    }
+
+private:
+    std::vector<SymbolObj*> params_;
+    SymbolObj* rest_param_;
+    Val body_;
+    Rc<EnvObj> env_;
+    std::string name_;
+    std::string doc_;
+    std::string source_file_;
+};
+
+using BuiltinFn = std::function<Val(const std::vector<Val>&, EnvObj*)>;
+
+class BuiltinObj : public HeapObject {
+public:
+    BuiltinObj(std::string name, BuiltinFn fn, std::string doc = "")
+        : HeapObject(ValKind::Builtin), name_(std::move(name)), fn_(std::move(fn)), doc_(std::move(doc)) {}
+
+    const std::string& name() const { return name_; }
+    const std::string& doc() const { return doc_; }
+    void set_doc(std::string d) { doc_ = std::move(d); }
+    Val call(const std::vector<Val>& args, EnvObj* env) const { return fn_(args, env); }
+
+    std::string type_name() const override { return "primitive"; }
+    std::string to_repr() const override { return "#<primitive:" + name_ + ">"; }
+
+private:
+    std::string name_;
+    BuiltinFn fn_;
+    std::string doc_;
+};
+
+inline Val make_builtin(std::string name, BuiltinFn fn) {
+    return Val::adopt(new BuiltinObj(std::move(name), std::move(fn)));
+}
+
+// Raw C/C++ pointer wrapper for FFI with optional custom finalizer (deterministic refcounted cleanup!).
+class PointerObj : public HeapObject {
+public:
+    PointerObj(void* ptr, std::string tag = "void*", std::function<void(void*)> finalizer = nullptr)
+        : HeapObject(ValKind::Pointer),
+          ptr_(ptr),
+          tag_(std::move(tag)),
+          finalizer_(std::move(finalizer)) {}
+
+    ~PointerObj() override {
+        release_ptr();
+    }
+
+    void* ptr() const { return ptr_; }
+    const std::string& tag() const { return tag_; }
+
+    void release_ptr() {
+        if (ptr_ && finalizer_) {
+            auto fin = std::move(finalizer_);
+            void* p = ptr_;
+            ptr_ = nullptr;
+            finalizer_ = nullptr;
+            fin(p);
+        } else {
+            ptr_ = nullptr;
+            finalizer_ = nullptr;
+        }
+    }
+
+    std::string type_name() const override { return "pointer"; }
+    std::string to_repr() const override;
+    bool equal_to(const HeapObject* other) const override;
+
+private:
+    void* ptr_;
+    std::string tag_;
+    std::function<void(void*)> finalizer_;
+};
+
+// ---------------- Object / Class System ----------------
+
+struct FieldSpec {
+    SymbolObj* name;
+    Val default_thunk;  // 0-arg ClosureObj to evaluate default per instance, or nil
+};
+
+struct MethodEntry {
+    Val proc;
+    bool inject_super = true;  // true for define-class/define-method (self super ...), false for raw (self ...)
+};
+
+class ClassObj : public HeapObject {
+public:
+    ClassObj(std::string name, Rc<ClassObj> parent = nullptr, std::string doc = "", std::string source_file = "")
+        : HeapObject(ValKind::Class),
+          name_(std::move(name)),
+          parent_(std::move(parent)),
+          doc_(std::move(doc)),
+          source_file_(std::move(source_file)) {}
+
+    const std::string& name() const { return name_; }
+    ClassObj* parent() const { return parent_.get(); }
+    const Rc<ClassObj>& parent_rc() const { return parent_; }
+    const std::string& doc() const { return doc_; }
+    void set_doc(std::string d) { doc_ = std::move(d); }
+    const std::string& source_file() const { return source_file_; }
+    void set_source_file(std::string f) { source_file_ = std::move(f); }
+
+    void add_field(SymbolObj* sym, Val default_thunk = Val::nil());
+    void add_method(SymbolObj* sym, Val proc, bool inject_super = true);
+
+    const std::vector<FieldSpec>& own_fields() const { return fields_; }
+    const std::unordered_map<SymbolObj*, MethodEntry>& own_methods() const { return methods_; }
+
+    // All fields in inheritance order (superclass first, deduplicated; subclass overrides default).
+    std::vector<FieldSpec> all_fields() const;
+
+    // All method names including inherited ones.
+    std::vector<SymbolObj*> all_method_names() const;
+
+    // Lookup method walking superclass chain; returns nullptr if not found.
+    const MethodEntry* lookup_method(SymbolObj* sym, ClassObj** out_owner = nullptr) const;
+
+    bool is_subclass_of(const ClassObj* ancestor) const;
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override {
+        if (parent_) fn(parent_.get());
+        for (const auto& f : fields_) {
+            if (f.default_thunk.is_heap()) fn(f.default_thunk.as_heap());
+        }
+        for (const auto& kv : methods_) {
+            if (kv.second.proc.is_heap()) fn(kv.second.proc.as_heap());
+        }
+    }
+    void clear_children() override {
+        parent_.reset();
+        fields_.clear();
+        methods_.clear();
+    }
+
+    std::string type_name() const override { return "class"; }
+    std::string to_repr() const override { return "#<class:" + name_ + ">"; }
+
+private:
+    std::string name_;
+    Rc<ClassObj> parent_;
+    std::string doc_;
+    std::string source_file_;
+    std::vector<FieldSpec> fields_;
+    std::unordered_map<SymbolObj*, MethodEntry> methods_;
+};
+
+class InstanceObj : public HeapObject {
+public:
+    explicit InstanceObj(Rc<ClassObj> cls)
+        : HeapObject(ValKind::Instance), cls_(std::move(cls)) {}
+
+    ClassObj* cls() const { return cls_.get(); }
+    const Rc<ClassObj>& cls_rc() const { return cls_; }
+
+    bool has_field(SymbolObj* sym) const { return fields_.count(sym) > 0; }
+    Val get_field(SymbolObj* sym) const;
+    void set_field(SymbolObj* sym, Val val) { fields_[sym] = std::move(val); }
+    const std::unordered_map<SymbolObj*, Val>& fields() const { return fields_; }
+
+    bool is_a(const ClassObj* target) const { return cls_ && cls_->is_subclass_of(target); }
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override {
+        if (cls_) fn(cls_.get());
+        for (const auto& kv : fields_) {
+            if (kv.second.is_heap()) fn(kv.second.as_heap());
+        }
+    }
+    void clear_children() override {
+        fields_.clear();
+        cls_.reset();
+    }
+
+    std::string type_name() const override { return cls_ ? cls_->name() : "instance"; }
+    std::string to_repr() const override;
+    bool equal_to(const HeapObject* other) const override;
+
+private:
+    Rc<ClassObj> cls_;
+    std::unordered_map<SymbolObj*, Val> fields_;
+};
+
+// Super-method dispatcher bound to a specific instance and superclass starting point.
+class SuperObj : public HeapObject {
+public:
+    SuperObj(Rc<InstanceObj> self, Rc<ClassObj> start_cls)
+        : HeapObject(ValKind::Super), self_(std::move(self)), start_cls_(std::move(start_cls)) {}
+
+    InstanceObj* self() const { return self_.get(); }
+    ClassObj* start_cls() const { return start_cls_.get(); }
+
+    bool is_cyclic_container() const override { return true; }
+    void trace_children(const std::function<void(RcObject*)>& fn) const override {
+        if (self_) fn(self_.get());
+        if (start_cls_) fn(start_cls_.get());
+    }
+    void clear_children() override {
+        self_.reset();
+        start_cls_.reset();
+    }
+
+    std::string type_name() const override { return "super"; }
+    std::string to_repr() const override {
+        return "#<super:" + (start_cls_ ? start_cls_->name() : "none") + ">";
+    }
+
+private:
+    Rc<InstanceObj> self_;
+    Rc<ClassObj> start_cls_;
+};
+
+// Helper list utilities.
+std::vector<Val> list_to_vec(const Val& list, const char* context = "list");
+Val vec_to_list(const std::vector<Val>& vec);
+bool is_proper_list(const Val& v);
+size_t list_length(const Val& v);
+
+// ---------------- Online Documentation Registry ----------------
+
+void set_symbol_doc(SymbolObj* sym, std::string doc, std::string source_file = "");
+std::string get_symbol_doc(SymbolObj* sym);
+std::string get_symbol_doc_source(SymbolObj* sym);
+const std::unordered_map<SymbolObj*, std::string>& all_symbol_docs();
+std::string get_object_doc(const Val& v);
+
+// Track the currently loading .scm filename for automatic "Defined in:" attribution.
+const std::string& current_source_file();
+class ScopedSourceFile {
+public:
+    explicit ScopedSourceFile(std::string filename);
+    ~ScopedSourceFile();
+private:
+    std::string prev_;
+};
+
+}  // namespace litorch

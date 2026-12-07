@@ -1,0 +1,123 @@
+# Hardware Acceleration Guide (CPU, Intel Arc GPU / XPU, CUDA, and OpenVINO NPU)
+
+LiTorch is designed so that **regular CPU users** get a clean, zero-extra-dependency build by default (`make`), while users on **Intel Core Ultra** systems (or NVIDIA CUDA machines) can optionally enable **Intel Arc GPU (XPU)** training and **OpenVINO NPU/GPU/CPU** inference.
+
+---
+
+## 1. Inspecting Hardware & Backend Capabilities
+
+From the LiTorch REPL or CLI:
+
+```scheme
+(torch-version)           ; e.g. "2.7.1"
+(torch-devices)           ; e.g. (cpu) or (cpu xpu) or (cpu cuda)
+(torch-default-device)    ; 'cuda -> 'xpu -> 'cpu
+(torch-xpu-available?)    ; #t if Intel Arc XPU is compiled in and driver detects GPU
+(torch-xpu-device-count)  ; integer count of detected XPU devices
+(torch-cuda-available?)   ; #t if NVIDIA CUDA is available
+(torch-mkldnn-available?) ; #t if Intel oneDNN (MKL-DNN) CPU JIT kernels are active
+(torch-openmp-available?) ; #t if OpenMP multithreading is enabled
+(torch-num-threads)       ; active CPU thread count
+(display (torch-config))  ; full libtorch build, MKL, oneDNN, AVX2/XPU/CUDA config
+```
+
+To inspect **live oneDNN CPU ISA dispatch** (confirming AVX2 / Intel DL Boost / AVX-VNNI kernels at runtime):
+```bash
+ONEDNN_VERBOSE=1 ./litorch -e "(nn-conv2d (tensor-randn '(64 1 28 28)) (tensor-randn '(6 1 5 5)))"
+```
+
+---
+
+## 2. Switchable Build Options (`Makefile`)
+
+All acceleration features are **completely optional and switchable**:
+
+| Build Command | Behavior |
+|---|---|
+| `make -j$(nproc)` | Default portable build; links `libtorch_xpu.so` automatically only if present in `TORCH_PREFIX/lib` (`USE_XPU=auto`) |
+| `make -j$(nproc) USE_XPU=0` | Force pure **CPU-only** build (ideal for regular CPUs) |
+| `make -j$(nproc) USE_XPU=1` | Build with **Intel Arc GPU (XPU / SYCL)** support (auto-selects `.opt/torch-xpu` if installed) |
+| `make -j$(nproc) NATIVE_ARCH=1` | Add `-march=native` when compiling the `litorch` binary itself (`define-native` always uses `-march=native`) |
+| `make openvino` | Build the optional **OpenVINO** inference extension (`build/liblitorch_ov.so`) |
+
+A convenience helper script is provided in [scripts/setup_intel_accel.sh](file:///home/yann/Projects/litorch/scripts/setup_intel_accel.sh):
+```bash
+./scripts/setup_intel_accel.sh --openvino      # Install optional OpenVINO C++ SDK into .opt/openvino & build liblitorch_ov.so
+./scripts/setup_intel_accel.sh --xpu           # Install optional PyTorch 2.7.1+xpu into .opt/torch-xpu & build with USE_XPU=1
+./scripts/setup_intel_accel.sh --all           # Install & build both
+./scripts/setup_intel_accel.sh --cpu-only      # Switch back to CPU-only build
+./scripts/setup_intel_accel.sh --drivers-info  # Check /dev/dri, /dev/accel, and Level Zero ICD status
+```
+
+---
+
+## 3. Intel Arc GPU Training (`xpu`)
+
+When built with `USE_XPU=1` (against an XPU-enabled `libtorch`) and the Intel Level Zero GPU driver is installed on Linux:
+
+### Linux Userspace GPU Driver (Ubuntu)
+```bash
+sudo apt update
+sudo apt install -y libze-intel-gpu1 intel-opencl-icd
+```
+*(Ensure your user has access to `/dev/dri/renderD128` via ACL or the `render` group.)*
+
+### Using `'xpu` in LiTorch
+```scheme
+(define dev (torch-default-device)) ; 'xpu when Arc GPU is active, else 'cpu
+(define a (tensor-randn '(512 512) 'device dev))
+(define b (tensor-randn '(512 512) 'device dev))
+(define c (a 'matmul b))
+(torch-xpu-synchronize!)            ; wait for async XPU stream before timing
+(define c-cpu (c 'to 'cpu))
+```
+
+In [examples/lenet_mnist.scm](file:///home/yann/Projects/litorch/examples/lenet_mnist.scm), the **Train Dev** dropdown automatically includes `xpu (Intel Arc GPU)` whenever `(torch-xpu-available?)` is `#t` and lets you move LeNet-5 between `cpu` and `xpu` live!
+
+---
+
+## 4. OpenVINO Inference Extension (Intel NPU / Arc GPU / CPU)
+
+Because PyTorch/`libtorch` does not natively execute autograd on Intel NPUs, LiTorch provides an optional C++17 **OpenVINO** extension ([src/openvino_ext.cpp](file:///home/yann/Projects/litorch/src/openvino_ext.cpp), [lib/openvino.scm](file:///home/yann/Projects/litorch/lib/openvino.scm)) that compiles and runs models directly on **Intel NPU (`/dev/accel/accel0`)**, **Intel Arc GPU**, or **CPU** — either from `.onnx`/`.xml` files or **built directly from live LiTorch PyTorch weights**.
+
+### Linux Userspace NPU Driver (Intel Core Ultra / Lunar Lake / Meteor Lake)
+1. Ensure `/dev/accel/accel0` exists (Linux kernel `intel_vpu` driver) and is accessible by your user.
+2. Install Intel's `linux-npu-driver` `.deb` packages (`intel-driver-compiler-npu`, `intel-fw-npu`, `intel-level-zero-npu`) from https://github.com/intel/linux-npu-driver/releases.
+
+### Scheme API (`(load "lib/openvino.scm")`)
+
+Loading `lib/openvino.scm` is safe on all machines: if `build/liblitorch_ov.so` was not built, `(openvino-available?)` simply returns `#f`.
+
+- **Device Discovery**:
+  - `(openvino-available?)` — `#t` if `build/liblitorch_ov.so` is loaded
+  - `(ov-version)` — OpenVINO runtime version string
+  - `(ov-devices)` — list of detected devices, e.g. `'("CPU" "GPU" "NPU")`
+  - `(ov-device-available? "NPU")` — `#t` / `#f`
+  - `(ov-device-name "NPU")` — human-readable name (e.g. `"Intel(R) AI Boost"`)
+  - `(ov-best-device)` — selects `"NPU"` → `"GPU"` → `"CPU"`
+  - `(ov-info)` — prints version and all detected OpenVINO devices
+- **Model Compilation & Inference**:
+  - `(ov-read-model "model.onnx")` / `(ov-read-model "model.xml")`
+  - `(ov-save-model model "out.xml" [compress-fp16?])` — exports OpenVINO IR (`.xml` + `.bin`, defaults to lossless FP32)
+  - `(ov-compile-model model-or-path [device] [config-dict])`
+  - `(ov-infer compiled input-tensor-or-list)` — accepts & returns LiTorch PyTorch `Tensor`s
+  - `(OVModel model-or-path [device] [config-dict])` — callable OOP wrapper: `(define m (OVModel mod "NPU"))`, `(m input-tensor)`
+- **Direct Graph Builder from PyTorch Weights** (zero Python / zero ONNX export required):
+  - `(ov-param shape [dtype] [name])` — note: Intel NPU requires static shapes (e.g. `'(1 1 28 28)`)
+  - `(ov-conv2d x weight [bias] [stride] [padding])`
+  - `(ov-linear x weight [bias])`
+  - `(ov-max-pool2d x kernel [stride] [padding])`, `(ov-avg-pool2d x kernel [stride] [padding])`
+  - `(ov-relu x)`, `(ov-tanh x)`, `(ov-gelu x)`, `(ov-sigmoid x)`, `(ov-softmax x [axis])`
+  - `(ov-flatten x [start-dim])`, `(ov-add a b)`, `(ov-mul a b)`
+  - `(ov-build-model inputs outputs [name])`
+
+### Example: Exporting Trained LeNet-5 Directly to OpenVINO NPU
+```scheme
+(load "lib/openvino.scm")
+(ov-info)
+
+;; Export a trained LeNet5 instance (from examples/lenet_mnist.scm) directly to NPU/GPU/CPU:
+(define ov-graph (net 'export-openvino 1))
+(define npu-net  (OVModel ov-graph (ov-best-device)))
+(define logits   (npu-net (tensor-randn '(1 1 28 28))))
+```

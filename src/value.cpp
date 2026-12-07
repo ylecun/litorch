@@ -1,0 +1,660 @@
+#include "value.hpp"
+
+#include <cmath>
+#include <iomanip>
+#include <sstream>
+#include <unordered_set>
+
+namespace litorch {
+
+// ---------------- Interned Symbol Table ----------------
+
+SymbolObj* intern_symbol(const std::string& name) {
+    static std::unordered_map<std::string, Rc<SymbolObj>> table;
+    auto it = table.find(name);
+    if (it != table.end()) {
+        return it->second.get();
+    }
+    auto sym = make_rc<SymbolObj>(name);
+    SymbolObj* raw = sym.get();
+    table.emplace(name, std::move(sym));
+    return raw;
+}
+
+Val make_symbol(const std::string& name) {
+    return Val::borrow(intern_symbol(name));
+}
+
+// ---------------- Val Cast Helpers ----------------
+
+#define DEFINE_VAL_CAST(METHOD, KIND, TYPE) \
+    TYPE* Val::METHOD() const { \
+        if (kind_ != ValKind::KIND) { \
+            throw LispError(std::string("type error: expected ") + #KIND + ", got " + type_name()); \
+        } \
+        return reinterpret_cast<TYPE*>(obj_); \
+    }
+
+DEFINE_VAL_CAST(as_symbol, Symbol, SymbolObj)
+DEFINE_VAL_CAST(as_string, String, StringObj)
+DEFINE_VAL_CAST(as_cons, Cons, ConsObj)
+DEFINE_VAL_CAST(as_vector, Vector, VectorObj)
+DEFINE_VAL_CAST(as_dict, Dict, DictObj)
+DEFINE_VAL_CAST(as_env, Env, EnvObj)
+DEFINE_VAL_CAST(as_closure, Closure, ClosureObj)
+DEFINE_VAL_CAST(as_macro, Macro, MacroObj)
+DEFINE_VAL_CAST(as_builtin, Builtin, BuiltinObj)
+DEFINE_VAL_CAST(as_tensor, Tensor, TensorObj)
+DEFINE_VAL_CAST(as_optimizer, Optimizer, OptimizerObj)
+DEFINE_VAL_CAST(as_pointer, Pointer, PointerObj)
+DEFINE_VAL_CAST(as_ffi_lib, FFILib, FFILibObj)
+DEFINE_VAL_CAST(as_ffi_func, FFIFunc, FFIFuncObj)
+DEFINE_VAL_CAST(as_ffi_callback, FFICallback, FFICallbackObj)
+DEFINE_VAL_CAST(as_class, Class, ClassObj)
+DEFINE_VAL_CAST(as_instance, Instance, InstanceObj)
+DEFINE_VAL_CAST(as_super, Super, SuperObj)
+DEFINE_VAL_CAST(as_box, Box, BoxObj)
+DEFINE_VAL_CAST(as_proto, Proto, ProtoObj)
+DEFINE_VAL_CAST(as_vm_closure, VmClosure, VmClosureObj)
+
+#undef DEFINE_VAL_CAST
+
+std::string Val::type_name() const {
+    switch (kind_) {
+        case ValKind::Nil: return "null";
+        case ValKind::Void: return "void";
+        case ValKind::Bool: return "boolean";
+        case ValKind::Int: return "integer";
+        case ValKind::Float: return "float";
+        case ValKind::Char: return "char";
+        default:
+            return obj_ ? obj_->type_name() : "null";
+    }
+}
+
+static std::string format_float(double d) {
+    if (std::isnan(d)) return "+nan.0";
+    if (std::isinf(d)) return d > 0 ? "+inf.0" : "-inf.0";
+    std::ostringstream oss;
+    oss << std::setprecision(15) << d;
+    std::string s = oss.str();
+    if (s.find('.') == std::string::npos && s.find('e') == std::string::npos && s.find('E') == std::string::npos) {
+        s += ".0";
+    }
+    return s;
+}
+
+std::string Val::to_repr() const {
+    switch (kind_) {
+        case ValKind::Nil: return "()";
+        case ValKind::Void: return "#<void>";
+        case ValKind::Bool: return b_ ? "#t" : "#f";
+        case ValKind::Int: return std::to_string(i_);
+        case ValKind::Float: return format_float(f_);
+        case ValKind::Char: {
+            if (c_ == '\n') return "#\\newline";
+            if (c_ == ' ') return "#\\space";
+            if (c_ == '\t') return "#\\tab";
+            return std::string("#\\") + c_;
+        }
+        default:
+            return obj_ ? obj_->to_repr() : "()";
+    }
+}
+
+std::string Val::to_display() const {
+    switch (kind_) {
+        case ValKind::Char: return std::string(1, c_);
+        case ValKind::Nil:
+        case ValKind::Void:
+        case ValKind::Bool:
+        case ValKind::Int:
+        case ValKind::Float:
+            return to_repr();
+        default:
+            return obj_ ? obj_->to_display() : "()";
+    }
+}
+
+bool Val::eq(const Val& other) const {
+    if (kind_ != other.kind_) return false;
+    switch (kind_) {
+        case ValKind::Nil:
+        case ValKind::Void:
+            return true;
+        case ValKind::Bool: return b_ == other.b_;
+        case ValKind::Int: return i_ == other.i_;
+        case ValKind::Float: return f_ == other.f_;
+        case ValKind::Char: return c_ == other.c_;
+        default:
+            return obj_ == other.obj_;
+    }
+}
+
+bool Val::eqv(const Val& other) const {
+    return eq(other);
+}
+
+bool Val::equal(const Val& other) const {
+    if (eq(other)) return true;
+    if (kind_ != other.kind_) return false;
+    if (is_heap() && obj_ && other.obj_) {
+        return obj_->equal_to(other.obj_);
+    }
+    return false;
+}
+
+// ---------------- HeapObject Formatting & Equality ----------------
+
+std::string StringObj::to_repr() const {
+    std::string out = "\"";
+    for (char c : value_) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\t': out += "\\t"; break;
+            case '\r': out += "\\r"; break;
+            default: out.push_back(c); break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+bool StringObj::equal_to(const HeapObject* other) const {
+    if (other->kind() != ValKind::String) return false;
+    return value_ == static_cast<const StringObj*>(other)->value_;
+}
+
+static std::string cons_format(const ConsObj* head, bool display) {
+    std::string out = "(";
+    std::unordered_set<const ConsObj*> seen;
+    const ConsObj* cur = head;
+    bool first = true;
+    while (cur) {
+        if (!first) out += " ";
+        first = false;
+        if (seen.count(cur)) {
+            out += "...";
+            break;
+        }
+        seen.insert(cur);
+        out += display ? cur->car().to_display() : cur->car().to_repr();
+        const Val& next = cur->cdr();
+        if (next.is_nil()) {
+            break;
+        } else if (next.is_cons()) {
+            cur = next.as_cons();
+        } else {
+            out += " . ";
+            out += display ? next.to_display() : next.to_repr();
+            break;
+        }
+    }
+    out += ")";
+    return out;
+}
+
+std::string ConsObj::to_repr() const {
+    return cons_format(this, false);
+}
+
+std::string ConsObj::to_display() const {
+    return cons_format(this, true);
+}
+
+bool ConsObj::equal_to(const HeapObject* other) const {
+    if (other->kind() != ValKind::Cons) return false;
+    const ConsObj* a = this;
+    const ConsObj* b = static_cast<const ConsObj*>(other);
+    std::unordered_set<const ConsObj*> seen;
+    while (a && b) {
+        if (a == b) return true;
+        if (seen.count(a)) return true;
+        seen.insert(a);
+        if (!a->car_.equal(b->car_)) return false;
+        if (a->cdr_.is_cons() && b->cdr_.is_cons()) {
+            a = a->cdr_.as_cons();
+            b = b->cdr_.as_cons();
+        } else {
+            return a->cdr_.equal(b->cdr_);
+        }
+    }
+    return false;
+}
+
+std::string VectorObj::to_repr() const {
+    std::string out = "#(";
+    for (size_t i = 0; i < elems_.size(); ++i) {
+        if (i > 0) out += " ";
+        out += elems_[i].to_repr();
+    }
+    out += ")";
+    return out;
+}
+
+bool VectorObj::equal_to(const HeapObject* other) const {
+    if (other->kind() != ValKind::Vector) return false;
+    const auto& o = static_cast<const VectorObj*>(other)->elems_;
+    if (elems_.size() != o.size()) return false;
+    for (size_t i = 0; i < elems_.size(); ++i) {
+        if (!elems_[i].equal(o[i])) return false;
+    }
+    return true;
+}
+
+std::string DictObj::to_repr() const {
+    std::string out = "#dict(";
+    bool first = true;
+    for (const auto& kv : map_) {
+        if (!first) out += " ";
+        first = false;
+        out += "(" + kv.first + " . " + kv.second.to_repr() + ")";
+    }
+    out += ")";
+    return out;
+}
+
+bool DictObj::equal_to(const HeapObject* other) const {
+    if (other->kind() != ValKind::Dict) return false;
+    const auto& o = static_cast<const DictObj*>(other)->map_;
+    if (map_.size() != o.size()) return false;
+    for (const auto& kv : map_) {
+        auto it = o.find(kv.first);
+        if (it == o.end() || !kv.second.equal(it->second)) return false;
+    }
+    return true;
+}
+
+std::string PointerObj::to_repr() const {
+    std::ostringstream oss;
+    oss << "#<pointer:" << tag_ << " " << ptr_ << ">";
+    return oss.str();
+}
+
+bool PointerObj::equal_to(const HeapObject* other) const {
+    if (other->kind() != ValKind::Pointer) return false;
+    return ptr_ == static_cast<const PointerObj*>(other)->ptr_;
+}
+
+// ---------------- EnvObj ----------------
+
+static bool is_tracked_prim(SymbolObj* sym) {
+    static SymbolObj* s_add = intern_symbol("+");
+    static SymbolObj* s_sub = intern_symbol("-");
+    static SymbolObj* s_mul = intern_symbol("*");
+    static SymbolObj* s_div = intern_symbol("/");
+    static SymbolObj* s_lt = intern_symbol("<");
+    static SymbolObj* s_le = intern_symbol("<=");
+    static SymbolObj* s_gt = intern_symbol(">");
+    static SymbolObj* s_ge = intern_symbol(">=");
+    static SymbolObj* s_eq = intern_symbol("=");
+    static SymbolObj* s_not = intern_symbol("not");
+    static SymbolObj* s_zero = intern_symbol("zero?");
+    static SymbolObj* s_null = intern_symbol("null?");
+    static SymbolObj* s_cons = intern_symbol("cons");
+    static SymbolObj* s_car = intern_symbol("car");
+    static SymbolObj* s_cdr = intern_symbol("cdr");
+    static SymbolObj* s_eqp = intern_symbol("eq?");
+    return sym == s_add || sym == s_sub || sym == s_mul || sym == s_div ||
+           sym == s_lt || sym == s_le || sym == s_gt || sym == s_ge || sym == s_eq ||
+           sym == s_not || sym == s_zero || sym == s_null ||
+           sym == s_cons || sym == s_car || sym == s_cdr || sym == s_eqp;
+}
+
+EnvObj::EnvObj(Rc<EnvObj> parent, Rc<InstanceObj> bound_self)
+    : HeapObject(ValKind::Env),
+      parent_(std::move(parent)),
+      bound_self_(std::move(bound_self)) {}
+
+EnvObj::~EnvObj() = default;
+
+void EnvObj::define(SymbolObj* sym, Val val) {
+    if (track_prims_ && is_tracked_prim(sym)) {
+        ++prim_epoch_;
+    }
+    bindings_[sym] = std::move(val);
+}
+
+void EnvObj::define(const std::string& name, Val val) {
+    define(intern_symbol(name), std::move(val));
+}
+
+Val* EnvObj::find_local_slot(SymbolObj* sym) {
+    auto it = bindings_.find(sym);
+    return (it != bindings_.end()) ? &it->second : nullptr;
+}
+
+bool EnvObj::lookup(SymbolObj* sym, Val& out) const {
+    const EnvObj* cur = this;
+    while (cur) {
+        auto it = cur->bindings_.find(sym);
+        if (it != cur->bindings_.end()) {
+            out = it->second;
+            return true;
+        }
+        if (cur->bound_self_ && cur->bound_self_->has_field(sym)) {
+            out = cur->bound_self_->get_field(sym);
+            return true;
+        }
+        cur = cur->parent_.get();
+    }
+    return false;
+}
+
+Val EnvObj::get(SymbolObj* sym) const {
+    Val out;
+    if (!lookup(sym, out)) {
+        throw LispError("unbound variable: " + sym->name());
+    }
+    return out;
+}
+
+void EnvObj::set(SymbolObj* sym, Val val) {
+    EnvObj* cur = this;
+    while (cur) {
+        auto it = cur->bindings_.find(sym);
+        if (it != cur->bindings_.end()) {
+            if (cur->track_prims_ && is_tracked_prim(sym)) {
+                ++cur->prim_epoch_;
+            }
+            it->second = std::move(val);
+            return;
+        }
+        if (cur->bound_self_ && cur->bound_self_->has_field(sym)) {
+            cur->bound_self_->set_field(sym, std::move(val));
+            return;
+        }
+        cur = cur->parent_.get();
+    }
+    throw LispError("set!/setq: unbound variable or field: " + sym->name());
+}
+
+void EnvObj::trace_children(const std::function<void(RcObject*)>& fn) const {
+    if (parent_) fn(parent_.get());
+    if (bound_self_) fn(bound_self_.get());
+    for (const auto& kv : bindings_) {
+        if (kv.second.is_heap()) fn(kv.second.as_heap());
+    }
+}
+
+void EnvObj::clear_children() {
+    bindings_.clear();
+    bound_self_.reset();
+    parent_.reset();
+}
+
+// ---------------- ClassObj & InstanceObj ----------------
+
+void ClassObj::add_field(SymbolObj* sym, Val default_thunk) {
+    for (auto& f : fields_) {
+        if (f.name == sym) {
+            f.default_thunk = std::move(default_thunk);
+            return;
+        }
+    }
+    fields_.push_back(FieldSpec{sym, std::move(default_thunk)});
+}
+
+void ClassObj::add_method(SymbolObj* sym, Val proc, bool inject_super) {
+    methods_[sym] = MethodEntry{std::move(proc), inject_super};
+}
+
+std::vector<FieldSpec> ClassObj::all_fields() const {
+    std::vector<const ClassObj*> chain;
+    for (const ClassObj* c = this; c != nullptr; c = c->parent_.get()) {
+        chain.push_back(c);
+    }
+    std::vector<FieldSpec> result;
+    std::unordered_map<SymbolObj*, size_t> index;
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        for (const auto& f : (*it)->fields_) {
+            auto found = index.find(f.name);
+            if (found != index.end()) {
+                result[found->second].default_thunk = f.default_thunk;
+            } else {
+                index[f.name] = result.size();
+                result.push_back(f);
+            }
+        }
+    }
+    return result;
+}
+
+std::vector<SymbolObj*> ClassObj::all_method_names() const {
+    std::vector<SymbolObj*> result;
+    std::unordered_set<SymbolObj*> seen;
+    for (const ClassObj* c = this; c != nullptr; c = c->parent_.get()) {
+        for (const auto& kv : c->methods_) {
+            if (seen.insert(kv.first).second) {
+                result.push_back(kv.first);
+            }
+        }
+    }
+    return result;
+}
+
+const MethodEntry* ClassObj::lookup_method(SymbolObj* sym, ClassObj** out_owner) const {
+    for (const ClassObj* c = this; c != nullptr; c = c->parent_.get()) {
+        auto it = c->methods_.find(sym);
+        if (it != c->methods_.end()) {
+            if (out_owner) *out_owner = const_cast<ClassObj*>(c);
+            return &it->second;
+        }
+    }
+    return nullptr;
+}
+
+bool ClassObj::is_subclass_of(const ClassObj* ancestor) const {
+    if (!ancestor) return false;
+    for (const ClassObj* c = this; c != nullptr; c = c->parent_.get()) {
+        if (c == ancestor) return true;
+    }
+    return false;
+}
+
+Val InstanceObj::get_field(SymbolObj* sym) const {
+    auto it = fields_.find(sym);
+    if (it == fields_.end()) {
+        throw LispError("instance of " + (cls_ ? cls_->name() : "<unknown>") +
+                        " has no field '" + sym->name() + "'");
+    }
+    return it->second;
+}
+
+std::string InstanceObj::to_repr() const {
+    static thread_local std::unordered_set<const InstanceObj*> printing;
+    if (printing.count(this)) {
+        return "#<" + (cls_ ? cls_->name() : "instance") + " ...>";
+    }
+    printing.insert(this);
+    struct Guard {
+        const InstanceObj* p;
+        ~Guard() { printing.erase(p); }
+    } guard{this};
+
+    std::string out = "#<" + (cls_ ? cls_->name() : "instance");
+    if (cls_) {
+        auto all_f = cls_->all_fields();
+        std::unordered_set<SymbolObj*> shown;
+        for (const auto& f : all_f) {
+            auto it = fields_.find(f.name);
+            if (it != fields_.end()) {
+                out += " " + f.name->name() + "=" + it->second.to_repr();
+                shown.insert(f.name);
+            }
+        }
+        for (const auto& kv : fields_) {
+            if (!shown.count(kv.first)) {
+                out += " " + kv.first->name() + "=" + kv.second.to_repr();
+            }
+        }
+    }
+    out += ">";
+    return out;
+}
+
+bool InstanceObj::equal_to(const HeapObject* other) const {
+    if (other->kind() != ValKind::Instance) return false;
+    const auto* o = static_cast<const InstanceObj*>(other);
+    if (this == o) return true;
+    if (cls_.get() != o->cls_.get()) return false;
+    if (fields_.size() != o->fields_.size()) return false;
+    static thread_local std::unordered_set<const InstanceObj*> comparing;
+    if (comparing.count(this)) return true;
+    comparing.insert(this);
+    struct Guard {
+        const InstanceObj* p;
+        ~Guard() { comparing.erase(p); }
+    } guard{this};
+    for (const auto& kv : fields_) {
+        auto it = o->fields_.find(kv.first);
+        if (it == o->fields_.end() || !kv.second.equal(it->second)) return false;
+    }
+    return true;
+}
+
+// ---------------- List Utilities ----------------
+
+std::vector<Val> list_to_vec(const Val& list, const char* context) {
+    std::vector<Val> result;
+    Val cur = list;
+    while (cur.is_cons()) {
+        ConsObj* c = cur.as_cons();
+        result.push_back(c->car());
+        cur = c->cdr();
+    }
+    if (!cur.is_nil()) {
+        throw LispError(std::string(context) + ": expected proper list");
+    }
+    return result;
+}
+
+Val vec_to_list(const std::vector<Val>& vec) {
+    Val res = Val::nil();
+    for (auto it = vec.rbegin(); it != vec.rend(); ++it) {
+        res = make_cons(*it, std::move(res));
+    }
+    return res;
+}
+
+bool is_proper_list(const Val& v) {
+    Val slow = v;
+    Val fast = v;
+    while (fast.is_cons()) {
+        fast = fast.as_cons()->cdr();
+        if (!fast.is_cons()) break;
+        fast = fast.as_cons()->cdr();
+        slow = slow.as_cons()->cdr();
+        if (slow.eq(fast)) return false;  // circular list
+    }
+    return fast.is_nil();
+}
+
+size_t list_length(const Val& v) {
+    size_t n = 0;
+    Val cur = v;
+    while (cur.is_cons()) {
+        ++n;
+        cur = cur.as_cons()->cdr();
+    }
+    if (!cur.is_nil()) {
+        throw LispError("length: expected proper list");
+    }
+    return n;
+}
+
+// ---------------- Signatures & Online Documentation Registry ----------------
+
+static std::string build_sig(const std::string& name,
+                             const std::vector<SymbolObj*>& params,
+                             SymbolObj* rest_param,
+                             size_t skip_params) {
+    std::string out = "(";
+    out += name.empty() ? "lambda" : name;
+    for (size_t i = skip_params; i < params.size(); ++i) {
+        out += " " + params[i]->name();
+    }
+    if (rest_param) {
+        out += " . " + rest_param->name();
+    }
+    out += ")";
+    return out;
+}
+
+std::string ClosureObj::format_signature(size_t skip_params) const {
+    return build_sig(name_, params_, rest_param_, skip_params);
+}
+
+std::string MacroObj::format_signature() const {
+    return build_sig(name_, params_, rest_param_, 0);
+}
+
+namespace {
+
+std::unordered_map<SymbolObj*, std::string>& doc_table() {
+    static std::unordered_map<SymbolObj*, std::string> tbl;
+    return tbl;
+}
+
+std::unordered_map<SymbolObj*, std::string>& doc_source_table() {
+    static std::unordered_map<SymbolObj*, std::string> tbl;
+    return tbl;
+}
+
+std::string& active_source_file() {
+    static std::string src;
+    return src;
+}
+
+}  // namespace
+
+void set_symbol_doc(SymbolObj* sym, std::string doc, std::string source_file) {
+    doc_table()[sym] = std::move(doc);
+    if (!source_file.empty()) {
+        doc_source_table()[sym] = std::move(source_file);
+    } else if (!current_source_file().empty() && doc_source_table().find(sym) == doc_source_table().end()) {
+        doc_source_table()[sym] = current_source_file();
+    }
+}
+
+std::string get_symbol_doc(SymbolObj* sym) {
+    auto it = doc_table().find(sym);
+    return (it != doc_table().end()) ? it->second : "";
+}
+
+std::string get_symbol_doc_source(SymbolObj* sym) {
+    auto it = doc_source_table().find(sym);
+    return (it != doc_source_table().end()) ? it->second : "";
+}
+
+const std::unordered_map<SymbolObj*, std::string>& all_symbol_docs() {
+    return doc_table();
+}
+
+std::string vm_closure_get_doc(VmClosureObj* cl);
+
+std::string get_object_doc(const Val& v) {
+    if (v.is_closure()) return v.as_closure()->doc();
+    if (v.is_vm_closure()) return vm_closure_get_doc(v.as_vm_closure());
+    if (v.is_macro()) return v.as_macro()->doc();
+    if (v.is_builtin()) return v.as_builtin()->doc();
+    if (v.is_class()) return v.as_class()->doc();
+    if (v.is_instance()) return v.as_instance()->cls()->doc();
+    return "";
+}
+
+const std::string& current_source_file() {
+    return active_source_file();
+}
+
+ScopedSourceFile::ScopedSourceFile(std::string filename) : prev_(active_source_file()) {
+    active_source_file() = std::move(filename);
+}
+
+ScopedSourceFile::~ScopedSourceFile() {
+    active_source_file() = std::move(prev_);
+}
+
+}  // namespace litorch

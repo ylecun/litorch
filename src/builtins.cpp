@@ -1,0 +1,1134 @@
+#include "builtins.hpp"
+#include "eval.hpp"
+#include "gc.hpp"
+#include "reader.hpp"
+#include "vm.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace litorch {
+
+namespace {
+
+void check_arity(const char* name, const std::vector<Val>& args, size_t expected) {
+    if (args.size() != expected) {
+        throw LispError(std::string(name) + ": expected " + std::to_string(expected) +
+                        " argument(s), got " + std::to_string(args.size()));
+    }
+}
+
+void check_arity_range(const char* name, const std::vector<Val>& args, size_t min_n, size_t max_n) {
+    if (args.size() < min_n || args.size() > max_n) {
+        throw LispError(std::string(name) + ": expected " + std::to_string(min_n) + ".." +
+                        std::to_string(max_n) + " argument(s), got " + std::to_string(args.size()));
+    }
+}
+
+void check_min_arity(const char* name, const std::vector<Val>& args, size_t min_n) {
+    if (args.size() < min_n) {
+        throw LispError(std::string(name) + ": expected at least " + std::to_string(min_n) +
+                        " argument(s), got " + std::to_string(args.size()));
+    }
+}
+
+int64_t expect_int(const char* name, const Val& v) {
+    if (!v.is_int()) {
+        throw LispError(std::string(name) + ": expected integer, got " + v.type_name());
+    }
+    return v.as_int();
+}
+
+double expect_num(const char* name, const Val& v) {
+    if (!v.is_number()) {
+        throw LispError(std::string(name) + ": expected number, got " + v.type_name());
+    }
+    return v.as_number();
+}
+
+std::string expect_string_or_sym(const char* name, const Val& v) {
+    if (v.is_string()) return v.as_string()->value();
+    if (v.is_symbol()) return v.as_symbol()->name();
+    throw LispError(std::string(name) + ": expected string or symbol, got " + v.type_name());
+}
+
+void def_builtin(EnvObj* env, const std::string& name, BuiltinFn fn) {
+    env->define(name, make_builtin(name, std::move(fn)));
+}
+
+}  // namespace
+
+void register_builtins(EnvObj* env) {
+    // ---------------- Arithmetic ----------------
+    def_builtin(env, "+", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        bool is_f = false;
+        int64_t isum = 0;
+        double fsum = 0.0;
+        for (const auto& a : args) {
+            if (!a.is_number()) throw LispError("+: expected number, got " + a.type_name());
+            if (a.is_float()) {
+                if (!is_f) { fsum = static_cast<double>(isum); is_f = true; }
+                fsum += a.as_float();
+            } else if (is_f) {
+                fsum += static_cast<double>(a.as_int());
+            } else {
+                isum += a.as_int();
+            }
+        }
+        return is_f ? Val::make_float(fsum) : Val::make_int(isum);
+    });
+
+    def_builtin(env, "*", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        bool is_f = false;
+        int64_t iprod = 1;
+        double fprod = 1.0;
+        for (const auto& a : args) {
+            if (!a.is_number()) throw LispError("*: expected number, got " + a.type_name());
+            if (a.is_float()) {
+                if (!is_f) { fprod = static_cast<double>(iprod); is_f = true; }
+                fprod *= a.as_float();
+            } else if (is_f) {
+                fprod *= static_cast<double>(a.as_int());
+            } else {
+                iprod *= a.as_int();
+            }
+        }
+        return is_f ? Val::make_float(fprod) : Val::make_int(iprod);
+    });
+
+    def_builtin(env, "-", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("-", args, 1);
+        if (args.size() == 1) {
+            if (args[0].is_int()) return Val::make_int(-args[0].as_int());
+            if (args[0].is_float()) return Val::make_float(-args[0].as_float());
+            throw LispError("-: expected number");
+        }
+        bool is_f = args[0].is_float();
+        int64_t iacc = is_f ? 0 : expect_int("-", args[0]);
+        double facc = is_f ? args[0].as_float() : 0.0;
+        for (size_t i = 1; i < args.size(); ++i) {
+            if (!args[i].is_number()) throw LispError("-: expected number");
+            if (args[i].is_float()) {
+                if (!is_f) { facc = static_cast<double>(iacc); is_f = true; }
+                facc -= args[i].as_float();
+            } else if (is_f) {
+                facc -= static_cast<double>(args[i].as_int());
+            } else {
+                iacc -= args[i].as_int();
+            }
+        }
+        return is_f ? Val::make_float(facc) : Val::make_int(iacc);
+    });
+
+    def_builtin(env, "/", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("/", args, 1);
+        if (args.size() == 1) {
+            double d = expect_num("/", args[0]);
+            if (d == 0.0) throw LispError("/: division by zero");
+            return Val::make_float(1.0 / d);
+        }
+        double acc = expect_num("/", args[0]);
+        bool all_int = args[0].is_int();
+        int64_t iacc = all_int ? args[0].as_int() : 0;
+        for (size_t i = 1; i < args.size(); ++i) {
+            double d = expect_num("/", args[i]);
+            if (d == 0.0) throw LispError("/: division by zero");
+            acc /= d;
+            if (all_int && args[i].is_int() && (iacc % args[i].as_int() == 0)) {
+                iacc /= args[i].as_int();
+            } else {
+                all_int = false;
+            }
+        }
+        return all_int ? Val::make_int(iacc) : Val::make_float(acc);
+    });
+
+    def_builtin(env, "quotient", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("quotient", args, 2);
+        int64_t a = expect_int("quotient", args[0]);
+        int64_t b = expect_int("quotient", args[1]);
+        if (b == 0) throw LispError("quotient: division by zero");
+        return Val::make_int(a / b);
+    });
+
+    def_builtin(env, "remainder", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("remainder", args, 2);
+        int64_t a = expect_int("remainder", args[0]);
+        int64_t b = expect_int("remainder", args[1]);
+        if (b == 0) throw LispError("remainder: division by zero");
+        return Val::make_int(a % b);
+    });
+
+    def_builtin(env, "modulo", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("modulo", args, 2);
+        int64_t a = expect_int("modulo", args[0]);
+        int64_t b = expect_int("modulo", args[1]);
+        if (b == 0) throw LispError("modulo: division by zero");
+        int64_t r = a % b;
+        if ((r < 0 && b > 0) || (r > 0 && b < 0)) r += b;
+        return Val::make_int(r);
+    });
+
+    def_builtin(env, "abs", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("abs", args, 1);
+        if (args[0].is_int()) return Val::make_int(std::llabs(args[0].as_int()));
+        return Val::make_float(std::fabs(expect_num("abs", args[0])));
+    });
+
+    def_builtin(env, "min", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("min", args, 1);
+        Val best = args[0];
+        double best_v = expect_num("min", best);
+        bool any_f = best.is_float();
+        for (size_t i = 1; i < args.size(); ++i) {
+            double v = expect_num("min", args[i]);
+            if (args[i].is_float()) any_f = true;
+            if (v < best_v) { best_v = v; best = args[i]; }
+        }
+        return any_f ? Val::make_float(best_v) : best;
+    });
+
+    def_builtin(env, "max", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("max", args, 1);
+        Val best = args[0];
+        double best_v = expect_num("max", best);
+        bool any_f = best.is_float();
+        for (size_t i = 1; i < args.size(); ++i) {
+            double v = expect_num("max", args[i]);
+            if (args[i].is_float()) any_f = true;
+            if (v > best_v) { best_v = v; best = args[i]; }
+        }
+        return any_f ? Val::make_float(best_v) : best;
+    });
+
+    def_builtin(env, "expt", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("expt", args, 2);
+        if (args[0].is_int() && args[1].is_int() && args[1].as_int() >= 0) {
+            int64_t base = args[0].as_int();
+            int64_t exp = args[1].as_int();
+            int64_t res = 1;
+            while (exp > 0) {
+                if (exp & 1) res *= base;
+                base *= base;
+                exp >>= 1;
+            }
+            return Val::make_int(res);
+        }
+        return Val::make_float(std::pow(expect_num("expt", args[0]), expect_num("expt", args[1])));
+    });
+
+    def_builtin(env, "sqrt", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("sqrt", args, 1);
+        return Val::make_float(std::sqrt(expect_num("sqrt", args[0])));
+    });
+    def_builtin(env, "exp", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("exp", args, 1);
+        return Val::make_float(std::exp(expect_num("exp", args[0])));
+    });
+    def_builtin(env, "log", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("log", args, 1);
+        return Val::make_float(std::log(expect_num("log", args[0])));
+    });
+    def_builtin(env, "sin", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("sin", args, 1);
+        return Val::make_float(std::sin(expect_num("sin", args[0])));
+    });
+    def_builtin(env, "cos", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("cos", args, 1);
+        return Val::make_float(std::cos(expect_num("cos", args[0])));
+    });
+    def_builtin(env, "tan", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("tan", args, 1);
+        return Val::make_float(std::tan(expect_num("tan", args[0])));
+    });
+    def_builtin(env, "floor", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("floor", args, 1);
+        if (args[0].is_int()) return args[0];
+        return Val::make_int(static_cast<int64_t>(std::floor(expect_num("floor", args[0]))));
+    });
+    def_builtin(env, "ceiling", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("ceiling", args, 1);
+        if (args[0].is_int()) return args[0];
+        return Val::make_int(static_cast<int64_t>(std::ceil(expect_num("ceiling", args[0]))));
+    });
+    def_builtin(env, "round", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("round", args, 1);
+        if (args[0].is_int()) return args[0];
+        return Val::make_int(static_cast<int64_t>(std::llround(expect_num("round", args[0]))));
+    });
+    def_builtin(env, "exact->inexact", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("exact->inexact", args, 1);
+        return Val::make_float(expect_num("exact->inexact", args[0]));
+    });
+    def_builtin(env, "inexact->exact", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("inexact->exact", args, 1);
+        return Val::make_int(static_cast<int64_t>(expect_num("inexact->exact", args[0])));
+    });
+
+    // Numeric comparisons (variadic chain, per R5RS)
+    auto make_cmp = [](const char* name, auto pred) {
+        return [name, pred](const std::vector<Val>& args, EnvObj*) -> Val {
+            check_min_arity(name, args, 2);
+            for (size_t i = 0; i + 1 < args.size(); ++i) {
+                double a = expect_num(name, args[i]);
+                double b = expect_num(name, args[i + 1]);
+                if (!pred(a, b)) return Val::make_bool(false);
+            }
+            return Val::make_bool(true);
+        };
+    };
+    def_builtin(env, "=", make_cmp("=", [](double a, double b) { return a == b; }));
+    def_builtin(env, "<", make_cmp("<", [](double a, double b) { return a < b; }));
+    def_builtin(env, ">", make_cmp(">", [](double a, double b) { return a > b; }));
+    def_builtin(env, "<=", make_cmp("<=", [](double a, double b) { return a <= b; }));
+    def_builtin(env, ">=", make_cmp(">=", [](double a, double b) { return a >= b; }));
+
+    def_builtin(env, "zero?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("zero?", args, 1);
+        return Val::make_bool(expect_num("zero?", args[0]) == 0.0);
+    });
+    def_builtin(env, "positive?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("positive?", args, 1);
+        return Val::make_bool(expect_num("positive?", args[0]) > 0.0);
+    });
+    def_builtin(env, "negative?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("negative?", args, 1);
+        return Val::make_bool(expect_num("negative?", args[0]) < 0.0);
+    });
+    def_builtin(env, "even?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("even?", args, 1);
+        return Val::make_bool((expect_int("even?", args[0]) % 2) == 0);
+    });
+    def_builtin(env, "odd?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("odd?", args, 1);
+        return Val::make_bool((expect_int("odd?", args[0]) % 2) != 0);
+    });
+
+    // ---------------- Equivalence & Type Predicates ----------------
+    def_builtin(env, "eq?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("eq?", args, 2);
+        return Val::make_bool(args[0].eq(args[1]));
+    });
+    def_builtin(env, "eqv?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("eqv?", args, 2);
+        return Val::make_bool(args[0].eqv(args[1]));
+    });
+    def_builtin(env, "equal?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("equal?", args, 2);
+        return Val::make_bool(args[0].equal(args[1]));
+    });
+    def_builtin(env, "not", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("not", args, 1);
+        return Val::make_bool(!args[0].is_truthy());
+    });
+    def_builtin(env, "null?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("null?", args, 1);
+        return Val::make_bool(args[0].is_nil());
+    });
+    def_builtin(env, "boolean?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("boolean?", args, 1);
+        return Val::make_bool(args[0].is_bool());
+    });
+    def_builtin(env, "number?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("number?", args, 1);
+        return Val::make_bool(args[0].is_number());
+    });
+    def_builtin(env, "integer?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("integer?", args, 1);
+        return Val::make_bool(args[0].is_int());
+    });
+    def_builtin(env, "real?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("real?", args, 1);
+        return Val::make_bool(args[0].is_number());
+    });
+    def_builtin(env, "char?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("char?", args, 1);
+        return Val::make_bool(args[0].is_char());
+    });
+    def_builtin(env, "symbol?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("symbol?", args, 1);
+        return Val::make_bool(args[0].is_symbol());
+    });
+    def_builtin(env, "string?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("string?", args, 1);
+        return Val::make_bool(args[0].is_string());
+    });
+    def_builtin(env, "pair?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("pair?", args, 1);
+        return Val::make_bool(args[0].is_cons());
+    });
+    def_builtin(env, "list?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("list?", args, 1);
+        return Val::make_bool(is_proper_list(args[0]));
+    });
+    def_builtin(env, "vector?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("vector?", args, 1);
+        return Val::make_bool(args[0].is_vector());
+    });
+    def_builtin(env, "dict?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("dict?", args, 1);
+        return Val::make_bool(args[0].is_dict());
+    });
+    def_builtin(env, "procedure?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("procedure?", args, 1);
+        return Val::make_bool(args[0].is_procedure());
+    });
+    def_builtin(env, "tensor?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("tensor?", args, 1);
+        return Val::make_bool(args[0].is_tensor());
+    });
+    def_builtin(env, "pointer?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("pointer?", args, 1);
+        return Val::make_bool(args[0].is_pointer());
+    });
+    def_builtin(env, "type-of", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("type-of", args, 1);
+        return make_symbol(args[0].type_name());
+    });
+
+    // ---------------- Pairs & Lists ----------------
+    def_builtin(env, "cons", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("cons", args, 2);
+        return make_cons(args[0], args[1]);
+    });
+    def_builtin(env, "car", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("car", args, 1);
+        return args[0].as_cons()->car();
+    });
+    def_builtin(env, "cdr", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("cdr", args, 1);
+        return args[0].as_cons()->cdr();
+    });
+    def_builtin(env, "set-car!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("set-car!", args, 2);
+        args[0].as_cons()->set_car(args[1]);
+        return Val::make_void();
+    });
+    def_builtin(env, "set-cdr!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("set-cdr!", args, 2);
+        args[0].as_cons()->set_cdr(args[1]);
+        return Val::make_void();
+    });
+    def_builtin(env, "list", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return vec_to_list(args);
+    });
+    def_builtin(env, "length", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("length", args, 1);
+        return Val::make_int(static_cast<int64_t>(list_length(args[0])));
+    });
+    def_builtin(env, "append", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) return Val::nil();
+        std::vector<Val> all;
+        for (size_t i = 0; i + 1 < args.size(); ++i) {
+            auto v = list_to_vec(args[i], "append");
+            all.insert(all.end(), v.begin(), v.end());
+        }
+        Val res = args.back();
+        for (auto it = all.rbegin(); it != all.rend(); ++it) {
+            res = make_cons(*it, std::move(res));
+        }
+        return res;
+    });
+    def_builtin(env, "reverse", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("reverse", args, 1);
+        auto v = list_to_vec(args[0], "reverse");
+        std::reverse(v.begin(), v.end());
+        return vec_to_list(v);
+    });
+    def_builtin(env, "list-ref", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("list-ref", args, 2);
+        int64_t idx = expect_int("list-ref", args[1]);
+        if (idx < 0) throw LispError("list-ref: negative index");
+        Val cur = args[0];
+        for (int64_t i = 0; i < idx; ++i) {
+            if (!cur.is_cons()) throw LispError("list-ref: index out of bounds");
+            cur = cur.as_cons()->cdr();
+        }
+        if (!cur.is_cons()) throw LispError("list-ref: index out of bounds");
+        return cur.as_cons()->car();
+    });
+    def_builtin(env, "list-tail", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("list-tail", args, 2);
+        int64_t k = expect_int("list-tail", args[1]);
+        if (k < 0) throw LispError("list-tail: negative index");
+        Val cur = args[0];
+        for (int64_t i = 0; i < k; ++i) {
+            if (!cur.is_cons()) throw LispError("list-tail: index out of bounds");
+            cur = cur.as_cons()->cdr();
+        }
+        return cur;
+    });
+    def_builtin(env, "range", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity_range("range", args, 1, 3);
+        int64_t start = 0, end = 0, step = 1;
+        if (args.size() == 1) {
+            end = expect_int("range", args[0]);
+        } else if (args.size() == 2) {
+            start = expect_int("range", args[0]);
+            end = expect_int("range", args[1]);
+        } else {
+            start = expect_int("range", args[0]);
+            end = expect_int("range", args[1]);
+            step = expect_int("range", args[2]);
+        }
+        if (step == 0) throw LispError("range: step cannot be 0");
+        std::vector<Val> out;
+        if (step > 0) {
+            for (int64_t i = start; i < end; i += step) out.push_back(Val::make_int(i));
+        } else {
+            for (int64_t i = start; i > end; i += step) out.push_back(Val::make_int(i));
+        }
+        return vec_to_list(out);
+    });
+
+    // Higher-order list primitives
+    def_builtin(env, "apply", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_min_arity("apply", args, 2);
+        std::vector<Val> call_args;
+        for (size_t i = 1; i + 1 < args.size(); ++i) {
+            call_args.push_back(args[i]);
+        }
+        auto tail = list_to_vec(args.back(), "apply");
+        call_args.insert(call_args.end(), tail.begin(), tail.end());
+        return apply_proc(args[0], call_args, call_env);
+    });
+
+    def_builtin(env, "map", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_min_arity("map", args, 2);
+        std::vector<std::vector<Val>> lists;
+        size_t min_len = SIZE_MAX;
+        for (size_t i = 1; i < args.size(); ++i) {
+            auto v = list_to_vec(args[i], "map");
+            min_len = std::min(min_len, v.size());
+            lists.push_back(std::move(v));
+        }
+        std::vector<Val> results;
+        results.reserve(min_len);
+        std::vector<Val> call_args(lists.size());
+        for (size_t i = 0; i < min_len; ++i) {
+            for (size_t j = 0; j < lists.size(); ++j) call_args[j] = lists[j][i];
+            results.push_back(apply_proc(args[0], call_args, call_env));
+        }
+        return vec_to_list(results);
+    });
+
+    def_builtin(env, "for-each", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_min_arity("for-each", args, 2);
+        std::vector<std::vector<Val>> lists;
+        size_t min_len = SIZE_MAX;
+        for (size_t i = 1; i < args.size(); ++i) {
+            auto v = list_to_vec(args[i], "for-each");
+            min_len = std::min(min_len, v.size());
+            lists.push_back(std::move(v));
+        }
+        std::vector<Val> call_args(lists.size());
+        for (size_t i = 0; i < min_len; ++i) {
+            for (size_t j = 0; j < lists.size(); ++j) call_args[j] = lists[j][i];
+            (void)apply_proc(args[0], call_args, call_env);
+        }
+        return Val::make_void();
+    });
+
+    def_builtin(env, "filter", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("filter", args, 2);
+        auto items = list_to_vec(args[1], "filter");
+        std::vector<Val> out;
+        for (const auto& it : items) {
+            if (apply_proc(args[0], {it}, call_env).is_truthy()) {
+                out.push_back(it);
+            }
+        }
+        return vec_to_list(out);
+    });
+
+    def_builtin(env, "fold-left", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("fold-left", args, 3);
+        Val acc = args[1];
+        auto items = list_to_vec(args[2], "fold-left");
+        for (const auto& it : items) {
+            acc = apply_proc(args[0], {acc, it}, call_env);
+        }
+        return acc;
+    });
+
+    def_builtin(env, "fold-right", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("fold-right", args, 3);
+        Val acc = args[1];
+        auto items = list_to_vec(args[2], "fold-right");
+        for (auto it = items.rbegin(); it != items.rend(); ++it) {
+            acc = apply_proc(args[0], {*it, acc}, call_env);
+        }
+        return acc;
+    });
+
+    // ---------------- Vectors ----------------
+    def_builtin(env, "make-vector", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity_range("make-vector", args, 1, 2);
+        int64_t n = expect_int("make-vector", args[0]);
+        if (n < 0) throw LispError("make-vector: negative size");
+        Val fill = (args.size() == 2) ? args[1] : Val::make_int(0);
+        return make_vector(std::vector<Val>(static_cast<size_t>(n), fill));
+    });
+    def_builtin(env, "vector", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return make_vector(args);
+    });
+    def_builtin(env, "vector-length", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("vector-length", args, 1);
+        return Val::make_int(static_cast<int64_t>(args[0].as_vector()->elems().size()));
+    });
+    def_builtin(env, "vector-ref", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("vector-ref", args, 2);
+        const auto& v = args[0].as_vector()->elems();
+        int64_t idx = expect_int("vector-ref", args[1]);
+        if (idx < 0 || static_cast<size_t>(idx) >= v.size()) {
+            throw LispError("vector-ref: index out of bounds");
+        }
+        return v[static_cast<size_t>(idx)];
+    });
+    def_builtin(env, "vector-set!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("vector-set!", args, 3);
+        auto& v = args[0].as_vector()->elems_mut();
+        int64_t idx = expect_int("vector-set!", args[1]);
+        if (idx < 0 || static_cast<size_t>(idx) >= v.size()) {
+            throw LispError("vector-set!: index out of bounds");
+        }
+        v[static_cast<size_t>(idx)] = args[2];
+        return Val::make_void();
+    });
+    def_builtin(env, "vector->list", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("vector->list", args, 1);
+        return vec_to_list(args[0].as_vector()->elems());
+    });
+    def_builtin(env, "list->vector", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("list->vector", args, 1);
+        return make_vector(list_to_vec(args[0], "list->vector"));
+    });
+
+    // ---------------- Dictionaries ----------------
+    def_builtin(env, "make-dict", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() % 2 != 0) throw LispError("make-dict: expects even number of key/value args");
+        Val d = make_dict();
+        auto& m = d.as_dict()->map();
+        for (size_t i = 0; i < args.size(); i += 2) {
+            m[expect_string_or_sym("make-dict", args[i])] = args[i + 1];
+        }
+        return d;
+    });
+    def_builtin(env, "dict-ref", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity_range("dict-ref", args, 2, 3);
+        const auto& m = args[0].as_dict()->map();
+        std::string k = expect_string_or_sym("dict-ref", args[1]);
+        auto it = m.find(k);
+        if (it != m.end()) return it->second;
+        if (args.size() == 3) return args[2];
+        throw LispError("dict-ref: key not found: " + k);
+    });
+    def_builtin(env, "dict-set!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("dict-set!", args, 3);
+        args[0].as_dict()->map()[expect_string_or_sym("dict-set!", args[1])] = args[2];
+        return Val::make_void();
+    });
+    def_builtin(env, "dict-has?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("dict-has?", args, 2);
+        const auto& m = args[0].as_dict()->map();
+        return Val::make_bool(m.count(expect_string_or_sym("dict-has?", args[1])) > 0);
+    });
+    def_builtin(env, "dict-delete!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("dict-delete!", args, 2);
+        args[0].as_dict()->map().erase(expect_string_or_sym("dict-delete!", args[1]));
+        return Val::make_void();
+    });
+    def_builtin(env, "dict-keys", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("dict-keys", args, 1);
+        std::vector<Val> keys;
+        for (const auto& kv : args[0].as_dict()->map()) {
+            keys.push_back(make_string(kv.first));
+        }
+        return vec_to_list(keys);
+    });
+    def_builtin(env, "dict-length", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("dict-length", args, 1);
+        return Val::make_int(static_cast<int64_t>(args[0].as_dict()->map().size()));
+    });
+
+    // ---------------- Strings & Symbols ----------------
+    def_builtin(env, "string-length", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("string-length", args, 1);
+        return Val::make_int(static_cast<int64_t>(args[0].as_string()->value().size()));
+    });
+    def_builtin(env, "string-ref", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("string-ref", args, 2);
+        const auto& s = args[0].as_string()->value();
+        int64_t i = expect_int("string-ref", args[1]);
+        if (i < 0 || static_cast<size_t>(i) >= s.size()) throw LispError("string-ref: out of bounds");
+        return Val::make_char(s[static_cast<size_t>(i)]);
+    });
+    def_builtin(env, "string-append", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        std::string out;
+        for (const auto& a : args) out += a.as_string()->value();
+        return make_string(std::move(out));
+    });
+    def_builtin(env, "substring", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity_range("substring", args, 2, 3);
+        const auto& s = args[0].as_string()->value();
+        int64_t start = expect_int("substring", args[1]);
+        int64_t end = (args.size() == 3) ? expect_int("substring", args[2]) : static_cast<int64_t>(s.size());
+        if (start < 0 || end < start || static_cast<size_t>(end) > s.size()) {
+            throw LispError("substring: invalid range");
+        }
+        return make_string(s.substr(static_cast<size_t>(start), static_cast<size_t>(end - start)));
+    });
+    def_builtin(env, "string=?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("string=?", args, 2);
+        return Val::make_bool(args[0].as_string()->value() == args[1].as_string()->value());
+    });
+    def_builtin(env, "string<?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("string<?", args, 2);
+        return Val::make_bool(args[0].as_string()->value() < args[1].as_string()->value());
+    });
+    def_builtin(env, "string->symbol", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("string->symbol", args, 1);
+        return make_symbol(args[0].as_string()->value());
+    });
+    def_builtin(env, "symbol->string", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("symbol->string", args, 1);
+        return make_string(args[0].as_symbol()->name());
+    });
+    def_builtin(env, "number->string", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("number->string", args, 1);
+        if (!args[0].is_number()) throw LispError("number->string: expected number");
+        return make_string(args[0].to_repr());
+    });
+    def_builtin(env, "string->number", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("string->number", args, 1);
+        Val v = read_one(args[0].as_string()->value());
+        return v.is_number() ? v : Val::make_bool(false);
+    });
+    def_builtin(env, "format", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("format", args, 1);
+        const std::string& fmt = args[0].as_string()->value();
+        std::string out;
+        size_t arg_idx = 1;
+        for (size_t i = 0; i < fmt.size(); ++i) {
+            if (fmt[i] == '~' && i + 1 < fmt.size()) {
+                char spec = fmt[++i];
+                if (spec == '~') {
+                    out.push_back('~');
+                } else if (spec == '%') {
+                    out.push_back('\n');
+                } else if (spec == 'a' || spec == 'A') {
+                    if (arg_idx >= args.size()) throw LispError("format: not enough arguments");
+                    out += args[arg_idx++].to_display();
+                } else if (spec == 's' || spec == 'S') {
+                    if (arg_idx >= args.size()) throw LispError("format: not enough arguments");
+                    out += args[arg_idx++].to_repr();
+                } else {
+                    out.push_back('~');
+                    out.push_back(spec);
+                }
+            } else {
+                out.push_back(fmt[i]);
+            }
+        }
+        return make_string(std::move(out));
+    });
+
+    // ---------------- I/O, Eval & Control ----------------
+    def_builtin(env, "display", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("display", args, 1);
+        std::cout << args[0].to_display() << std::flush;
+        return Val::make_void();
+    });
+    def_builtin(env, "write", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("write", args, 1);
+        std::cout << args[0].to_repr() << std::flush;
+        return Val::make_void();
+    });
+    def_builtin(env, "newline", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("newline", args, 0);
+        std::cout << '\n' << std::flush;
+        return Val::make_void();
+    });
+    def_builtin(env, "println", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (i > 0) std::cout << ' ';
+            std::cout << args[i].to_display();
+        }
+        std::cout << '\n' << std::flush;
+        return Val::make_void();
+    });
+    def_builtin(env, "error", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        std::ostringstream oss;
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (i > 0) oss << " ";
+            oss << args[i].to_display();
+        }
+        throw LispError(oss.str().empty() ? "error" : oss.str());
+    });
+    def_builtin(env, "assert", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity_range("assert", args, 1, 2);
+        if (!args[0].is_truthy()) {
+            std::string msg = (args.size() == 2) ? args[1].to_display() : "assertion failed";
+            throw LispError("AssertionError: " + msg);
+        }
+        return Val::make_bool(true);
+    });
+    def_builtin(env, "eval", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity_range("eval", args, 1, 2);
+        Rc<EnvObj> target = (args.size() == 2) ? Rc<EnvObj>::borrow(args[1].as_env())
+                                               : Rc<EnvObj>::borrow(call_env);
+        return eval(args[0], std::move(target));
+    });
+    def_builtin(env, "read-string", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("read-string", args, 1);
+        return read_one(args[0].as_string()->value());
+    });
+    def_builtin(env, "load", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("load", args, 1);
+        // Always evaluate loaded files into the top-level global environment so
+        // Scheme wrappers (like the search-path `load` in lib/prelude.scm) bind globals cleanly.
+        EnvObj* root = call_env ? call_env : env;
+        while (root && root->parent()) root = root->parent();
+        return load_file(args[0].as_string()->value(), Rc<EnvObj>::borrow(root));
+    });
+    def_builtin(env, "read-file", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("read-file", args, 1);
+        std::ifstream ifs(args[0].as_string()->value());
+        if (!ifs) throw LispError("read-file: cannot open " + args[0].as_string()->value());
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        return make_string(oss.str());
+    });
+    def_builtin(env, "write-file", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("write-file", args, 2);
+        std::ofstream ofs(args[0].as_string()->value());
+        if (!ofs) throw LispError("write-file: cannot open " + args[0].as_string()->value());
+        ofs << args[1].as_string()->value();
+        return Val::make_void();
+    });
+    def_builtin(env, "time-ms", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("time-ms", args, 0);
+        using namespace std::chrono;
+        double ms = duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+        return Val::make_float(ms);
+    });
+    def_builtin(env, "send", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_min_arity("send", args, 2);
+        std::vector<Val> msg(args.begin() + 1, args.end());
+        return apply_proc(args[0], msg, call_env);
+    });
+
+    // ---------------- Object / Class System Builtins ----------------
+    def_builtin(env, "class?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("class?", args, 1);
+        return Val::make_bool(args[0].is_class());
+    });
+    def_builtin(env, "instance?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("instance?", args, 1);
+        return Val::make_bool(args[0].is_instance());
+    });
+    def_builtin(env, "is-a?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("is-a?", args, 2);
+        if (!args[0].is_instance()) return Val::make_bool(false);
+        return Val::make_bool(args[0].as_instance()->is_a(args[1].as_class()));
+    });
+    def_builtin(env, "subclass?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("subclass?", args, 2);
+        return Val::make_bool(args[0].as_class()->is_subclass_of(args[1].as_class()));
+    });
+    def_builtin(env, "class-of", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("class-of", args, 1);
+        return Val::borrow(args[0].as_instance()->cls());
+    });
+    def_builtin(env, "class-name", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("class-name", args, 1);
+        return make_symbol(args[0].as_class()->name());
+    });
+    def_builtin(env, "class-parent", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("class-parent", args, 1);
+        ClassObj* p = args[0].as_class()->parent();
+        return p ? Val::borrow(p) : Val::nil();
+    });
+    def_builtin(env, "class-fields", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("class-fields", args, 1);
+        auto fs = args[0].as_class()->all_fields();
+        std::vector<Val> out;
+        out.reserve(fs.size());
+        for (const auto& f : fs) out.push_back(Val::borrow(f.name));
+        return vec_to_list(out);
+    });
+    def_builtin(env, "class-methods", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("class-methods", args, 1);
+        auto ms = args[0].as_class()->all_method_names();
+        std::vector<Val> out;
+        out.reserve(ms.size());
+        for (SymbolObj* m : ms) out.push_back(Val::borrow(m));
+        return vec_to_list(out);
+    });
+
+    auto make_inst_fn = [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_min_arity("new", args, 1);
+        ClassObj* cls = args[0].as_class();
+        std::vector<Val> ctor_args(args.begin() + 1, args.end());
+        return instantiate_class(cls, ctor_args, call_env);
+    };
+    def_builtin(env, "new", make_inst_fn);
+    def_builtin(env, "make", make_inst_fn);
+
+    def_builtin(env, "field", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("field", args, 2);
+        return args[0].as_instance()->get_field(args[1].as_symbol());
+    });
+    def_builtin(env, "get-field", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("get-field", args, 2);
+        return args[0].as_instance()->get_field(args[1].as_symbol());
+    });
+    def_builtin(env, "set-field!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("set-field!", args, 3);
+        args[0].as_instance()->set_field(args[1].as_symbol(), args[2]);
+        return Val::make_void();
+    });
+    def_builtin(env, "has-field?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("has-field?", args, 2);
+        if (!args[0].is_instance()) return Val::make_bool(false);
+        return Val::make_bool(args[0].as_instance()->has_field(args[1].as_symbol()));
+    });
+    def_builtin(env, "responds-to?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("responds-to?", args, 2);
+        if (!args[0].is_instance()) return Val::make_bool(false);
+        return Val::make_bool(args[0].as_instance()->cls()->lookup_method(args[1].as_symbol()) != nullptr);
+    });
+    def_builtin(env, "class-add-method!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("class-add-method!", args, 3);
+        ClassObj* cls = args[0].as_class();
+        SymbolObj* mname = args[1].as_symbol();
+        cls->add_method(mname, args[2], false);  // raw (lambda (self args...) ...)
+        return Val::make_void();
+    });
+
+    // ---------------- Reference-Count GC Introspection & Control ----------------
+    def_builtin(env, "gc-stats", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("gc-stats", args, 0);
+        const GcStats& s = GcRuntime::instance().stats();
+        Val d = make_dict();
+        auto& m = d.as_dict()->map();
+        m["total-allocs"] = Val::make_int(static_cast<int64_t>(s.total_allocs));
+        m["total-frees"] = Val::make_int(static_cast<int64_t>(s.total_frees));
+        m["live-objects"] = Val::make_int(static_cast<int64_t>(s.live_objects));
+        m["peak-live-objects"] = Val::make_int(static_cast<int64_t>(s.peak_live_objects));
+        m["cycle-collections"] = Val::make_int(static_cast<int64_t>(s.cycle_collections));
+        m["cycles-freed"] = Val::make_int(static_cast<int64_t>(s.cycles_freed));
+        m["purple-count"] = Val::make_int(static_cast<int64_t>(s.purple_count));
+        m["auto-cycle-collect"] = Val::make_bool(s.auto_cycle_collect);
+        m["cycle-threshold"] = Val::make_int(static_cast<int64_t>(s.cycle_threshold));
+        return d;
+    });
+
+    def_builtin(env, "rc-count", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("rc-count", args, 1);
+        if (!args[0].is_heap()) {
+            return Val::make_int(0);  // immediate value (no heap allocation)
+        }
+        // Subtract 1 for the temporary argument copy held in `args[0]`.
+        int64_t rc = args[0].as_heap()->refcount() - 1;
+        return Val::make_int(rc < 0 ? 0 : rc);
+    });
+
+    def_builtin(env, "gc-collect-cycles", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("gc-collect-cycles", args, 0);
+        uint64_t freed = GcRuntime::instance().collect_cycles();
+        return Val::make_int(static_cast<int64_t>(freed));
+    });
+
+    def_builtin(env, "gc-set-auto-cycle!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("gc-set-auto-cycle!", args, 1);
+        GcRuntime::instance().set_auto_cycle_collect(args[0].is_truthy());
+        return Val::make_void();
+    });
+
+    def_builtin(env, "gc-set-cycle-threshold!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("gc-set-cycle-threshold!", args, 1);
+        int64_t t = expect_int("gc-set-cycle-threshold!", args[0]);
+        if (t < 1) throw LispError("gc-set-cycle-threshold!: must be >= 1");
+        GcRuntime::instance().set_cycle_threshold(static_cast<uint64_t>(t));
+        return Val::make_void();
+    });
+
+    // ---------------- Online Documentation Builtins ----------------
+    def_builtin(env, "set-doc!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("set-doc!", args, 2);
+        std::string text = args[1].as_string()->value();
+        if (args[0].is_symbol()) {
+            SymbolObj* sym = args[0].as_symbol();
+            set_symbol_doc(sym, text);
+            Val bound;
+            if (call_env && call_env->lookup(sym, bound)) {
+                if (bound.is_closure()) bound.as_closure()->set_doc(text);
+                else if (bound.is_vm_closure()) bound.as_vm_closure()->set_doc(text);
+                else if (bound.is_macro()) bound.as_macro()->set_doc(text);
+                else if (bound.is_builtin()) bound.as_builtin()->set_doc(text);
+                else if (bound.is_class()) bound.as_class()->set_doc(text);
+            }
+            return Val::make_void();
+        }
+        if (args[0].is_closure()) { args[0].as_closure()->set_doc(text); return Val::make_void(); }
+        if (args[0].is_vm_closure()) { args[0].as_vm_closure()->set_doc(text); return Val::make_void(); }
+        if (args[0].is_macro()) { args[0].as_macro()->set_doc(text); return Val::make_void(); }
+        if (args[0].is_builtin()) { args[0].as_builtin()->set_doc(text); return Val::make_void(); }
+        if (args[0].is_class()) { args[0].as_class()->set_doc(text); return Val::make_void(); }
+        throw LispError("set-doc!: target must be a symbol, procedure, macro, primitive, or class");
+    });
+
+    def_builtin(env, "disassemble", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("disassemble", args, 1);
+        if (!args[0].is_vm_closure()) {
+            throw LispError("disassemble: expected a compiled procedure, got " + args[0].type_name());
+        }
+        std::cout << disassemble_closure(args[0].as_vm_closure()) << std::flush;
+        return Val::make_void();
+    });
+
+    def_builtin(env, "apropos", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("apropos", args, 1);
+        std::string pat = expect_string_or_sym("apropos", args[0]);
+        print_apropos(pat, call_env);
+        return Val::make_void();
+    });
+
+    // ---------------- Native C-Transpiler & Load-Path OS Helpers ----------------
+    def_builtin(env, "file-exists?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("file-exists?", args, 1);
+        std::error_code ec;
+        return Val::make_bool(std::filesystem::exists(args[0].as_string()->value(), ec));
+    });
+
+    def_builtin(env, "regular-file?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("regular-file?", args, 1);
+        std::error_code ec;
+        return Val::make_bool(std::filesystem::is_regular_file(args[0].as_string()->value(), ec));
+    });
+
+    def_builtin(env, "directory?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("directory?", args, 1);
+        std::error_code ec;
+        return Val::make_bool(std::filesystem::is_directory(args[0].as_string()->value(), ec));
+    });
+
+    def_builtin(env, "list-subdirs", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("list-subdirs", args, 1);
+        std::string root = args[0].as_string()->value();
+        std::error_code ec;
+        std::vector<std::string> dirs;
+        if (std::filesystem::is_directory(root, ec)) {
+            for (auto it = std::filesystem::recursive_directory_iterator(
+                     root, std::filesystem::directory_options::skip_permission_denied, ec);
+                 !ec && it != std::filesystem::recursive_directory_iterator();
+                 it.increment(ec)) {
+                if (it->is_directory(ec)) {
+                    std::string p = it->path().lexically_normal().string();
+                    if (!p.empty() && p.find("/.") == std::string::npos) {
+                        dirs.push_back(std::move(p));
+                    }
+                }
+            }
+        }
+        std::sort(dirs.begin(), dirs.end());
+        std::vector<Val> out;
+        out.reserve(dirs.size());
+        for (auto& d : dirs) out.push_back(make_string(std::move(d)));
+        return vec_to_list(out);
+    });
+
+    def_builtin(env, "current-load-file", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("current-load-file", args, 0);
+        const std::string& cur = current_source_file();
+        if (cur.empty() || cur == "<repl>" || cur == "<eval>") return Val::make_bool(false);
+        return make_string(cur);
+    });
+
+    def_builtin(env, "executable-dir", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("executable-dir", args, 0);
+        char buf[4096];
+        ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        if (n <= 0) return Val::make_bool(false);
+        buf[n] = '\0';
+        std::filesystem::path p(buf);
+        return make_string(p.parent_path().string());
+    });
+
+    def_builtin(env, "getenv", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("getenv", args, 1);
+        const char* val = std::getenv(args[0].as_string()->value().c_str());
+        if (!val) return Val::make_bool(false);
+        return make_string(val);
+    });
+
+    def_builtin(env, "mkdir-p", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("mkdir-p", args, 1);
+        std::error_code ec;
+        std::filesystem::create_directories(args[0].as_string()->value(), ec);
+        return Val::make_bool(!ec);
+    });
+
+    def_builtin(env, "hash-string", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("hash-string", args, 1);
+        const std::string& s = args[0].as_string()->value();
+        uint64_t h = 14695981039346656037ULL;  // FNV-1a 64-bit
+        for (unsigned char c : s) {
+            h ^= c;
+            h *= 1099511628211ULL;
+        }
+        std::ostringstream oss;
+        oss << std::hex << std::setw(16) << std::setfill('0') << h;
+        return make_string(oss.str());
+    });
+
+    def_builtin(env, "shell-exec", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("shell-exec", args, 1);
+        std::string cmd = args[0].as_string()->value() + " 2>&1";
+        FILE* pipe = popen(cmd.c_str(), "r");
+        if (!pipe) throw LispError("shell-exec: popen failed");
+        std::string output;
+        std::array<char, 512> buf{};
+        while (fgets(buf.data(), static_cast<int>(buf.size()), pipe) != nullptr) {
+            output += buf.data();
+        }
+        int status = pclose(pipe);
+        int code = WIFEXITED(status) ? WEXITSTATUS(status) : status;
+        return vec_to_list({Val::make_int(code), make_string(std::move(output))});
+    });
+
+    def_builtin(env, "torch-prefix", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("torch-prefix", args, 0);
+#ifdef LITORCH_TORCH_PREFIX
+        return make_string(LITORCH_TORCH_PREFIX);
+#else
+        return make_string("/home/yann/miniconda3/envs/book");
+#endif
+    });
+
+    def_builtin(env, "string-join", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("string-join", args, 2);
+        auto items = list_to_vec(args[0], "string-join");
+        const std::string& sep = args[1].as_string()->value();
+        std::string out;
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (i > 0) out += sep;
+            out += items[i].to_display();
+        }
+        return make_string(std::move(out));
+    });
+}
+
+}  // namespace litorch

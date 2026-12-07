@@ -1,0 +1,2739 @@
+#include "vm.hpp"
+#include "eval.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <unordered_set>
+
+namespace litorch {
+
+// Hook called from value.cpp::get_object_doc()
+std::string vm_closure_get_doc(VmClosureObj* cl) {
+    return cl ? cl->doc() : "";
+}
+
+std::string ProtoObj::format_signature(size_t skip_params) const {
+    std::string out = "(";
+    out += name.empty() ? "lambda" : name;
+    for (size_t i = skip_params; i < param_names.size(); ++i) {
+        out += " " + param_names[i]->name();
+    }
+    if (rest_name) {
+        out += " . " + rest_name->name();
+    }
+    out += ")";
+    return out;
+}
+
+namespace {
+
+// ==================== Symbol Singletons ====================
+
+struct Syms {
+    SymbolObj* quote = intern_symbol("quote");
+    SymbolObj* quasiquote = intern_symbol("quasiquote");
+    SymbolObj* unquote = intern_symbol("unquote");
+    SymbolObj* unquote_splicing = intern_symbol("unquote-splicing");
+    SymbolObj* if_s = intern_symbol("if");
+    SymbolObj* begin = intern_symbol("begin");
+    SymbolObj* define = intern_symbol("define");
+    SymbolObj* set = intern_symbol("set!");
+    SymbolObj* setq = intern_symbol("setq");
+    SymbolObj* lambda = intern_symbol("lambda");
+    SymbolObj* lambda_u = intern_symbol("λ");
+    SymbolObj* let = intern_symbol("let");
+    SymbolObj* let_star = intern_symbol("let*");
+    SymbolObj* letrec = intern_symbol("letrec");
+    SymbolObj* letrec_star = intern_symbol("letrec*");
+    SymbolObj* cond = intern_symbol("cond");
+    SymbolObj* else_s = intern_symbol("else");
+    SymbolObj* arrow = intern_symbol("=>");
+    SymbolObj* case_s = intern_symbol("case");
+    SymbolObj* and_s = intern_symbol("and");
+    SymbolObj* or_s = intern_symbol("or");
+    SymbolObj* when_s = intern_symbol("when");
+    SymbolObj* unless_s = intern_symbol("unless");
+    SymbolObj* do_s = intern_symbol("do");
+    SymbolObj* try_s = intern_symbol("try");
+    SymbolObj* catch_s = intern_symbol("catch");
+    SymbolObj* define_macro = intern_symbol("define-macro");
+    SymbolObj* define_class = intern_symbol("define-class");
+    SymbolObj* define_method = intern_symbol("define-method");
+    SymbolObj* help = intern_symbol("help");
+    SymbolObj* doc = intern_symbol("doc");
+    SymbolObj* eval_s = intern_symbol("eval");
+    SymbolObj* load_s = intern_symbol("load");
+    SymbolObj* add = intern_symbol("+");
+    SymbolObj* sub = intern_symbol("-");
+    SymbolObj* mul = intern_symbol("*");
+    SymbolObj* div = intern_symbol("/");
+    SymbolObj* lt = intern_symbol("<");
+    SymbolObj* le = intern_symbol("<=");
+    SymbolObj* gt = intern_symbol(">");
+    SymbolObj* ge = intern_symbol(">=");
+    SymbolObj* num_eq = intern_symbol("=");
+    SymbolObj* not_s = intern_symbol("not");
+    SymbolObj* zero_p = intern_symbol("zero?");
+    SymbolObj* null_p = intern_symbol("null?");
+    SymbolObj* cons_s = intern_symbol("cons");
+    SymbolObj* car_s = intern_symbol("car");
+    SymbolObj* cdr_s = intern_symbol("cdr");
+    SymbolObj* eq_p = intern_symbol("eq?");
+};
+
+const Syms& syms() {
+    static Syms s;
+    return s;
+}
+
+void parse_formals_vm(const Val& formals,
+                      std::vector<SymbolObj*>& params,
+                      SymbolObj*& rest_param,
+                      const char* ctx) {
+    params.clear();
+    rest_param = nullptr;
+    Val cur = formals;
+    while (cur.is_cons()) {
+        ConsObj* c = cur.as_cons();
+        if (!c->car().is_symbol()) {
+            throw LispError(std::string(ctx) + ": parameter name must be a symbol");
+        }
+        params.push_back(c->car().as_symbol());
+        cur = c->cdr();
+    }
+    if (cur.is_symbol()) {
+        rest_param = cur.as_symbol();
+    } else if (!cur.is_nil()) {
+        throw LispError(std::string(ctx) + ": invalid formal parameter list");
+    }
+}
+
+std::string extract_doc_vm(Val& body) {
+    if (body.is_cons() && body.as_cons()->car().is_string() && body.as_cons()->cdr().is_cons()) {
+        std::string d = body.as_cons()->car().as_string()->value();
+        body = body.as_cons()->cdr();
+        return d;
+    }
+    return "";
+}
+
+bool formals_contain(const Val& formals, SymbolObj* target) {
+    Val cur = formals;
+    while (cur.is_cons()) {
+        if (cur.as_cons()->car().is_symbol() && cur.as_cons()->car().as_symbol() == target) return true;
+        cur = cur.as_cons()->cdr();
+    }
+    return cur.is_symbol() && cur.as_symbol() == target;
+}
+
+// Check if `sym` is either (a) captured inside a nested lambda AND mutated anywhere,
+// or (b) mutated inside a nested lambda.
+struct VarUsage {
+    bool mutated = false;
+    bool used_in_inner_lambda = false;
+};
+
+void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage& u) {
+    const auto& S = syms();
+    if (expr.is_symbol()) {
+        if (expr.as_symbol() == target && in_lambda) {
+            u.used_in_inner_lambda = true;
+        }
+        return;
+    }
+    if (!expr.is_cons()) return;
+
+    Val head = expr.as_cons()->car();
+    Val rest = expr.as_cons()->cdr();
+    if (head.is_symbol()) {
+        SymbolObj* h = head.as_symbol();
+        if (h == S.quote) return;
+        if (h == S.set && rest.is_cons()) {
+            if (rest.as_cons()->car().is_symbol() && rest.as_cons()->car().as_symbol() == target) {
+                u.mutated = true;
+                if (in_lambda) u.used_in_inner_lambda = true;
+            }
+            if (rest.as_cons()->cdr().is_cons()) {
+                scan_var_usage(rest.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+            }
+            return;
+        }
+        if (h == S.setq) {
+            Val cur = rest;
+            while (cur.is_cons() && cur.as_cons()->cdr().is_cons()) {
+                if (cur.as_cons()->car().is_symbol() && cur.as_cons()->car().as_symbol() == target) {
+                    u.mutated = true;
+                    if (in_lambda) u.used_in_inner_lambda = true;
+                }
+                scan_var_usage(cur.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+                cur = cur.as_cons()->cdr().as_cons()->cdr();
+            }
+            return;
+        }
+        if ((h == S.lambda || h == S.lambda_u) && rest.is_cons()) {
+            Val formals = rest.as_cons()->car();
+            if (formals_contain(formals, target)) return;  // shadowed
+            Val cur = rest.as_cons()->cdr();
+            while (cur.is_cons()) {
+                scan_var_usage(cur.as_cons()->car(), target, true, u);
+                cur = cur.as_cons()->cdr();
+            }
+            return;
+        }
+        if (h == S.let && rest.is_cons()) {
+            Val first = rest.as_cons()->car();
+            Val after = rest.as_cons()->cdr();
+            bool shadowed = false;
+            Val bindings = first;
+            Val body = after;
+            if (first.is_symbol()) {
+                if (first.as_symbol() == target) shadowed = true;
+                if (!after.is_cons()) return;
+                bindings = after.as_cons()->car();
+                body = after.as_cons()->cdr();
+            }
+            Val bcur = bindings;
+            while (bcur.is_cons()) {
+                Val bf = bcur.as_cons()->car();
+                if (bf.is_cons()) {
+                    if (bf.as_cons()->car().is_symbol() && bf.as_cons()->car().as_symbol() == target) {
+                        shadowed = true;
+                    }
+                    if (bf.as_cons()->cdr().is_cons()) {
+                        scan_var_usage(bf.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+                    }
+                }
+                bcur = bcur.as_cons()->cdr();
+            }
+            if (!shadowed) {
+                Val cur = body;
+                while (cur.is_cons()) {
+                    scan_var_usage(cur.as_cons()->car(), target, in_lambda, u);
+                    cur = cur.as_cons()->cdr();
+                }
+            }
+            return;
+        }
+        if (h == S.let_star && rest.is_cons()) {
+            Val bcur = rest.as_cons()->car();
+            bool shadowed = false;
+            while (bcur.is_cons()) {
+                Val bf = bcur.as_cons()->car();
+                if (bf.is_cons()) {
+                    if (!shadowed && bf.as_cons()->cdr().is_cons()) {
+                        scan_var_usage(bf.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+                    }
+                    if (bf.as_cons()->car().is_symbol() && bf.as_cons()->car().as_symbol() == target) {
+                        shadowed = true;
+                    }
+                }
+                bcur = bcur.as_cons()->cdr();
+            }
+            if (!shadowed) {
+                Val cur = rest.as_cons()->cdr();
+                while (cur.is_cons()) {
+                    scan_var_usage(cur.as_cons()->car(), target, in_lambda, u);
+                    cur = cur.as_cons()->cdr();
+                }
+            }
+            return;
+        }
+        if ((h == S.letrec || h == S.letrec_star) && rest.is_cons()) {
+            Val bcur = rest.as_cons()->car();
+            while (bcur.is_cons()) {
+                Val bf = bcur.as_cons()->car();
+                if (bf.is_cons() && bf.as_cons()->car().is_symbol() && bf.as_cons()->car().as_symbol() == target) {
+                    return;  // shadowed in both inits and body
+                }
+                bcur = bcur.as_cons()->cdr();
+            }
+            bcur = rest.as_cons()->car();
+            while (bcur.is_cons()) {
+                Val bf = bcur.as_cons()->car();
+                if (bf.is_cons() && bf.as_cons()->cdr().is_cons()) {
+                    scan_var_usage(bf.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+                }
+                bcur = bcur.as_cons()->cdr();
+            }
+            Val cur = rest.as_cons()->cdr();
+            while (cur.is_cons()) {
+                scan_var_usage(cur.as_cons()->car(), target, in_lambda, u);
+                cur = cur.as_cons()->cdr();
+            }
+            return;
+        }
+    }
+
+    Val cur = expr;
+    while (cur.is_cons()) {
+        scan_var_usage(cur.as_cons()->car(), target, in_lambda, u);
+        cur = cur.as_cons()->cdr();
+    }
+}
+
+bool var_needs_box(const Val& body_list, SymbolObj* sym) {
+    VarUsage u;
+    Val cur = body_list;
+    while (cur.is_cons()) {
+        scan_var_usage(cur.as_cons()->car(), sym, false, u);
+        if (u.mutated && u.used_in_inner_lambda) return true;
+        cur = cur.as_cons()->cdr();
+    }
+    return false;
+}
+
+bool var_used_in_lambda(const Val& body_list, SymbolObj* sym) {
+    VarUsage u;
+    Val cur = body_list;
+    while (cur.is_cons()) {
+        scan_var_usage(cur.as_cons()->car(), sym, false, u);
+        if (u.used_in_inner_lambda) return true;
+        cur = cur.as_cons()->cdr();
+    }
+    return false;
+}
+
+// Check if a named-let loop variable ONLY appears as tail-position calls of exact arity.
+bool check_tail_only_loop(const Val& expr, SymbolObj* loop_sym, size_t arity, bool in_tail);
+
+bool check_tail_only_seq(const Val& seq, SymbolObj* loop_sym, size_t arity, bool in_tail) {
+    Val cur = seq;
+    while (cur.is_cons()) {
+        bool is_last = cur.as_cons()->cdr().is_nil();
+        if (!check_tail_only_loop(cur.as_cons()->car(), loop_sym, arity, in_tail && is_last)) {
+            return false;
+        }
+        cur = cur.as_cons()->cdr();
+    }
+    return true;
+}
+
+bool check_tail_only_loop(const Val& expr, SymbolObj* loop_sym, size_t arity, bool in_tail) {
+    const auto& S = syms();
+    if (expr.is_symbol()) {
+        return expr.as_symbol() != loop_sym;  // bare reference (not a tail call) disqualifies fast loop
+    }
+    if (!expr.is_cons()) return true;
+
+    Val head = expr.as_cons()->car();
+    Val rest = expr.as_cons()->cdr();
+
+    if (head.is_symbol()) {
+        SymbolObj* h = head.as_symbol();
+        if (h == loop_sym) {
+            if (!in_tail) return false;
+            size_t cnt = 0;
+            Val cur = rest;
+            while (cur.is_cons()) {
+                if (!check_tail_only_loop(cur.as_cons()->car(), loop_sym, arity, false)) return false;
+                ++cnt;
+                cur = cur.as_cons()->cdr();
+            }
+            return cur.is_nil() && cnt == arity;
+        }
+        if (h == S.quote) return true;
+        if (h == S.if_s) {
+            auto items = list_to_vec(rest, "if");
+            if (items.size() < 2 || items.size() > 3) return false;
+            if (!check_tail_only_loop(items[0], loop_sym, arity, false)) return false;
+            if (!check_tail_only_loop(items[1], loop_sym, arity, in_tail)) return false;
+            if (items.size() == 3 && !check_tail_only_loop(items[2], loop_sym, arity, in_tail)) return false;
+            return true;
+        }
+        if (h == S.begin) {
+            return check_tail_only_seq(rest, loop_sym, arity, in_tail);
+        }
+        if (h == S.when_s || h == S.unless_s) {
+            if (!rest.is_cons()) return false;
+            if (!check_tail_only_loop(rest.as_cons()->car(), loop_sym, arity, false)) return false;
+            return check_tail_only_seq(rest.as_cons()->cdr(), loop_sym, arity, in_tail);
+        }
+        if (h == S.and_s || h == S.or_s) {
+            return check_tail_only_seq(rest, loop_sym, arity, in_tail);
+        }
+        if (h == S.cond) {
+            Val cur = rest;
+            while (cur.is_cons()) {
+                Val cl = cur.as_cons()->car();
+                if (!cl.is_cons()) return false;
+                Val test = cl.as_cons()->car();
+                Val acts = cl.as_cons()->cdr();
+                if (!(test.is_symbol() && test.as_symbol() == S.else_s)) {
+                    if (!check_tail_only_loop(test, loop_sym, arity, false)) return false;
+                }
+                if (acts.is_cons() && acts.as_cons()->car().is_symbol() &&
+                    acts.as_cons()->car().as_symbol() == S.arrow) {
+                    if (!check_tail_only_seq(acts.as_cons()->cdr(), loop_sym, arity, false)) return false;
+                } else if (!check_tail_only_seq(acts, loop_sym, arity, in_tail)) {
+                    return false;
+                }
+                cur = cur.as_cons()->cdr();
+            }
+            return true;
+        }
+        if (h == S.let && rest.is_cons()) {
+            Val first = rest.as_cons()->car();
+            Val after = rest.as_cons()->cdr();
+            if (first.is_symbol()) {
+                // nested named let
+                if (first.as_symbol() == loop_sym) return true;  // shadowed
+                if (!after.is_cons()) return false;
+                Val bcur = after.as_cons()->car();
+                while (bcur.is_cons()) {
+                    Val bf = bcur.as_cons()->car();
+                    if (bf.is_cons() && bf.as_cons()->cdr().is_cons()) {
+                        if (!check_tail_only_loop(bf.as_cons()->cdr().as_cons()->car(), loop_sym, arity, false))
+                            return false;
+                    }
+                    bcur = bcur.as_cons()->cdr();
+                }
+                // inside nested named let, not directly tail of outer loop unless we allow — conservative: false if used
+                return check_tail_only_seq(after.as_cons()->cdr(), loop_sym, arity, false);
+            }
+            bool shadowed = false;
+            Val bcur = first;
+            while (bcur.is_cons()) {
+                Val bf = bcur.as_cons()->car();
+                if (bf.is_cons()) {
+                    if (bf.as_cons()->car().is_symbol() && bf.as_cons()->car().as_symbol() == loop_sym) {
+                        shadowed = true;
+                    }
+                    if (bf.as_cons()->cdr().is_cons()) {
+                        if (!check_tail_only_loop(bf.as_cons()->cdr().as_cons()->car(), loop_sym, arity, false))
+                            return false;
+                    }
+                }
+                bcur = bcur.as_cons()->cdr();
+            }
+            return shadowed || check_tail_only_seq(after, loop_sym, arity, in_tail);
+        }
+        if (h == S.let_star && rest.is_cons()) {
+            bool shadowed = false;
+            Val bcur = rest.as_cons()->car();
+            while (bcur.is_cons()) {
+                Val bf = bcur.as_cons()->car();
+                if (bf.is_cons()) {
+                    if (!shadowed && bf.as_cons()->cdr().is_cons()) {
+                        if (!check_tail_only_loop(bf.as_cons()->cdr().as_cons()->car(), loop_sym, arity, false))
+                            return false;
+                    }
+                    if (bf.as_cons()->car().is_symbol() && bf.as_cons()->car().as_symbol() == loop_sym) {
+                        shadowed = true;
+                    }
+                }
+                bcur = bcur.as_cons()->cdr();
+            }
+            return shadowed || check_tail_only_seq(rest.as_cons()->cdr(), loop_sym, arity, in_tail);
+        }
+        if ((h == S.lambda || h == S.lambda_u) && rest.is_cons()) {
+            if (formals_contain(rest.as_cons()->car(), loop_sym)) return true;
+            return check_tail_only_seq(rest.as_cons()->cdr(), loop_sym, arity, false);
+        }
+        if (h == S.set || h == S.setq || h == S.define) {
+            // Check all subexpressions in non-tail position
+            return check_tail_only_seq(rest, loop_sym, arity, false);
+        }
+    }
+
+    // Normal call: neither operator nor args are in tail position
+    return check_tail_only_seq(expr, loop_sym, arity, false);
+}
+
+// Check if expression tree contains forms that directly mutate/inspect runtime EnvObj.
+bool expr_has_uncompilable_form(const Val& expr, EnvObj* env) {
+    const auto& S = syms();
+    if (!expr.is_cons()) return false;
+    Val head = expr.as_cons()->car();
+    if (head.is_symbol()) {
+        SymbolObj* h = head.as_symbol();
+        if (h == S.quote) return false;
+        if (h == S.define_class || h == S.define_method || h == S.define_macro ||
+            h == S.help || h == S.doc || h == S.eval_s || h == S.load_s || h == S.define) {
+            return true;
+        }
+    }
+    Val cur = expr;
+    while (cur.is_cons()) {
+        if (expr_has_uncompilable_form(cur.as_cons()->car(), env)) return true;
+        cur = cur.as_cons()->cdr();
+    }
+    return false;
+}
+
+// ==================== Bytecode Compiler ====================
+
+struct LocalSlot {
+    SymbolObj* name;
+    uint16_t slot;
+    bool is_boxed;
+};
+
+struct LoopTarget {
+    SymbolObj* name;
+    uint16_t first_slot;
+    uint16_t arity;
+    size_t start_ip;
+};
+
+class Compiler {
+public:
+    Compiler(Compiler* parent, EnvObj* compile_env, bool is_method)
+        : parent_(parent),
+          compile_env_(compile_env),
+          proto_(make_rc<ProtoObj>()) {
+        proto_->is_method = is_method;
+    }
+
+    Rc<ProtoObj> compile_body_fn(const std::vector<SymbolObj*>& params,
+                                 SymbolObj* rest_param,
+                                 const Val& body,
+                                 const std::string& name,
+                                 const std::string& doc,
+                                 const std::string& source_file) {
+        proto_->name = name;
+        proto_->doc = doc;
+        proto_->source_file = source_file;
+        proto_->param_names = params;
+        proto_->rest_name = rest_param;
+        proto_->num_params = static_cast<uint16_t>(params.size());
+        proto_->has_rest = (rest_param != nullptr);
+
+        // Declare fixed params
+        for (SymbolObj* p : params) {
+            bool box = var_needs_box(body, p);
+            uint16_t s = add_local(p, box);
+            if (box) emit(Op::BOX_LOCAL, s);
+        }
+        if (rest_param) {
+            bool box = var_needs_box(body, rest_param);
+            uint16_t s = add_local(rest_param, box);
+            if (box) emit(Op::BOX_LOCAL, s);
+        }
+
+        compile_seq(body, true);
+        emit(Op::RETURN);
+        proto_->num_locals = max_locals_;
+        return proto_;
+    }
+
+    Rc<ProtoObj> compile_single_expr(const Val& expr) {
+        compile_expr(expr, true);
+        emit(Op::RETURN);
+        proto_->num_locals = max_locals_;
+        return proto_;
+    }
+
+private:
+    uint16_t add_local(SymbolObj* sym, bool is_boxed) {
+        uint16_t s = next_slot_++;
+        if (next_slot_ > max_locals_) max_locals_ = next_slot_;
+        locals_.push_back(LocalSlot{sym, s, is_boxed});
+        return s;
+    }
+
+    int find_local(SymbolObj* sym) const {
+        for (int i = static_cast<int>(locals_.size()) - 1; i >= 0; --i) {
+            if (locals_[i].name == sym) return i;
+        }
+        return -1;
+    }
+
+    // Resolve an upvalue recursively through enclosing Compiler frames.
+    // Returns index into proto_->upvalues, or -1 if free (global/field).
+    int resolve_upvalue(SymbolObj* sym, bool& out_boxed) {
+        if (!parent_) return -1;
+        int loc = parent_->find_local(sym);
+        if (loc >= 0) {
+            const auto& l = parent_->locals_[loc];
+            out_boxed = l.is_boxed;
+            return add_upvalue(l.slot, true, l.is_boxed);
+        }
+        bool parent_boxed = false;
+        int up = parent_->resolve_upvalue(sym, parent_boxed);
+        if (up >= 0) {
+            out_boxed = parent_boxed;
+            return add_upvalue(static_cast<uint16_t>(up), false, parent_boxed);
+        }
+        return -1;
+    }
+
+    int add_upvalue(uint16_t idx, bool from_local, bool is_boxed) {
+        for (size_t i = 0; i < proto_->upvalues.size(); ++i) {
+            const auto& u = proto_->upvalues[i];
+            if (u.index == idx && u.from_local == from_local) {
+                return static_cast<int>(i);
+            }
+        }
+        proto_->upvalues.push_back(UpvalueDesc{idx, from_local, is_boxed});
+        return static_cast<int>(proto_->upvalues.size() - 1);
+    }
+
+    uint16_t add_const(Val v) {
+        for (size_t i = 0; i < proto_->constants.size(); ++i) {
+            if (proto_->constants[i].eq(v)) return static_cast<uint16_t>(i);
+        }
+        proto_->constants.push_back(std::move(v));
+        return static_cast<uint16_t>(proto_->constants.size() - 1);
+    }
+
+    uint16_t add_global(SymbolObj* sym) {
+        for (size_t i = 0; i < proto_->global_caches.size(); ++i) {
+            if (proto_->global_caches[i].sym == sym) return static_cast<uint16_t>(i);
+        }
+        proto_->global_caches.push_back(GlobalCache{sym, nullptr, nullptr});
+        return static_cast<uint16_t>(proto_->global_caches.size() - 1);
+    }
+
+    bool is_in_method_scope() const {
+        for (const Compiler* c = this; c != nullptr; c = c->parent_) {
+            if (c->proto_->is_method) return true;
+        }
+        return false;
+    }
+
+    size_t emit(Op op, uint16_t b = 0, uint8_t a = 0) {
+        proto_->code.push_back(encode_op(op, b, a));
+        return proto_->code.size() - 1;
+    }
+
+    size_t emit_s16(Op op, int16_t b, uint8_t a = 0) {
+        proto_->code.push_back(encode_op_s16(op, b, a));
+        return proto_->code.size() - 1;
+    }
+
+    void patch_jump(size_t jump_idx) {
+        int32_t offset = static_cast<int32_t>(proto_->code.size()) - static_cast<int32_t>(jump_idx + 1);
+        if (offset < -32768 || offset > 32767) {
+            throw LispError("compiler: jump offset overflow");
+        }
+        uint32_t orig = proto_->code[jump_idx];
+        proto_->code[jump_idx] = encode_op_s16(decode_op(orig), static_cast<int16_t>(offset), decode_a(orig));
+    }
+
+    bool is_unshadowed_global(SymbolObj* sym) {
+        if (find_local(sym) >= 0) return false;
+        bool dummy = false;
+        if (resolve_upvalue(sym, dummy) >= 0) return false;
+        return !is_in_method_scope();
+    }
+
+    void emit_var_get(SymbolObj* sym) {
+        int loc = find_local(sym);
+        if (loc >= 0) {
+            const auto& l = locals_[loc];
+            emit(l.is_boxed ? Op::GET_LOCAL_BOX : Op::GET_LOCAL, l.slot);
+            return;
+        }
+        bool boxed = false;
+        int up = resolve_upvalue(sym, boxed);
+        if (up >= 0) {
+            emit(boxed ? Op::GET_UPVAL_BOX : Op::GET_UPVAL, static_cast<uint16_t>(up));
+            return;
+        }
+        uint16_t g = add_global(sym);
+        emit(is_in_method_scope() ? Op::GET_METHOD_VAR : Op::GET_GLOBAL, g);
+    }
+
+    void emit_var_set(SymbolObj* sym, bool pop_after) {
+        int loc = find_local(sym);
+        if (loc >= 0) {
+            const auto& l = locals_[loc];
+            if (l.is_boxed) {
+                emit(pop_after ? Op::SET_LOCAL_BOX_POP : Op::SET_LOCAL_BOX, l.slot);
+            } else {
+                emit(pop_after ? Op::SET_LOCAL_POP : Op::SET_LOCAL, l.slot);
+            }
+            return;
+        }
+        bool boxed = false;
+        int up = resolve_upvalue(sym, boxed);
+        if (up >= 0) {
+            if (!boxed) {
+                throw LispError("compiler internal error: mutating unboxed upvalue " + sym->name());
+            }
+            emit(pop_after ? Op::SET_UPVAL_BOX_POP : Op::SET_UPVAL_BOX, static_cast<uint16_t>(up));
+            return;
+        }
+        uint16_t g = add_global(sym);
+        emit(is_in_method_scope() ? Op::SET_METHOD_VAR : Op::SET_GLOBAL, g);
+        if (pop_after) emit(Op::POP);
+    }
+
+    void compile_seq(const Val& seq, bool in_tail) {
+        if (seq.is_nil()) {
+            emit(Op::VOID);
+            return;
+        }
+        Val cur = seq;
+        while (cur.is_cons()) {
+            bool is_last = cur.as_cons()->cdr().is_nil();
+            compile_expr(cur.as_cons()->car(), in_tail && is_last);
+            if (!is_last) emit(Op::POP);
+            cur = cur.as_cons()->cdr();
+        }
+    }
+
+    void compile_quasiquote(const Val& form, int depth) {
+        const auto& S = syms();
+        if (form.is_vector()) {
+            const auto& elems = form.as_vector()->elems();
+            // Build list then convert to vector
+            Val as_list = vec_to_list(elems);
+            compile_quasiquote(as_list, depth);
+            emit(Op::LIST_TO_VEC);
+            return;
+        }
+        if (!form.is_cons()) {
+            emit_literal(form);
+            return;
+        }
+        ConsObj* c = form.as_cons();
+        if (c->car().is_symbol()) {
+            SymbolObj* h = c->car().as_symbol();
+            if (h == S.unquote) {
+                if (depth == 1) {
+                    compile_expr(c->cdr().as_cons()->car(), false);
+                    return;
+                }
+                emit_literal(c->car());
+                compile_quasiquote(c->cdr().as_cons()->car(), depth - 1);
+                emit(Op::NIL);
+                emit(Op::CONS2);
+                emit(Op::CONS2);
+                return;
+            }
+            if (h == S.quasiquote) {
+                emit_literal(c->car());
+                compile_quasiquote(c->cdr().as_cons()->car(), depth + 1);
+                emit(Op::NIL);
+                emit(Op::CONS2);
+                emit(Op::CONS2);
+                return;
+            }
+        }
+
+        // Walk list collecting pieces for cons/append
+        std::vector<std::pair<bool, Val>> parts;  // (is_splicing, expr)
+        Val cur = form;
+        while (cur.is_cons()) {
+            Val el = cur.as_cons()->car();
+            if (depth == 1 && el.is_cons() && el.as_cons()->car().is_symbol() &&
+                el.as_cons()->car().as_symbol() == S.unquote_splicing) {
+                parts.emplace_back(true, el.as_cons()->cdr().as_cons()->car());
+            } else {
+                parts.emplace_back(false, el);
+            }
+            cur = cur.as_cons()->cdr();
+        }
+        compile_qq_list(parts, 0, cur, depth);
+    }
+
+    void compile_qq_list(const std::vector<std::pair<bool, Val>>& parts, size_t idx, const Val& tail, int depth) {
+        if (idx == parts.size()) {
+            if (tail.is_nil()) emit(Op::NIL);
+            else compile_quasiquote(tail, depth);
+            return;
+        }
+        if (parts[idx].first) {
+            compile_expr(parts[idx].second, false);          // list to splice
+            compile_qq_list(parts, idx + 1, tail, depth);    // rest
+            emit(Op::LIST_APPEND);                           // append(list, rest)
+        } else {
+            compile_quasiquote(parts[idx].second, depth);    // car
+            compile_qq_list(parts, idx + 1, tail, depth);    // cdr
+            emit(Op::CONS2);                                 // cons(car, cdr)
+        }
+    }
+
+    void emit_literal(const Val& v) {
+        if (v.is_nil()) { emit(Op::NIL); return; }
+        if (v.is_void()) { emit(Op::VOID); return; }
+        if (v.is_bool()) { emit(v.as_bool() ? Op::TRUE : Op::FALSE); return; }
+        if (v.is_int() && v.as_int() >= -32768 && v.as_int() <= 32767) {
+            emit_s16(Op::INT16, static_cast<int16_t>(v.as_int()));
+            return;
+        }
+        emit(Op::CONST, add_const(v));
+    }
+
+    void compile_expr(const Val& expr, bool in_tail) {
+        const auto& S = syms();
+
+        if (!expr.is_cons()) {
+            if (expr.is_symbol()) {
+                emit_var_get(expr.as_symbol());
+            } else {
+                emit_literal(expr);
+            }
+            return;
+        }
+
+        Val head = expr.as_cons()->car();
+        Val rest = expr.as_cons()->cdr();
+
+        if (head.is_symbol()) {
+            SymbolObj* h = head.as_symbol();
+
+            // Check compile-time macro expansion if not locally shadowed!
+            if (find_local(h) < 0 && compile_env_) {
+                bool dummy = false;
+                if (resolve_upvalue(h, dummy) < 0) {
+                    Val maybe_mac;
+                    if (compile_env_->lookup(h, maybe_mac) && maybe_mac.is_macro()) {
+                        MacroObj* m = maybe_mac.as_macro();
+                        auto raw_args = list_to_vec(rest, m->name().c_str());
+                        Rc<EnvObj> m_env = make_rc<EnvObj>(m->env());
+                        const auto& mp = m->params();
+                        if (m->rest_param() == nullptr && raw_args.size() != mp.size()) {
+                            throw LispError("macro " + m->name() + ": arity mismatch");
+                        }
+                        if (m->rest_param() != nullptr && raw_args.size() < mp.size()) {
+                            throw LispError("macro " + m->name() + ": arity mismatch");
+                        }
+                        for (size_t i = 0; i < mp.size(); ++i) m_env->define(mp[i], raw_args[i]);
+                        if (m->rest_param()) {
+                            Val rl = Val::nil();
+                            for (size_t i = raw_args.size(); i > mp.size(); --i) {
+                                rl = make_cons(raw_args[i - 1], std::move(rl));
+                            }
+                            m_env->define(m->rest_param(), std::move(rl));
+                        }
+                        Val cur = m->body();
+                        Val expanded = Val::nil();
+                        while (cur.is_cons()) {
+                            expanded = eval(cur.as_cons()->car(), m_env);
+                            cur = cur.as_cons()->cdr();
+                        }
+                        compile_expr(expanded, in_tail);
+                        return;
+                    }
+                }
+            }
+
+            if (h == S.quote) {
+                auto items = list_to_vec(rest, "quote");
+                if (items.size() != 1) throw LispError("quote: expects 1 argument");
+                emit_literal(items[0]);
+                return;
+            }
+
+            if (h == S.quasiquote) {
+                auto items = list_to_vec(rest, "quasiquote");
+                if (items.size() != 1) throw LispError("quasiquote: expects 1 argument");
+                compile_quasiquote(items[0], 1);
+                return;
+            }
+
+            if (h == S.if_s) {
+                auto items = list_to_vec(rest, "if");
+                if (items.size() != 2 && items.size() != 3) throw LispError("if: expects 2 or 3 arguments");
+                compile_expr(items[0], false);
+                size_t jf = emit_s16(Op::JUMP_IF_FALSE, 0);
+                compile_expr(items[1], in_tail);
+                if (in_tail) {
+                    emit(Op::RETURN);
+                    patch_jump(jf);
+                    if (items.size() == 3) {
+                        compile_expr(items[2], true);
+                    } else {
+                        emit(Op::VOID);
+                    }
+                } else {
+                    size_t je = emit_s16(Op::JUMP, 0);
+                    patch_jump(jf);
+                    if (items.size() == 3) {
+                        compile_expr(items[2], false);
+                    } else {
+                        emit(Op::VOID);
+                    }
+                    patch_jump(je);
+                }
+                return;
+            }
+
+            if (h == S.begin) {
+                compile_seq(rest, in_tail);
+                return;
+            }
+
+            if (h == S.when_s) {
+                if (!rest.is_cons()) throw LispError("when: missing condition");
+                compile_expr(rest.as_cons()->car(), false);
+                size_t jf = emit_s16(Op::JUMP_IF_FALSE, 0);
+                compile_seq(rest.as_cons()->cdr(), in_tail);
+                size_t je = emit_s16(Op::JUMP, 0);
+                patch_jump(jf);
+                emit(Op::VOID);
+                patch_jump(je);
+                return;
+            }
+
+            if (h == S.unless_s) {
+                if (!rest.is_cons()) throw LispError("unless: missing condition");
+                compile_expr(rest.as_cons()->car(), false);
+                size_t jf = emit_s16(Op::JUMP_IF_FALSE, 0);
+                emit(Op::VOID);
+                size_t je = emit_s16(Op::JUMP, 0);
+                patch_jump(jf);
+                compile_seq(rest.as_cons()->cdr(), in_tail);
+                patch_jump(je);
+                return;
+            }
+
+            if (h == S.and_s) {
+                auto items = list_to_vec(rest, "and");
+                if (items.empty()) { emit(Op::TRUE); return; }
+                std::vector<size_t> exits;
+                for (size_t i = 0; i + 1 < items.size(); ++i) {
+                    compile_expr(items[i], false);
+                    exits.push_back(emit_s16(Op::JUMP_IF_FALSE_KEEP, 0));
+                }
+                compile_expr(items.back(), in_tail);
+                for (size_t j : exits) patch_jump(j);
+                return;
+            }
+
+            if (h == S.or_s) {
+                auto items = list_to_vec(rest, "or");
+                if (items.empty()) { emit(Op::FALSE); return; }
+                std::vector<size_t> exits;
+                for (size_t i = 0; i + 1 < items.size(); ++i) {
+                    compile_expr(items[i], false);
+                    exits.push_back(emit_s16(Op::JUMP_IF_TRUE_KEEP, 0));
+                }
+                compile_expr(items.back(), in_tail);
+                for (size_t j : exits) patch_jump(j);
+                return;
+            }
+
+            if (h == S.set) {
+                auto items = list_to_vec(rest, "set!");
+                if (items.size() != 2 || !items[0].is_symbol()) {
+                    throw LispError("set!: expects (set! symbol expr)");
+                }
+                compile_expr(items[1], false);
+                emit_var_set(items[0].as_symbol(), true);
+                emit(Op::VOID);
+                return;
+            }
+
+            if (h == S.setq) {
+                auto items = list_to_vec(rest, "setq");
+                if (items.size() < 2 || (items.size() % 2) != 0) {
+                    throw LispError("setq: expects one or more (symbol expr) pairs");
+                }
+                for (size_t i = 0; i < items.size(); i += 2) {
+                    if (!items[i].is_symbol()) throw LispError("setq: target must be a symbol");
+                    compile_expr(items[i + 1], false);
+                    bool is_last = (i + 2 == items.size());
+                    emit_var_set(items[i].as_symbol(), !is_last);
+                }
+                return;
+            }
+
+            if (h == S.lambda || h == S.lambda_u) {
+                if (!rest.is_cons()) throw LispError("lambda: missing formals and body");
+                Val formals = rest.as_cons()->car();
+                Val body = rest.as_cons()->cdr();
+                if (!body.is_cons()) throw LispError("lambda: empty body");
+                std::string ldoc = extract_doc_vm(body);
+                std::vector<SymbolObj*> params;
+                SymbolObj* rest_param = nullptr;
+                parse_formals_vm(formals, params, rest_param, "lambda");
+                Compiler sub(this, compile_env_, false);
+                Rc<ProtoObj> sub_proto = sub.compile_body_fn(params, rest_param, body, "", ldoc, current_source_file());
+                uint16_t cidx = add_const(Val::from_rc(std::move(sub_proto)));
+                emit(Op::CLOSURE, cidx);
+                return;
+            }
+
+            if (h == S.let) {
+                compile_let(rest, in_tail);
+                return;
+            }
+
+            if (h == S.let_star) {
+                compile_let_star(rest, in_tail);
+                return;
+            }
+
+            if (h == S.letrec || h == S.letrec_star) {
+                compile_letrec(rest, in_tail);
+                return;
+            }
+
+            if (h == S.cond) {
+                compile_cond(rest, in_tail);
+                return;
+            }
+
+            if (h == S.case_s) {
+                compile_case(rest, in_tail);
+                return;
+            }
+
+            if (h == S.do_s) {
+                compile_do(rest, in_tail);
+                return;
+            }
+
+            if (h == S.try_s) {
+                compile_try(rest, in_tail);
+                return;
+            }
+
+            // Fast-path named-let tail jump (check_tail_only_seq already verified tail-only usage!)
+            for (int li = static_cast<int>(loops_.size()) - 1; li >= 0; --li) {
+                if (loops_[li].name == h) {
+                    auto args = list_to_vec(rest, h->name().c_str());
+                    if (args.size() == loops_[li].arity) {
+                        for (const auto& a : args) compile_expr(a, false);
+                        for (int k = static_cast<int>(args.size()) - 1; k >= 0; --k) {
+                            emit(Op::SET_LOCAL_POP, static_cast<uint16_t>(loops_[li].first_slot + k));
+                        }
+                        int32_t offset = static_cast<int32_t>(loops_[li].start_ip) -
+                                         static_cast<int32_t>(proto_->code.size() + 1);
+                        emit_s16(Op::JUMP, static_cast<int16_t>(offset));
+                        return;
+                    }
+                }
+            }
+
+            // Fast specialized primitive opcodes (only when unshadowed global!)
+            if (try_compile_fast_prim(h, rest)) {
+                return;
+            }
+        }
+
+        // Standard procedure call
+        compile_expr(head, false);
+        auto args = list_to_vec(rest, "procedure call");
+        for (const auto& a : args) {
+            compile_expr(a, false);
+        }
+        emit(in_tail ? Op::TAIL_CALL : Op::CALL, static_cast<uint16_t>(args.size()));
+    }
+
+    bool try_compile_fast_prim(SymbolObj* h, const Val& rest) {
+        const auto& S = syms();
+        if (!is_unshadowed_global(h)) return false;
+
+        auto args = list_to_vec(rest, h->name().c_str());
+        auto is_s16 = [](const Val& v) {
+            return v.is_int() && v.as_int() >= -32768 && v.as_int() <= 32767;
+        };
+
+        if (args.size() == 1) {
+            if (h == S.sub) { compile_expr(args[0], false); emit(Op::NEG1); return true; }
+            if (h == S.not_s) { compile_expr(args[0], false); emit(Op::NOT1); return true; }
+            if (h == S.zero_p) { compile_expr(args[0], false); emit(Op::ZERO_P1); return true; }
+            if (h == S.null_p) { compile_expr(args[0], false); emit(Op::NULL_P1); return true; }
+            if (h == S.car_s) { compile_expr(args[0], false); emit(Op::CAR1); return true; }
+            if (h == S.cdr_s) { compile_expr(args[0], false); emit(Op::CDR1); return true; }
+            return false;
+        }
+        auto get_unboxed_local = [&](const Val& v) -> int {
+            if (!v.is_symbol()) return -1;
+            int idx = find_local(v.as_symbol());
+            if (idx >= 0 && !locals_[idx].is_boxed && locals_[idx].slot <= 255) {
+                return static_cast<int>(locals_[idx].slot);
+            }
+            return -1;
+        };
+
+        if (args.size() == 2) {
+            if (h == S.add) {
+                int s0 = get_unboxed_local(args[0]);
+                int s1 = get_unboxed_local(args[1]);
+                if (s0 >= 0 && is_s16(args[1])) {
+                    emit_s16(Op::ADD_LOCAL_IMM, static_cast<int16_t>(args[1].as_int()), static_cast<uint8_t>(s0));
+                    return true;
+                }
+                if (s0 >= 0 && s1 >= 0) {
+                    emit(Op::ADD_LOCAL_LOCAL, static_cast<uint16_t>(s1), static_cast<uint8_t>(s0));
+                    return true;
+                }
+                if (is_s16(args[1])) {
+                    compile_expr(args[0], false);
+                    emit_s16(Op::ADD_IMM, static_cast<int16_t>(args[1].as_int()));
+                    return true;
+                }
+                compile_expr(args[0], false);
+                compile_expr(args[1], false);
+                emit(Op::ADD2);
+                return true;
+            }
+            if (h == S.sub) {
+                int s0 = get_unboxed_local(args[0]);
+                if (s0 >= 0 && is_s16(args[1])) {
+                    emit_s16(Op::SUB_LOCAL_IMM, static_cast<int16_t>(args[1].as_int()), static_cast<uint8_t>(s0));
+                    return true;
+                }
+                if (is_s16(args[1])) {
+                    compile_expr(args[0], false);
+                    emit_s16(Op::SUB_IMM, static_cast<int16_t>(args[1].as_int()));
+                    return true;
+                }
+                compile_expr(args[0], false);
+                compile_expr(args[1], false);
+                emit(Op::SUB2);
+                return true;
+            }
+            if (h == S.mul) {
+                compile_expr(args[0], false);
+                compile_expr(args[1], false);
+                emit(Op::MUL2);
+                return true;
+            }
+            if (h == S.div) {
+                compile_expr(args[0], false);
+                compile_expr(args[1], false);
+                emit(Op::DIV2);
+                return true;
+            }
+            if (h == S.lt) {
+                int s0 = get_unboxed_local(args[0]);
+                if (s0 >= 0 && is_s16(args[1])) {
+                    emit_s16(Op::LT_LOCAL_IMM, static_cast<int16_t>(args[1].as_int()), static_cast<uint8_t>(s0));
+                    return true;
+                }
+                if (is_s16(args[1])) {
+                    compile_expr(args[0], false);
+                    emit_s16(Op::LT_IMM, static_cast<int16_t>(args[1].as_int()));
+                    return true;
+                }
+                compile_expr(args[0], false);
+                compile_expr(args[1], false);
+                emit(Op::LT2);
+                return true;
+            }
+            if (h == S.le) { compile_expr(args[0], false); compile_expr(args[1], false); emit(Op::LE2); return true; }
+            if (h == S.gt) { compile_expr(args[0], false); compile_expr(args[1], false); emit(Op::GT2); return true; }
+            if (h == S.ge) { compile_expr(args[0], false); compile_expr(args[1], false); emit(Op::GE2); return true; }
+            if (h == S.num_eq) {
+                int s0 = get_unboxed_local(args[0]);
+                if (s0 >= 0 && is_s16(args[1])) {
+                    emit_s16(Op::EQ_LOCAL_IMM, static_cast<int16_t>(args[1].as_int()), static_cast<uint8_t>(s0));
+                    return true;
+                }
+                if (is_s16(args[1])) {
+                    compile_expr(args[0], false);
+                    emit_s16(Op::EQ_IMM, static_cast<int16_t>(args[1].as_int()));
+                    return true;
+                }
+                compile_expr(args[0], false);
+                compile_expr(args[1], false);
+                emit(Op::NUM_EQ2);
+                return true;
+            }
+            if (h == S.cons_s) { compile_expr(args[0], false); compile_expr(args[1], false); emit(Op::CONS2); return true; }
+            if (h == S.eq_p) { compile_expr(args[0], false); compile_expr(args[1], false); emit(Op::EQ_P2); return true; }
+        }
+        return false;
+    }
+
+    void emit_clear_scope(uint16_t first_slot, uint16_t end_slot) {
+        while (first_slot < end_slot) {
+            uint8_t chunk = static_cast<uint8_t>(std::min<uint16_t>(255, end_slot - first_slot));
+            emit(Op::CLEAR_LOCALS, first_slot, chunk);
+            first_slot += chunk;
+        }
+    }
+
+    void compile_let(const Val& rest, bool in_tail) {
+        if (!rest.is_cons()) throw LispError("let: missing bindings and body");
+        Val first = rest.as_cons()->car();
+        Val after = rest.as_cons()->cdr();
+
+        SymbolObj* loop_name = nullptr;
+        Val bindings_val;
+        Val body;
+        if (first.is_symbol()) {
+            loop_name = first.as_symbol();
+            if (!after.is_cons()) throw LispError("named let: missing bindings");
+            bindings_val = after.as_cons()->car();
+            body = after.as_cons()->cdr();
+        } else {
+            bindings_val = first;
+            body = after;
+        }
+        if (!body.is_cons()) throw LispError("let: empty body");
+
+        auto binding_forms = list_to_vec(bindings_val, "let bindings");
+        std::vector<SymbolObj*> names;
+        std::vector<Val> init_exprs;
+        for (const auto& bf : binding_forms) {
+            auto pair = list_to_vec(bf, "let binding");
+            if (pair.size() != 2 || !pair[0].is_symbol()) {
+                throw LispError("let: each binding must be (symbol expr)");
+            }
+            names.push_back(pair[0].as_symbol());
+            init_exprs.push_back(pair[1]);
+        }
+
+        if (loop_name != nullptr) {
+            // Fast loop optimization: compile tail-only named let to direct JUMP loop!
+            bool any_var_captured = false;
+            for (SymbolObj* nm : names) {
+                if (var_used_in_lambda(body, nm)) { any_var_captured = true; break; }
+            }
+            if (!any_var_captured && check_tail_only_seq(body, loop_name, names.size(), true)) {
+                size_t prev_loc_sz = locals_.size();
+                uint16_t prev_slot = next_slot_;
+
+                // Evaluate all initializers in outer scope
+                for (const auto& ie : init_exprs) compile_expr(ie, false);
+                uint16_t first_slot = next_slot_;
+                for (SymbolObj* nm : names) add_local(nm, false);
+                for (int i = static_cast<int>(names.size()) - 1; i >= 0; --i) {
+                    emit(Op::SET_LOCAL_POP, static_cast<uint16_t>(first_slot + i));
+                }
+
+                size_t start_ip = proto_->code.size();
+                loops_.push_back(LoopTarget{loop_name, first_slot, static_cast<uint16_t>(names.size()), start_ip});
+                compile_seq(body, in_tail);
+                loops_.pop_back();
+
+                if (!in_tail && next_slot_ > prev_slot) {
+                    emit_clear_scope(prev_slot, next_slot_);
+                }
+                locals_.resize(prev_loc_sz);
+                next_slot_ = prev_slot;
+                return;
+            }
+
+            // General named let: desugar to boxed recursive closure
+            size_t prev_loc_sz = locals_.size();
+            uint16_t prev_slot = next_slot_;
+            uint16_t lslot = add_local(loop_name, true);
+            emit(Op::VOID);
+            emit(Op::SET_LOCAL_POP, lslot);
+            emit(Op::BOX_LOCAL, lslot);
+
+            Compiler sub(this, compile_env_, false);
+            Rc<ProtoObj> sub_proto = sub.compile_body_fn(names, nullptr, body, loop_name->name(), "", current_source_file());
+            uint16_t cidx = add_const(Val::from_rc(std::move(sub_proto)));
+            emit(Op::CLOSURE, cidx);
+            emit(Op::SET_LOCAL_BOX, lslot);  // leaves closure on stack as callee!
+            for (const auto& ie : init_exprs) compile_expr(ie, false);
+            emit(in_tail ? Op::TAIL_CALL : Op::CALL, static_cast<uint16_t>(init_exprs.size()));
+            if (!in_tail && next_slot_ > prev_slot) {
+                emit_clear_scope(prev_slot, next_slot_);
+            }
+            locals_.resize(prev_loc_sz);
+            next_slot_ = prev_slot;
+            return;
+        }
+
+        // Standard parallel let
+        size_t prev_loc_sz = locals_.size();
+        uint16_t prev_slot = next_slot_;
+        for (const auto& ie : init_exprs) compile_expr(ie, false);
+        std::vector<uint16_t> slots;
+        std::vector<bool> boxed;
+        for (SymbolObj* nm : names) {
+            bool b = var_needs_box(body, nm);
+            slots.push_back(add_local(nm, b));
+            boxed.push_back(b);
+        }
+        for (int i = static_cast<int>(names.size()) - 1; i >= 0; --i) {
+            emit(Op::SET_LOCAL_POP, slots[i]);
+            if (boxed[i]) emit(Op::BOX_LOCAL, slots[i]);
+        }
+        compile_seq(body, in_tail);
+        if (!in_tail && next_slot_ > prev_slot) {
+            emit_clear_scope(prev_slot, next_slot_);
+        }
+        locals_.resize(prev_loc_sz);
+        next_slot_ = prev_slot;
+    }
+
+    void compile_let_star(const Val& rest, bool in_tail) {
+        if (!rest.is_cons()) throw LispError("let*: missing bindings and body");
+        auto binding_forms = list_to_vec(rest.as_cons()->car(), "let* bindings");
+        Val body = rest.as_cons()->cdr();
+        if (!body.is_cons()) throw LispError("let*: empty body");
+
+        size_t prev_loc_sz = locals_.size();
+        uint16_t prev_slot = next_slot_;
+
+        for (size_t i = 0; i < binding_forms.size(); ++i) {
+            auto pair = list_to_vec(binding_forms[i], "let* binding");
+            if (pair.size() != 2 || !pair[0].is_symbol()) {
+                throw LispError("let*: each binding must be (symbol expr)");
+            }
+            compile_expr(pair[1], false);
+            SymbolObj* nm = pair[0].as_symbol();
+            // Check usage in remaining initializers and body
+            Val rem = body;
+            for (int j = static_cast<int>(binding_forms.size()) - 1; j > static_cast<int>(i); --j) {
+                auto jp = list_to_vec(binding_forms[j], "let*");
+                rem = make_cons(jp[1], rem);
+            }
+            bool b = var_needs_box(rem, nm);
+            uint16_t s = add_local(nm, b);
+            emit(Op::SET_LOCAL_POP, s);
+            if (b) emit(Op::BOX_LOCAL, s);
+        }
+
+        compile_seq(body, in_tail);
+        if (!in_tail && next_slot_ > prev_slot) {
+            emit_clear_scope(prev_slot, next_slot_);
+        }
+        locals_.resize(prev_loc_sz);
+        next_slot_ = prev_slot;
+    }
+
+    void compile_letrec(const Val& rest, bool in_tail) {
+        if (!rest.is_cons()) throw LispError("letrec: missing bindings and body");
+        auto binding_forms = list_to_vec(rest.as_cons()->car(), "letrec bindings");
+        Val body = rest.as_cons()->cdr();
+        if (!body.is_cons()) throw LispError("letrec: empty body");
+
+        size_t prev_loc_sz = locals_.size();
+        uint16_t prev_slot = next_slot_;
+
+        std::vector<SymbolObj*> names;
+        std::vector<Val> init_exprs;
+        std::vector<uint16_t> slots;
+        for (const auto& bf : binding_forms) {
+            auto pair = list_to_vec(bf, "letrec binding");
+            if (pair.size() != 2 || !pair[0].is_symbol()) {
+                throw LispError("letrec: each binding must be (symbol expr)");
+            }
+            names.push_back(pair[0].as_symbol());
+            init_exprs.push_back(pair[1]);
+            uint16_t s = add_local(pair[0].as_symbol(), true);  // always boxed for mutual recursion
+            slots.push_back(s);
+            emit(Op::VOID);
+            emit(Op::SET_LOCAL_POP, s);
+            emit(Op::BOX_LOCAL, s);
+        }
+
+        for (size_t i = 0; i < names.size(); ++i) {
+            compile_expr(init_exprs[i], false);
+            emit(Op::SET_LOCAL_BOX_POP, slots[i]);
+        }
+
+        compile_seq(body, in_tail);
+        if (!in_tail && next_slot_ > prev_slot) {
+            emit_clear_scope(prev_slot, next_slot_);
+        }
+        locals_.resize(prev_loc_sz);
+        next_slot_ = prev_slot;
+    }
+
+    void compile_cond(const Val& rest, bool in_tail) {
+        const auto& S = syms();
+        auto clauses = list_to_vec(rest, "cond");
+        std::vector<size_t> end_jumps;
+        bool has_else = false;
+
+        for (const auto& cl : clauses) {
+            if (!cl.is_cons()) throw LispError("cond: clause must be a list");
+            Val test = cl.as_cons()->car();
+            Val acts = cl.as_cons()->cdr();
+            if (test.is_symbol() && test.as_symbol() == S.else_s) {
+                compile_seq(acts, in_tail);
+                has_else = true;
+                break;
+            }
+            compile_expr(test, false);
+            if (acts.is_nil()) {
+                end_jumps.push_back(emit_s16(Op::JUMP_IF_TRUE_KEEP, 0));
+            } else if (acts.is_cons() && acts.as_cons()->car().is_symbol() &&
+                       acts.as_cons()->car().as_symbol() == S.arrow) {
+                auto ar = list_to_vec(acts.as_cons()->cdr(), "cond =>");
+                if (ar.size() != 1) throw LispError("cond =>: expects 1 recipient");
+                // Save test result in a temporary slot
+                uint16_t tmp = next_slot_++;
+                if (next_slot_ > max_locals_) max_locals_ = next_slot_;
+                emit(Op::DUP);
+                size_t jf = emit_s16(Op::JUMP_IF_FALSE, 0);
+                emit(Op::SET_LOCAL_POP, tmp);
+                compile_expr(ar[0], false);
+                emit(Op::GET_LOCAL, tmp);
+                emit(Op::CLEAR_LOCALS, tmp, 1);
+                emit(in_tail ? Op::TAIL_CALL : Op::CALL, 1);
+                end_jumps.push_back(emit_s16(Op::JUMP, 0));
+                patch_jump(jf);
+                emit(Op::POP);
+                --next_slot_;
+            } else {
+                size_t jf = emit_s16(Op::JUMP_IF_FALSE, 0);
+                compile_seq(acts, in_tail);
+                if (in_tail) {
+                    emit(Op::RETURN);
+                } else {
+                    end_jumps.push_back(emit_s16(Op::JUMP, 0));
+                }
+                patch_jump(jf);
+            }
+        }
+        if (!has_else) emit(Op::VOID);
+        for (size_t j : end_jumps) patch_jump(j);
+    }
+
+    void compile_case(const Val& rest, bool in_tail) {
+        const auto& S = syms();
+        if (!rest.is_cons()) throw LispError("case: missing key expression");
+        compile_expr(rest.as_cons()->car(), false);
+        uint16_t key_slot = next_slot_++;
+        if (next_slot_ > max_locals_) max_locals_ = next_slot_;
+        emit(Op::SET_LOCAL_POP, key_slot);
+
+        auto clauses = list_to_vec(rest.as_cons()->cdr(), "case");
+        std::vector<size_t> end_jumps;
+        bool has_else = false;
+        SymbolObj* eq_sym = intern_symbol("equal?");
+        uint16_t eq_g = add_global(eq_sym);
+
+        for (const auto& cl : clauses) {
+            if (!cl.is_cons()) throw LispError("case: clause must be a list");
+            Val datums = cl.as_cons()->car();
+            Val acts = cl.as_cons()->cdr();
+            if (datums.is_symbol() && datums.as_symbol() == S.else_s) {
+                emit(Op::CLEAR_LOCALS, key_slot, 1);
+                compile_seq(acts, in_tail);
+                has_else = true;
+                break;
+            }
+            auto dvec = list_to_vec(datums, "case datums");
+            std::vector<size_t> match_jumps;
+            for (const auto& d : dvec) {
+                emit(Op::GET_GLOBAL, eq_g);
+                emit(Op::GET_LOCAL, key_slot);
+                emit_literal(d);
+                emit(Op::CALL, 2);
+                match_jumps.push_back(emit_s16(Op::JUMP_IF_TRUE_KEEP, 0));
+            }
+            size_t no_match = emit_s16(Op::JUMP, 0);
+            for (size_t mj : match_jumps) patch_jump(mj);
+            emit(Op::POP);  // pop #t from JUMP_IF_TRUE_KEEP
+            emit(Op::CLEAR_LOCALS, key_slot, 1);
+            compile_seq(acts, in_tail);
+            end_jumps.push_back(emit_s16(Op::JUMP, 0));
+            patch_jump(no_match);
+        }
+        if (!has_else) {
+            emit(Op::CLEAR_LOCALS, key_slot, 1);
+            emit(Op::VOID);
+        }
+        for (size_t j : end_jumps) patch_jump(j);
+        --next_slot_;
+    }
+
+    void compile_do(const Val& rest, bool in_tail) {
+        if (!rest.is_cons() || !rest.as_cons()->cdr().is_cons()) {
+            throw LispError("do: invalid syntax");
+        }
+        auto var_specs = list_to_vec(rest.as_cons()->car(), "do vars");
+        Val test_clause = rest.as_cons()->cdr().as_cons()->car();
+        Val body = rest.as_cons()->cdr().as_cons()->cdr();
+        Val test_expr = test_clause.as_cons()->car();
+        Val res_exprs = test_clause.as_cons()->cdr();
+
+        size_t prev_loc_sz = locals_.size();
+        uint16_t prev_slot = next_slot_;
+
+        std::vector<SymbolObj*> names;
+        std::vector<Val> steps;
+        std::vector<bool> has_step;
+        std::vector<uint16_t> slots;
+
+        for (const auto& vs : var_specs) {
+            auto sp = list_to_vec(vs, "do var spec");
+            if ((sp.size() != 2 && sp.size() != 3) || !sp[0].is_symbol()) {
+                throw LispError("do: var spec must be (var init [step])");
+            }
+            compile_expr(sp[1], false);
+            names.push_back(sp[0].as_symbol());
+            if (sp.size() == 3) { steps.push_back(sp[2]); has_step.push_back(true); }
+            else { steps.push_back(Val::nil()); has_step.push_back(false); }
+        }
+        for (SymbolObj* nm : names) slots.push_back(add_local(nm, false));
+        for (int i = static_cast<int>(names.size()) - 1; i >= 0; --i) {
+            emit(Op::SET_LOCAL_POP, slots[i]);
+        }
+
+        size_t loop_top = proto_->code.size();
+        compile_expr(test_expr, false);
+        size_t j_body = emit_s16(Op::JUMP_IF_FALSE, 0);
+        compile_seq(res_exprs, in_tail);
+        size_t j_exit = emit_s16(Op::JUMP, 0);
+
+        patch_jump(j_body);
+        if (!body.is_nil()) {
+            compile_seq(body, false);
+            emit(Op::POP);
+        }
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (has_step[i]) compile_expr(steps[i], false);
+        }
+        for (int i = static_cast<int>(names.size()) - 1; i >= 0; --i) {
+            if (has_step[i]) emit(Op::SET_LOCAL_POP, slots[i]);
+        }
+        int32_t back = static_cast<int32_t>(loop_top) - static_cast<int32_t>(proto_->code.size() + 1);
+        emit_s16(Op::JUMP, static_cast<int16_t>(back));
+
+        patch_jump(j_exit);
+        if (!in_tail && next_slot_ > prev_slot) {
+            emit_clear_scope(prev_slot, next_slot_);
+        }
+        locals_.resize(prev_loc_sz);
+        next_slot_ = prev_slot;
+    }
+
+    void compile_try(const Val& rest, bool in_tail) {
+        const auto& S = syms();
+        auto items = list_to_vec(rest, "try");
+        if (items.size() != 2 || !items[1].is_cons() ||
+            !items[1].as_cons()->car().is_symbol() ||
+            items[1].as_cons()->car().as_symbol() != S.catch_s) {
+            throw LispError("try: expects (try expr (catch err-sym body...))");
+        }
+        Val cr = items[1].as_cons()->cdr();
+        if (!cr.is_cons() || !cr.as_cons()->car().is_symbol()) {
+            throw LispError("try: catch expects error symbol");
+        }
+        SymbolObj* err_sym = cr.as_cons()->car().as_symbol();
+        Val handler_body = cr.as_cons()->cdr();
+
+        size_t push_h = emit_s16(Op::PUSH_HANDLER, 0);
+        compile_expr(items[0], false);
+        emit(Op::POP_HANDLER);
+        size_t j_done = emit_s16(Op::JUMP, 0);
+
+        patch_jump(push_h);
+        // Handler target: VM has pushed error string onto the stack!
+        size_t prev_loc_sz = locals_.size();
+        uint16_t prev_slot = next_slot_;
+        bool b = var_needs_box(handler_body, err_sym);
+        uint16_t eslot = add_local(err_sym, b);
+        emit(Op::SET_LOCAL_POP, eslot);
+        if (b) emit(Op::BOX_LOCAL, eslot);
+        compile_seq(handler_body, in_tail);
+        if (!in_tail && next_slot_ > prev_slot) {
+            emit_clear_scope(prev_slot, next_slot_);
+        }
+        locals_.resize(prev_loc_sz);
+        next_slot_ = prev_slot;
+        patch_jump(j_done);
+    }
+
+    Compiler* parent_;
+    EnvObj* compile_env_;
+    Rc<ProtoObj> proto_;
+    std::vector<LocalSlot> locals_;
+    std::vector<LoopTarget> loops_;
+    uint16_t next_slot_ = 0;
+    uint16_t max_locals_ = 0;
+};
+
+// ==================== Stack VM Execution Engine ====================
+
+struct CallFrame {
+    VmClosureObj* closure = nullptr;
+    ProtoObj* proto = nullptr;
+    EnvObj* root_env = nullptr;
+    const uint32_t* ip = nullptr;
+    size_t fp = 0;
+    size_t callee_idx = 0;
+    Rc<InstanceObj> bound_self;
+};
+
+struct ExceptionHandler {
+    size_t frame_depth;
+    size_t stack_sp;
+    const uint32_t* catch_ip;
+};
+
+struct VmState {
+    std::vector<Val> stack;
+    size_t sp = 0;
+    std::vector<CallFrame> frames;
+    size_t frame_sp = 0;
+    std::vector<ExceptionHandler> handlers;
+
+    VmState() {
+        stack.resize(65536);
+        frames.resize(4096);
+    }
+
+    inline void ensure_stack(size_t needed) {
+        if (needed > stack.size()) {
+            stack.resize(std::max(needed, stack.size() * 2));
+        }
+    }
+
+    inline void ensure_frames(size_t needed) {
+        if (needed > frames.size()) {
+            frames.resize(std::max(needed, frames.size() * 2));
+        }
+    }
+};
+
+VmState& vm_state() {
+    static thread_local VmState st;
+    return st;
+}
+
+inline Val vm_resolve_global(GlobalCache& cache, EnvObj* env) {
+    if (cache.cached_env == env && cache.slot_ptr != nullptr) {
+        return *cache.slot_ptr;
+    }
+    // Walk env chain; cache direct pointer if found cleanly without bound_self shadowing
+    EnvObj* cur = env;
+    while (cur) {
+        if (cur->bound_self() && cur->bound_self()->has_field(cache.sym)) {
+            return cur->bound_self()->get_field(cache.sym);
+        }
+        if (Val* slot = cur->find_local_slot(cache.sym)) {
+            cache.cached_env = env;
+            cache.slot_ptr = slot;
+            return *slot;
+        }
+        cur = cur->parent();
+    }
+    throw LispError("unbound variable: " + cache.sym->name());
+}
+
+inline void vm_set_global(GlobalCache& cache, EnvObj* env, const Val& val) {
+    if (cache.cached_env == env && cache.slot_ptr != nullptr &&
+        (!env->parent() && env->prim_epoch() == 0)) {
+        // Keep prim tracking exact by delegating to EnvObj::set only if root tracks prims
+        env->set(cache.sym, val);
+        return;
+    }
+    env->set(cache.sym, val);
+}
+
+inline Val vm_call_fallback_prim(EnvObj* env, SymbolObj* sym, const std::vector<Val>& args) {
+    Val fn = env->get(sym);
+    return apply_proc(fn, args, env);
+}
+
+}  // namespace
+
+// ==================== Public Compiler & VM Entry Points ====================
+
+bool can_compile_expr(const Val& expr, EnvObj* env) {
+    return !expr_has_uncompilable_form(expr, env);
+}
+
+Val compile_function(const std::vector<SymbolObj*>& params,
+                     SymbolObj* rest_param,
+                     const Val& body,
+                     const Rc<EnvObj>& env,
+                     const std::string& name,
+                     const std::string& doc,
+                     const std::string& source_file,
+                     bool is_method) {
+    Compiler comp(nullptr, env.get(), is_method);
+    Rc<ProtoObj> proto = comp.compile_body_fn(params, rest_param, body, name, doc, source_file);
+    return Val::adopt(new VmClosureObj(std::move(proto), env));
+}
+
+Val compile_and_eval(const Val& expr, const Rc<EnvObj>& env) {
+    Compiler comp(nullptr, env.get(), false);
+    Rc<ProtoObj> proto = comp.compile_single_expr(expr);
+    Rc<VmClosureObj> thunk = make_rc<VmClosureObj>(std::move(proto), env);
+    return vm_call(thunk.get(), {}, nullptr);
+}
+
+Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* bound_self) {
+    VmState& vm = vm_state();
+    const size_t base_frame_depth = vm.frame_sp;
+    const size_t base_sp = vm.sp;
+    const size_t base_handler_depth = vm.handlers.size();
+
+    // Ensure clean stack teardown even if an uncaught LispError escapes vm_call.
+    struct Guard {
+        VmState& vm;
+        size_t base_frame_depth;
+        size_t base_sp;
+        size_t base_handler_depth;
+        ~Guard() {
+            for (size_t i = base_sp; i < vm.sp; ++i) {
+                if (vm.stack[i].is_heap()) vm.stack[i] = Val::nil();
+            }
+            vm.sp = base_sp;
+            for (size_t i = base_frame_depth; i < vm.frame_sp; ++i) {
+                vm.frames[i].bound_self.reset();
+            }
+            vm.frame_sp = base_frame_depth;
+            vm.handlers.resize(base_handler_depth);
+        }
+    } guard{vm, base_frame_depth, base_sp, base_handler_depth};
+
+    ProtoObj* entry_proto = entry_cl->proto();
+    if (!entry_proto->has_rest) {
+        if (args.size() != entry_proto->num_params) {
+            throw LispError("arity error" + (entry_proto->name.empty() ? "" : " in " + entry_proto->name) +
+                            ": expected " + std::to_string(entry_proto->num_params) +
+                            " argument(s), got " + std::to_string(args.size()));
+        }
+    } else if (args.size() < entry_proto->num_params) {
+        throw LispError("arity error" + (entry_proto->name.empty() ? "" : " in " + entry_proto->name) +
+                        ": expected at least " + std::to_string(entry_proto->num_params) +
+                        " argument(s), got " + std::to_string(args.size()));
+    }
+
+    vm.ensure_stack(base_sp + 1 + args.size() + entry_proto->num_locals + 64);
+    vm.ensure_frames(base_frame_depth + 2);
+    vm.stack[base_sp] = Val::borrow(entry_cl);
+    size_t fp = base_sp + 1;
+    for (size_t i = 0; i < entry_proto->num_params; ++i) {
+        vm.stack[fp + i] = args[i];
+    }
+    if (entry_proto->has_rest) {
+        Val rest_list = Val::nil();
+        for (size_t i = args.size(); i > entry_proto->num_params; --i) {
+            rest_list = make_cons(args[i - 1], std::move(rest_list));
+        }
+        vm.stack[fp + entry_proto->num_params] = std::move(rest_list);
+    }
+    vm.sp = fp + entry_proto->num_locals;
+
+    CallFrame& init_f = vm.frames[vm.frame_sp++];
+    init_f.closure = entry_cl;
+    init_f.proto = entry_proto;
+    init_f.root_env = entry_cl->root_env();
+    init_f.ip = entry_proto->code.data();
+    init_f.fp = fp;
+    init_f.callee_idx = base_sp;
+    init_f.bound_self = bound_self ? Rc<InstanceObj>::borrow(bound_self) : entry_cl->bound_self_rc();
+
+    // Hot cached frame registers
+    CallFrame* frame = &vm.frames[vm.frame_sp - 1];
+    VmClosureObj* cl = frame->closure;
+    ProtoObj* proto = frame->proto;
+    EnvObj* env = cl->env();
+    EnvObj* root_env = frame->root_env;
+    const uint32_t* ip = frame->ip;
+    size_t cur_fp = frame->fp;
+    Val* stack = vm.stack.data();
+    size_t sp = vm.sp;
+    const auto& S = syms();
+
+    auto sync_to_vm = [&]() {
+        frame->ip = ip;
+        vm.sp = sp;
+    };
+    auto reload_from_vm = [&]() {
+        frame = &vm.frames[vm.frame_sp - 1];
+        cl = frame->closure;
+        proto = frame->proto;
+        env = cl->env();
+        root_env = frame->root_env;
+        ip = frame->ip;
+        cur_fp = frame->fp;
+        stack = vm.stack.data();
+        sp = vm.sp;
+    };
+
+    while (true) {
+        try {
+#if defined(__GNUC__)
+            static void* kDispatch[] = {
+                &&L_CONST, &&L_INT16, &&L_NIL, &&L_TRUE, &&L_FALSE, &&L_VOID, &&L_POP, &&L_DUP,
+                &&L_GET_LOCAL, &&L_SET_LOCAL, &&L_SET_LOCAL_POP, &&L_BOX_LOCAL,
+                &&L_GET_LOCAL_BOX, &&L_SET_LOCAL_BOX, &&L_SET_LOCAL_BOX_POP, &&L_CLEAR_LOCALS,
+                &&L_GET_UPVAL, &&L_GET_UPVAL_BOX, &&L_SET_UPVAL_BOX, &&L_SET_UPVAL_BOX_POP,
+                &&L_GET_GLOBAL, &&L_SET_GLOBAL, &&L_GET_METHOD_VAR, &&L_SET_METHOD_VAR,
+                &&L_JUMP, &&L_JUMP_IF_FALSE, &&L_JUMP_IF_FALSE_KEEP, &&L_JUMP_IF_TRUE_KEEP,
+                &&L_CLOSURE, &&L_CALL, &&L_TAIL_CALL, &&L_RETURN,
+                &&L_ADD2, &&L_SUB2, &&L_MUL2, &&L_DIV2, &&L_NEG1, &&L_ADD_IMM, &&L_SUB_IMM,
+                &&L_LT2, &&L_LE2, &&L_GT2, &&L_GE2, &&L_NUM_EQ2, &&L_LT_IMM, &&L_EQ_IMM,
+                &&L_ADD_LOCAL_IMM, &&L_SUB_LOCAL_IMM, &&L_LT_LOCAL_IMM, &&L_EQ_LOCAL_IMM, &&L_ADD_LOCAL_LOCAL,
+                &&L_NOT1, &&L_ZERO_P1, &&L_NULL_P1, &&L_CONS2, &&L_CAR1, &&L_CDR1, &&L_EQ_P2,
+                &&L_PUSH_HANDLER, &&L_POP_HANDLER,
+                &&L_BUILD_LIST, &&L_LIST_APPEND, &&L_LIST_TO_VEC,
+            };
+            uint32_t instr;
+            #define VM_DISPATCH_FAST() do { instr = *ip++; goto *kDispatch[instr & 0xFFu]; } while (0)
+            #define VM_DISPATCH() goto vm_next_op
+            #define VM_CASE(NAME) L_##NAME:
+            VM_DISPATCH_FAST();
+            vm_next_op:
+            instr = *ip++;
+            goto *kDispatch[instr & 0xFFu];
+#else
+            while (true) {
+                uint32_t instr = *ip++;
+                switch (decode_op(instr)) {
+            #define VM_DISPATCH_FAST() break
+            #define VM_DISPATCH() break
+            #define VM_CASE(NAME) case Op::NAME:
+#endif
+
+            VM_CASE(CONST) {
+                stack[sp++] = proto->constants[decode_b(instr)];
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(INT16) {
+                stack[sp++].assign_int_nonheap(decode_s16(instr));
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(NIL) { stack[sp++] = Val::nil(); VM_DISPATCH_FAST(); }
+            VM_CASE(TRUE) { stack[sp++].assign_bool_nonheap(true); VM_DISPATCH_FAST(); }
+            VM_CASE(FALSE) { stack[sp++].assign_bool_nonheap(false); VM_DISPATCH_FAST(); }
+            VM_CASE(VOID) { stack[sp++] = Val::make_void(); VM_DISPATCH_FAST(); }
+            VM_CASE(POP) { if (stack[--sp].is_heap()) stack[sp] = Val::nil(); VM_DISPATCH_FAST(); }
+            VM_CASE(DUP) { stack[sp] = stack[sp - 1]; ++sp; VM_DISPATCH_FAST(); }
+
+            VM_CASE(GET_LOCAL) {
+                const Val& src = stack[cur_fp + decode_b(instr)];
+                Val& dst = stack[sp++];
+                if (__builtin_expect(!dst.is_heap() && !src.is_heap(), 1)) {
+                    dst.copy_nonheap(src);
+                } else {
+                    dst = src;
+                }
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(SET_LOCAL) {
+                Val& dst = stack[cur_fp + decode_b(instr)];
+                const Val& src = stack[sp - 1];
+                if (__builtin_expect(!dst.is_heap() && !src.is_heap(), 1)) {
+                    dst.copy_nonheap(src);
+                } else {
+                    dst = src;
+                }
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(SET_LOCAL_POP) {
+                Val& dst = stack[cur_fp + decode_b(instr)];
+                Val& src = stack[--sp];
+                if (__builtin_expect(!dst.is_heap() && !src.is_heap(), 1)) {
+                    dst.copy_nonheap(src);
+                } else {
+                    dst = std::move(src);
+                }
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(BOX_LOCAL) {
+                size_t slot = cur_fp + decode_b(instr);
+                stack[slot] = Val::adopt(new BoxObj(std::move(stack[slot])));
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(GET_LOCAL_BOX) {
+                stack[sp++] = stack[cur_fp + decode_b(instr)].as_box()->value();
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(SET_LOCAL_BOX) {
+                stack[cur_fp + decode_b(instr)].as_box()->set(stack[sp - 1]);
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(SET_LOCAL_BOX_POP) {
+                stack[cur_fp + decode_b(instr)].as_box()->set(std::move(stack[--sp]));
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(CLEAR_LOCALS) {
+                size_t first = cur_fp + decode_b(instr);
+                size_t cnt = decode_a(instr);
+                for (size_t i = 0; i < cnt; ++i) {
+                    if (stack[first + i].is_heap()) stack[first + i] = Val::nil();
+                }
+                VM_DISPATCH_FAST();
+            }
+
+            VM_CASE(GET_UPVAL) {
+                stack[sp++] = cl->upvalues()[decode_b(instr)];
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(GET_UPVAL_BOX) {
+                stack[sp++] = cl->upvalues()[decode_b(instr)].as_box()->value();
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(SET_UPVAL_BOX) {
+                cl->upvalues()[decode_b(instr)].as_box()->set(stack[sp - 1]);
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(SET_UPVAL_BOX_POP) {
+                cl->upvalues()[decode_b(instr)].as_box()->set(std::move(stack[--sp]));
+                VM_DISPATCH_FAST();
+            }
+
+            VM_CASE(GET_GLOBAL) {
+                auto& cache = proto->global_caches[decode_b(instr)];
+                if (__builtin_expect(cache.cached_env == env && cache.slot_ptr != nullptr, 1)) {
+                    stack[sp++] = *cache.slot_ptr;
+                    VM_DISPATCH_FAST();
+                }
+                sync_to_vm();
+                stack[sp++] = vm_resolve_global(cache, env);
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(SET_GLOBAL) {
+                sync_to_vm();
+                vm_set_global(proto->global_caches[decode_b(instr)], env, stack[sp - 1]);
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(GET_METHOD_VAR) {
+                auto& cache = proto->global_caches[decode_b(instr)];
+                InstanceObj* bself = frame->bound_self.get();
+                if (bself && bself->has_field(cache.sym)) {
+                    stack[sp++] = bself->get_field(cache.sym);
+                } else if (cache.cached_env == env && cache.slot_ptr != nullptr) {
+                    stack[sp++] = *cache.slot_ptr;
+                } else {
+                    sync_to_vm();
+                    stack[sp++] = vm_resolve_global(cache, env);
+                }
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(SET_METHOD_VAR) {
+                auto& cache = proto->global_caches[decode_b(instr)];
+                InstanceObj* bself = frame->bound_self.get();
+                if (bself && bself->has_field(cache.sym)) {
+                    bself->set_field(cache.sym, stack[sp - 1]);
+                } else {
+                    sync_to_vm();
+                    vm_set_global(cache, env, stack[sp - 1]);
+                }
+                VM_DISPATCH_FAST();
+            }
+
+            VM_CASE(JUMP) {
+                ip += decode_s16(instr);
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(JUMP_IF_FALSE) {
+                Val& top = stack[--sp];
+                bool truthy = top.is_truthy();
+                if (top.is_heap()) top = Val::nil();
+                if (!truthy) ip += decode_s16(instr);
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(JUMP_IF_FALSE_KEEP) {
+                if (!stack[sp - 1].is_truthy()) {
+                    ip += decode_s16(instr);
+                } else {
+                    if (stack[--sp].is_heap()) stack[sp] = Val::nil();
+                }
+                VM_DISPATCH_FAST();
+            }
+            VM_CASE(JUMP_IF_TRUE_KEEP) {
+                if (stack[sp - 1].is_truthy()) {
+                    ip += decode_s16(instr);
+                } else {
+                    if (stack[--sp].is_heap()) stack[sp] = Val::nil();
+                }
+                VM_DISPATCH_FAST();
+            }
+
+            VM_CASE(CLOSURE) {
+                ProtoObj* sub_p = proto->constants[decode_b(instr)].as_proto();
+                std::vector<Val> uvs;
+                uvs.reserve(sub_p->upvalues.size());
+                for (const auto& ud : sub_p->upvalues) {
+                    if (ud.from_local) {
+                        uvs.push_back(stack[cur_fp + ud.index]);
+                    } else {
+                        uvs.push_back(cl->upvalues()[ud.index]);
+                    }
+                }
+                stack[sp++] = Val::adopt(new VmClosureObj(
+                    Rc<ProtoObj>::borrow(sub_p), cl->env_rc(), std::move(uvs), frame->bound_self));
+                VM_DISPATCH();
+            }
+
+            VM_CASE(CALL) {
+                uint16_t argc = decode_b(instr);
+                size_t callee_idx = sp - argc - 1;
+                Val& callee = stack[callee_idx];
+                if (__builtin_expect(callee.is_vm_closure(), 1)) {
+                    VmClosureObj* ncl = callee.as_vm_closure();
+                    ProtoObj* np = ncl->proto();
+                    if (__builtin_expect(!np->has_rest && argc == np->num_params, 1)) {
+                        frame->ip = ip;
+                        size_t nfp = callee_idx + 1;
+                        size_t needed = nfp + np->num_locals + 64;
+                        if (__builtin_expect(needed > vm.stack.size(), 0)) {
+                            vm.sp = sp;
+                            vm.ensure_stack(needed);
+                            stack = vm.stack.data();
+                        }
+                        if (__builtin_expect(vm.frame_sp + 1 >= vm.frames.size(), 0)) {
+                            vm.ensure_frames(vm.frame_sp + 64);
+                        }
+                        CallFrame& nf = vm.frames[vm.frame_sp++];
+                        nf.closure = ncl;
+                        nf.proto = np;
+                        nf.root_env = ncl->root_env();
+                        nf.ip = np->code.data();
+                        nf.fp = nfp;
+                        nf.callee_idx = callee_idx;
+                        if (__builtin_expect(ncl->bound_self() != nullptr, 0)) {
+                            nf.bound_self = ncl->bound_self_rc();
+                        }
+                        frame = &nf;
+                        cl = ncl;
+                        proto = np;
+                        env = ncl->env();
+                        root_env = nf.root_env;
+                        ip = nf.ip;
+                        cur_fp = nfp;
+                        sp = nfp + np->num_locals;
+                        VM_DISPATCH_FAST();
+                    }
+                    // Variadic or arity check
+                    if (!np->has_rest || argc < np->num_params) {
+                        sync_to_vm();
+                        throw LispError("arity error" + (np->name.empty() ? "" : " in " + np->name) +
+                                        ": expected " + std::to_string(np->num_params) +
+                                        " argument(s), got " + std::to_string(argc));
+                    }
+                    Val rest_list = Val::nil();
+                    for (size_t i = argc; i > np->num_params; --i) {
+                        rest_list = make_cons(std::move(stack[callee_idx + i]), std::move(rest_list));
+                        stack[callee_idx + i] = Val::nil();
+                    }
+                    stack[callee_idx + 1 + np->num_params] = std::move(rest_list);
+                    frame->ip = ip;
+                    size_t nfp = callee_idx + 1;
+                    if (nfp + np->num_locals + 64 > vm.stack.size()) {
+                        vm.sp = sp;
+                        vm.ensure_stack(nfp + np->num_locals + 64);
+                        stack = vm.stack.data();
+                    }
+                    if (vm.frame_sp + 1 >= vm.frames.size()) {
+                        vm.ensure_frames(vm.frame_sp + 64);
+                    }
+                    CallFrame& nf = vm.frames[vm.frame_sp++];
+                    nf.closure = ncl;
+                    nf.proto = np;
+                    nf.root_env = ncl->root_env();
+                    nf.ip = np->code.data();
+                    nf.fp = nfp;
+                    nf.callee_idx = callee_idx;
+                    nf.bound_self = ncl->bound_self_rc();
+                    frame = &nf;
+                    cl = ncl;
+                    proto = np;
+                    env = ncl->env();
+                    root_env = nf.root_env;
+                    ip = nf.ip;
+                    cur_fp = nfp;
+                    sp = nfp + np->num_locals;
+                    VM_DISPATCH();
+                } else {
+                    // External call (builtin, FFI, tensor, class, instance, super, interpreter closure)
+                    std::vector<Val> call_args;
+                    call_args.reserve(argc);
+                    for (uint16_t i = 0; i < argc; ++i) {
+                        call_args.push_back(std::move(stack[callee_idx + 1 + i]));
+                        stack[callee_idx + 1 + i] = Val::nil();
+                    }
+                    Val fn_val = std::move(stack[callee_idx]);
+                    stack[callee_idx] = Val::nil();
+                    sp = callee_idx;
+                    sync_to_vm();
+                    Val res = apply_proc(fn_val, call_args, env);
+                    reload_from_vm();
+                    stack[sp++] = std::move(res);
+                    VM_DISPATCH();
+                }
+            }
+
+            VM_CASE(TAIL_CALL) {
+                uint16_t argc = decode_b(instr);
+                size_t callee_idx = sp - argc - 1;
+                Val& callee = stack[callee_idx];
+                if (__builtin_expect(callee.is_vm_closure(), 1)) {
+                    VmClosureObj* ncl = callee.as_vm_closure();
+                    ProtoObj* np = ncl->proto();
+                    if (!np->has_rest) {
+                        if (argc != np->num_params) {
+                            sync_to_vm();
+                            throw LispError("arity error" + (np->name.empty() ? "" : " in " + np->name));
+                        }
+                    } else if (argc < np->num_params) {
+                        sync_to_vm();
+                        throw LispError("arity error" + (np->name.empty() ? "" : " in " + np->name));
+                    }
+
+                    Val keep_ncl = std::move(stack[callee_idx]);
+                    size_t dst_fp = cur_fp;
+                    if (!np->has_rest) {
+                        for (uint16_t i = 0; i < argc; ++i) {
+                            stack[dst_fp + i] = std::move(stack[callee_idx + 1 + i]);
+                        }
+                    } else {
+                        Val rest_list = Val::nil();
+                        for (size_t i = argc; i > np->num_params; --i) {
+                            rest_list = make_cons(std::move(stack[callee_idx + i]), std::move(rest_list));
+                        }
+                        for (uint16_t i = 0; i < np->num_params; ++i) {
+                            stack[dst_fp + i] = std::move(stack[callee_idx + 1 + i]);
+                        }
+                        stack[dst_fp + np->num_params] = std::move(rest_list);
+                    }
+                    size_t new_sp = dst_fp + np->num_locals;
+                    size_t arg_end = dst_fp + np->num_params + (np->has_rest ? 1 : 0);
+                    for (size_t i = arg_end; i < sp; ++i) {
+                        if (stack[i].is_heap()) stack[i] = Val::nil();
+                    }
+                    stack[frame->callee_idx] = std::move(keep_ncl);
+
+                    if (new_sp + 64 > vm.stack.size()) {
+                        vm.sp = new_sp;
+                        vm.ensure_stack(new_sp + 64);
+                        stack = vm.stack.data();
+                    }
+                    frame->closure = ncl;
+                    frame->proto = np;
+                    frame->root_env = ncl->root_env();
+                    frame->bound_self = ncl->bound_self_rc();
+                    cl = ncl;
+                    proto = np;
+                    env = ncl->env();
+                    root_env = frame->root_env;
+                    ip = np->code.data();
+                    sp = new_sp;
+                    VM_DISPATCH();
+                } else {
+                    std::vector<Val> call_args;
+                    call_args.reserve(argc);
+                    for (uint16_t i = 0; i < argc; ++i) {
+                        call_args.push_back(std::move(stack[callee_idx + 1 + i]));
+                        stack[callee_idx + 1 + i] = Val::nil();
+                    }
+                    Val fn_val = std::move(stack[callee_idx]);
+                    stack[callee_idx] = Val::nil();
+                    sp = callee_idx;
+                    sync_to_vm();
+                    Val res = apply_proc(fn_val, call_args, env);
+                    reload_from_vm();
+                    size_t ret_slot = frame->callee_idx;
+                    for (size_t i = ret_slot + 1; i < sp; ++i) {
+                        if (stack[i].is_heap()) stack[i] = Val::nil();
+                    }
+                    frame->bound_self.reset();
+                    --vm.frame_sp;
+                    if (vm.frame_sp == base_frame_depth) {
+                        stack[ret_slot] = Val::nil();
+                        vm.sp = base_sp;
+                        return res;
+                    }
+                    stack[ret_slot] = std::move(res);
+                    vm.sp = ret_slot + 1;
+                    reload_from_vm();
+                    VM_DISPATCH();
+                }
+            }
+
+            VM_CASE(RETURN) {
+                size_t ret_slot = frame->callee_idx;
+                size_t res_idx = --sp;
+                for (size_t i = cur_fp; i < res_idx; ++i) {
+                    if (__builtin_expect(stack[i].is_heap(), 0)) stack[i] = Val::nil();
+                }
+                if (__builtin_expect(frame->bound_self.get() != nullptr, 0)) {
+                    frame->bound_self.reset();
+                }
+                --vm.frame_sp;
+                if (__builtin_expect(vm.frame_sp == base_frame_depth, 0)) {
+                    Val res = std::move(stack[res_idx]);
+                    stack[ret_slot] = Val::nil();
+                    vm.sp = base_sp;
+                    return res;
+                }
+                stack[ret_slot] = std::move(stack[res_idx]);
+                sp = ret_slot + 1;
+                frame = &vm.frames[vm.frame_sp - 1];
+                cl = frame->closure;
+                proto = frame->proto;
+                env = cl->env();
+                root_env = frame->root_env;
+                ip = frame->ip;
+                cur_fp = frame->fp;
+                VM_DISPATCH_FAST();
+            }
+
+            // ==================== Fast Arithmetic & Comparison Ops ====================
+            VM_CASE(ADD2) {
+                Val& a = stack[sp - 2];
+                Val& b = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    if (__builtin_expect(a.is_int() && b.is_int(), 1)) {
+                        a.assign_int_nonheap(a.as_int() + b.as_int());
+                        --sp;
+                        VM_DISPATCH_FAST();
+                    }
+                    if (a.is_number() && b.is_number()) {
+                        a.assign_float_nonheap(a.as_number() + b.as_number());
+                        --sp;
+                        VM_DISPATCH_FAST();
+                    }
+                }
+                Val va = std::move(a), vb = std::move(b);
+                a = Val::nil(); b = Val::nil(); sp -= 2;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.add, {va, vb});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(SUB2) {
+                Val& a = stack[sp - 2];
+                Val& b = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    if (__builtin_expect(a.is_int() && b.is_int(), 1)) {
+                        a.assign_int_nonheap(a.as_int() - b.as_int());
+                        --sp;
+                        VM_DISPATCH_FAST();
+                    }
+                    if (a.is_number() && b.is_number()) {
+                        a.assign_float_nonheap(a.as_number() - b.as_number());
+                        --sp;
+                        VM_DISPATCH_FAST();
+                    }
+                }
+                Val va = std::move(a), vb = std::move(b);
+                a = Val::nil(); b = Val::nil(); sp -= 2;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.sub, {va, vb});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(MUL2) {
+                Val& a = stack[sp - 2];
+                Val& b = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    if (__builtin_expect(a.is_int() && b.is_int(), 1)) {
+                        a.assign_int_nonheap(a.as_int() * b.as_int());
+                        --sp;
+                        VM_DISPATCH_FAST();
+                    }
+                    if (a.is_number() && b.is_number()) {
+                        a.assign_float_nonheap(a.as_number() * b.as_number());
+                        --sp;
+                        VM_DISPATCH_FAST();
+                    }
+                }
+                Val va = std::move(a), vb = std::move(b);
+                a = Val::nil(); b = Val::nil(); sp -= 2;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.mul, {va, vb});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(DIV2) {
+                Val& a = stack[sp - 2];
+                Val& b = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    if (a.is_int() && b.is_int()) {
+                        if (b.as_int() == 0) { sync_to_vm(); throw LispError("/: division by zero"); }
+                        if (a.as_int() % b.as_int() == 0) {
+                            a.assign_int_nonheap(a.as_int() / b.as_int());
+                        } else {
+                            a.assign_float_nonheap(static_cast<double>(a.as_int()) / static_cast<double>(b.as_int()));
+                        }
+                        --sp;
+                        VM_DISPATCH_FAST();
+                    }
+                    if (a.is_number() && b.is_number()) {
+                        double db = b.as_number();
+                        if (db == 0.0) { sync_to_vm(); throw LispError("/: division by zero"); }
+                        a.assign_float_nonheap(a.as_number() / db);
+                        --sp;
+                        VM_DISPATCH_FAST();
+                    }
+                }
+                Val va = std::move(a), vb = std::move(b);
+                a = Val::nil(); b = Val::nil(); sp -= 2;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.div, {va, vb});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(NEG1) {
+                Val& a = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    if (a.is_int()) { a.assign_int_nonheap(-a.as_int()); VM_DISPATCH_FAST(); }
+                    if (a.is_float()) { a.assign_float_nonheap(-a.as_float()); VM_DISPATCH_FAST(); }
+                }
+                Val va = std::move(a); a = Val::nil(); --sp;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.sub, {va});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(ADD_IMM) {
+                int16_t imm = decode_s16(instr);
+                Val& a = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    if (__builtin_expect(a.is_int(), 1)) {
+                        a.assign_int_nonheap(a.as_int() + imm);
+                        VM_DISPATCH_FAST();
+                    }
+                    if (a.is_float()) {
+                        a.assign_float_nonheap(a.as_float() + imm);
+                        VM_DISPATCH_FAST();
+                    }
+                }
+                Val va = std::move(a); a = Val::nil(); --sp;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.add, {va, Val::make_int(imm)});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(SUB_IMM) {
+                int16_t imm = decode_s16(instr);
+                Val& a = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    if (__builtin_expect(a.is_int(), 1)) {
+                        a.assign_int_nonheap(a.as_int() - imm);
+                        VM_DISPATCH_FAST();
+                    }
+                    if (a.is_float()) {
+                        a.assign_float_nonheap(a.as_float() - imm);
+                        VM_DISPATCH_FAST();
+                    }
+                }
+                Val va = std::move(a); a = Val::nil(); --sp;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.sub, {va, Val::make_int(imm)});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            #define VM_CMP2(NAME, OP, SYM) \
+                VM_CASE(NAME) { \
+                    Val& a = stack[sp - 2]; \
+                    Val& b = stack[sp - 1]; \
+                    if (__builtin_expect(root_env->prim_epoch() == 0, 1)) { \
+                        if (__builtin_expect(a.is_int() && b.is_int(), 1)) { \
+                            a.assign_bool_nonheap(a.as_int() OP b.as_int()); \
+                            --sp; \
+                            VM_DISPATCH_FAST(); \
+                        } \
+                        if (a.is_number() && b.is_number()) { \
+                            a.assign_bool_nonheap(a.as_number() OP b.as_number()); \
+                            --sp; \
+                            VM_DISPATCH_FAST(); \
+                        } \
+                    } \
+                    Val va = std::move(a), vb = std::move(b); \
+                    a = Val::nil(); b = Val::nil(); sp -= 2; \
+                    sync_to_vm(); \
+                    Val r = vm_call_fallback_prim(env, SYM, {va, vb}); \
+                    reload_from_vm(); \
+                    stack[sp++] = std::move(r); \
+                    VM_DISPATCH(); \
+                }
+
+            VM_CMP2(LT2, <, S.lt)
+            VM_CMP2(LE2, <=, S.le)
+            VM_CMP2(GT2, >, S.gt)
+            VM_CMP2(GE2, >=, S.ge)
+            VM_CMP2(NUM_EQ2, ==, S.num_eq)
+            #undef VM_CMP2
+
+            VM_CASE(LT_IMM) {
+                int16_t imm = decode_s16(instr);
+                Val& a = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    if (__builtin_expect(a.is_int(), 1)) {
+                        a.assign_bool_nonheap(a.as_int() < imm);
+                        VM_DISPATCH_FAST();
+                    }
+                    if (a.is_float()) {
+                        a.assign_bool_nonheap(a.as_float() < imm);
+                        VM_DISPATCH_FAST();
+                    }
+                }
+                Val va = std::move(a); a = Val::nil(); --sp;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.lt, {va, Val::make_int(imm)});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(EQ_IMM) {
+                int16_t imm = decode_s16(instr);
+                Val& a = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    if (__builtin_expect(a.is_int(), 1)) {
+                        a.assign_bool_nonheap(a.as_int() == imm);
+                        VM_DISPATCH_FAST();
+                    }
+                    if (a.is_float()) {
+                        a.assign_bool_nonheap(a.as_float() == imm);
+                        VM_DISPATCH_FAST();
+                    }
+                }
+                Val va = std::move(a); a = Val::nil(); --sp;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.num_eq, {va, Val::make_int(imm)});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(ADD_LOCAL_IMM) {
+                const Val& a = stack[cur_fp + decode_a(instr)];
+                int16_t imm = decode_s16(instr);
+                if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_int(), 1)) {
+                    stack[sp++].assign_int_nonheap(a.as_int() + imm);
+                    VM_DISPATCH_FAST();
+                }
+                if (root_env->prim_epoch() == 0 && a.is_float()) {
+                    stack[sp++].assign_float_nonheap(a.as_float() + imm);
+                    VM_DISPATCH_FAST();
+                }
+                Val va = a;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.add, {va, Val::make_int(imm)});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(SUB_LOCAL_IMM) {
+                const Val& a = stack[cur_fp + decode_a(instr)];
+                int16_t imm = decode_s16(instr);
+                if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_int(), 1)) {
+                    stack[sp++].assign_int_nonheap(a.as_int() - imm);
+                    VM_DISPATCH_FAST();
+                }
+                if (root_env->prim_epoch() == 0 && a.is_float()) {
+                    stack[sp++].assign_float_nonheap(a.as_float() - imm);
+                    VM_DISPATCH_FAST();
+                }
+                Val va = a;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.sub, {va, Val::make_int(imm)});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(LT_LOCAL_IMM) {
+                const Val& a = stack[cur_fp + decode_a(instr)];
+                int16_t imm = decode_s16(instr);
+                if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_int(), 1)) {
+                    stack[sp++].assign_bool_nonheap(a.as_int() < imm);
+                    VM_DISPATCH_FAST();
+                }
+                if (root_env->prim_epoch() == 0 && a.is_float()) {
+                    stack[sp++].assign_bool_nonheap(a.as_float() < imm);
+                    VM_DISPATCH_FAST();
+                }
+                Val va = a;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.lt, {va, Val::make_int(imm)});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(EQ_LOCAL_IMM) {
+                const Val& a = stack[cur_fp + decode_a(instr)];
+                int16_t imm = decode_s16(instr);
+                if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_int(), 1)) {
+                    stack[sp++].assign_bool_nonheap(a.as_int() == imm);
+                    VM_DISPATCH_FAST();
+                }
+                if (root_env->prim_epoch() == 0 && a.is_float()) {
+                    stack[sp++].assign_bool_nonheap(a.as_float() == imm);
+                    VM_DISPATCH_FAST();
+                }
+                Val va = a;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.num_eq, {va, Val::make_int(imm)});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(ADD_LOCAL_LOCAL) {
+                const Val& a = stack[cur_fp + decode_a(instr)];
+                const Val& b = stack[cur_fp + decode_b(instr)];
+                if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_int() && b.is_int(), 1)) {
+                    stack[sp++].assign_int_nonheap(a.as_int() + b.as_int());
+                    VM_DISPATCH_FAST();
+                }
+                if (root_env->prim_epoch() == 0 && a.is_number() && b.is_number()) {
+                    stack[sp++].assign_float_nonheap(a.as_number() + b.as_number());
+                    VM_DISPATCH_FAST();
+                }
+                Val va = a, vb = b;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.add, {va, vb});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(NOT1) {
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    stack[sp - 1] = Val::make_bool(!stack[sp - 1].is_truthy());
+                    VM_DISPATCH_FAST();
+                }
+                Val va = std::move(stack[--sp]); stack[sp] = Val::nil();
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.not_s, {va});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(ZERO_P1) {
+                Val& a = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_number(), 1)) {
+                    a.assign_bool_nonheap(a.is_int() ? (a.as_int() == 0) : (a.as_float() == 0.0));
+                    VM_DISPATCH_FAST();
+                }
+                Val va = std::move(a); a = Val::nil(); --sp;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.zero_p, {va});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(NULL_P1) {
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    stack[sp - 1] = Val::make_bool(stack[sp - 1].is_nil());
+                    VM_DISPATCH_FAST();
+                }
+                Val va = std::move(stack[--sp]); stack[sp] = Val::nil();
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.null_p, {va});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(CONS2) {
+                Val d = std::move(stack[--sp]); stack[sp] = Val::nil();
+                Val a = std::move(stack[--sp]); stack[sp] = Val::nil();
+                stack[sp++] = make_cons(std::move(a), std::move(d));
+                VM_DISPATCH();
+            }
+
+            VM_CASE(CAR1) {
+                Val& a = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_cons(), 1)) {
+                    Val res = a.as_cons()->car();
+                    a = std::move(res);
+                    VM_DISPATCH();
+                }
+                Val va = std::move(a); a = Val::nil(); --sp;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.car_s, {va});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(CDR1) {
+                Val& a = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_cons(), 1)) {
+                    Val res = a.as_cons()->cdr();
+                    a = std::move(res);
+                    VM_DISPATCH();
+                }
+                Val va = std::move(a); a = Val::nil(); --sp;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.cdr_s, {va});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(EQ_P2) {
+                Val& a = stack[sp - 2];
+                Val& b = stack[sp - 1];
+                if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
+                    bool res = a.eq(b);
+                    a = Val::make_bool(res);
+                    if (b.is_heap()) b = Val::nil();
+                    --sp;
+                    VM_DISPATCH_FAST();
+                }
+                Val va = std::move(a), vb = std::move(b);
+                a = Val::nil(); b = Val::nil(); sp -= 2;
+                sync_to_vm();
+                Val r = vm_call_fallback_prim(env, S.eq_p, {va, vb});
+                reload_from_vm();
+                stack[sp++] = std::move(r);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(PUSH_HANDLER) {
+                vm.handlers.push_back(ExceptionHandler{
+                    vm.frame_sp, sp, ip + decode_s16(instr)
+                });
+                VM_DISPATCH_FAST();
+            }
+
+            VM_CASE(POP_HANDLER) {
+                vm.handlers.pop_back();
+                VM_DISPATCH_FAST();
+            }
+
+            VM_CASE(BUILD_LIST) {
+                uint16_t cnt = decode_b(instr);
+                Val lst = Val::nil();
+                for (uint16_t i = 0; i < cnt; ++i) {
+                    lst = make_cons(std::move(stack[--sp]), std::move(lst));
+                    stack[sp] = Val::nil();
+                }
+                stack[sp++] = std::move(lst);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(LIST_APPEND) {
+                Val tail = std::move(stack[--sp]); stack[sp] = Val::nil();
+                Val lst = std::move(stack[--sp]); stack[sp] = Val::nil();
+                auto vec = list_to_vec(lst, "unquote-splicing");
+                Val res = std::move(tail);
+                for (auto it = vec.rbegin(); it != vec.rend(); ++it) {
+                    res = make_cons(*it, std::move(res));
+                }
+                stack[sp++] = std::move(res);
+                VM_DISPATCH();
+            }
+
+            VM_CASE(LIST_TO_VEC) {
+                Val lst = std::move(stack[--sp]); stack[sp] = Val::nil();
+                stack[sp++] = make_vector(list_to_vec(lst, "quasiquote vector"));
+                VM_DISPATCH();
+            }
+
+#if !defined(__GNUC__)
+                }  // switch
+            }  // inner while
+#endif
+        } catch (const std::exception& e) {
+            if (vm.handlers.size() > base_handler_depth) {
+                ExceptionHandler h = vm.handlers.back();
+                vm.handlers.pop_back();
+                for (size_t i = h.stack_sp; i < vm.sp; ++i) {
+                    if (vm.stack[i].is_heap()) vm.stack[i] = Val::nil();
+                }
+                for (size_t i = h.frame_depth; i < vm.frame_sp; ++i) {
+                    vm.frames[i].bound_self.reset();
+                }
+                vm.frame_sp = h.frame_depth;
+                vm.sp = h.stack_sp;
+                reload_from_vm();
+                ip = h.catch_ip;
+                stack[sp++] = make_string(e.what());
+                continue;
+            }
+            throw;
+        }
+    }
+}
+
+std::string disassemble_closure(VmClosureObj* cl) {
+    static const char* kNames[] = {
+        "CONST", "INT16", "NIL", "TRUE", "FALSE", "VOID", "POP", "DUP",
+        "GET_LOCAL", "SET_LOCAL", "SET_LOCAL_POP", "BOX_LOCAL",
+        "GET_LOCAL_BOX", "SET_LOCAL_BOX", "SET_LOCAL_BOX_POP", "CLEAR_LOCALS",
+        "GET_UPVAL", "GET_UPVAL_BOX", "SET_UPVAL_BOX", "SET_UPVAL_BOX_POP",
+        "GET_GLOBAL", "SET_GLOBAL", "GET_METHOD_VAR", "SET_METHOD_VAR",
+        "JUMP", "JUMP_IF_FALSE", "JUMP_IF_FALSE_KEEP", "JUMP_IF_TRUE_KEEP",
+        "CLOSURE", "CALL", "TAIL_CALL", "RETURN",
+        "ADD2", "SUB2", "MUL2", "DIV2", "NEG1", "ADD_IMM", "SUB_IMM",
+        "LT2", "LE2", "GT2", "GE2", "NUM_EQ2", "LT_IMM", "EQ_IMM",
+        "ADD_LOCAL_IMM", "SUB_LOCAL_IMM", "LT_LOCAL_IMM", "EQ_LOCAL_IMM", "ADD_LOCAL_LOCAL",
+        "NOT1", "ZERO_P1", "NULL_P1", "CONS2", "CAR1", "CDR1", "EQ_P2",
+        "PUSH_HANDLER", "POP_HANDLER",
+        "BUILD_LIST", "LIST_APPEND", "LIST_TO_VEC",
+    };
+    ProtoObj* p = cl->proto();
+    std::string out = "Disassembly of " + p->format_signature() +
+                      " (params=" + std::to_string(p->num_params) +
+                      ", locals=" + std::to_string(p->num_locals) +
+                      ", upvals=" + std::to_string(p->upvalues.size()) + "):\n";
+    for (size_t i = 0; i < p->code.size(); ++i) {
+        uint32_t ins = p->code[i];
+        Op op = decode_op(ins);
+        uint8_t a = decode_a(ins);
+        uint16_t b = decode_b(ins);
+        int16_t s = decode_s16(ins);
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "  %04zu  %-18s", i, kNames[static_cast<size_t>(op)]);
+        out += buf;
+        switch (op) {
+            case Op::CONST:
+            case Op::CLOSURE:
+                out += " #" + std::to_string(b) + " (" + p->constants[b].to_repr() + ")";
+                break;
+            case Op::GET_GLOBAL:
+            case Op::SET_GLOBAL:
+            case Op::GET_METHOD_VAR:
+            case Op::SET_METHOD_VAR:
+                out += " " + p->global_caches[b].sym->name();
+                break;
+            case Op::ADD_LOCAL_IMM:
+            case Op::SUB_LOCAL_IMM:
+            case Op::LT_LOCAL_IMM:
+            case Op::EQ_LOCAL_IMM:
+                out += " local[" + std::to_string(a) + "], " + std::to_string(s);
+                break;
+            case Op::ADD_LOCAL_LOCAL:
+                out += " local[" + std::to_string(a) + "], local[" + std::to_string(b) + "]";
+                break;
+            case Op::INT16:
+            case Op::ADD_IMM:
+            case Op::SUB_IMM:
+            case Op::LT_IMM:
+            case Op::EQ_IMM:
+                out += " " + std::to_string(s);
+                break;
+            case Op::JUMP:
+            case Op::JUMP_IF_FALSE:
+            case Op::JUMP_IF_FALSE_KEEP:
+            case Op::JUMP_IF_TRUE_KEEP:
+            case Op::PUSH_HANDLER:
+                out += " -> " + std::to_string(static_cast<int>(i) + 1 + s);
+                break;
+            case Op::CLEAR_LOCALS:
+                out += " slot=" + std::to_string(b) + " count=" + std::to_string(a);
+                break;
+            case Op::GET_LOCAL:
+            case Op::SET_LOCAL:
+            case Op::SET_LOCAL_POP:
+            case Op::BOX_LOCAL:
+            case Op::GET_LOCAL_BOX:
+            case Op::SET_LOCAL_BOX:
+            case Op::SET_LOCAL_BOX_POP:
+            case Op::GET_UPVAL:
+            case Op::GET_UPVAL_BOX:
+            case Op::SET_UPVAL_BOX:
+            case Op::SET_UPVAL_BOX_POP:
+            case Op::CALL:
+            case Op::TAIL_CALL:
+            case Op::BUILD_LIST:
+                out += " " + std::to_string(b);
+                break;
+            default:
+                break;
+        }
+        out += "\n";
+    }
+    return out;
+}
+
+}  // namespace litorch

@@ -1,0 +1,16 @@
+# Compiled binaries & build artifacts
+/litorch
+build/
+*.o
+*.so
+
+# Optional local runtimes & downloaded datasets
+.opt/
+data/
+
+# Editor / Python backups
+*~
+.#*
+__pycache__/
+*.pyc
+.DS_Store

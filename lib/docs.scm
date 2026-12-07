@@ -1,0 +1,378 @@
+;; LiTorch Built-in Online Documentation Registry
+;; Loaded automatically at startup to power (help symb) and (apropos "pattern").
+
+;; ==================== Top-Level Help Topics ====================
+
+(set-doc! 'language
+  "LiTorch Scheme Language Overview:
+  Lexical binding, first-class closures, proper tail-call optimization (TCO),
+  macros, quasiquote, vectors, dicts, and try/catch error handling.
+  Key forms: define, lambda, let, let*, letrec, set!, setq, if, cond, case,
+             do, begin, quote, quasiquote, define-macro, try.
+  Try: (help define), (help setq), (help letrec), (apropos \"list\")")
+
+(set-doc! 'oop
+  "LiTorch Object / Class System:
+  Define classes with single inheritance, per-instance field defaults,
+  constructors, multi-level super, implicit self field access via setq,
+  and callable objects via the 'call method.
+  Key forms & builtins: define-class, define-method, new, make, field,
+  set-field!, is-a?, subclass?, class-of, class-fields, class-methods.
+  Try: (help define-class), (help setq), (help is-a?)")
+
+(set-doc! 'compiler
+  "LiTorch Two-Tier Compiler (Bytecode VM + Lush-Style C++17 Transpiler):
+  Tier 1 — Automatic Bytecode Compiler & Direct-Threaded Stack VM:
+    Every lambda, define, and OOP method automatically compiles to bytecode
+    with lexical slots, fused local superinstructions, and named-let jump loops.
+    Inspect compiled bytecode with (disassemble proc).
+  Tier 2 — Lush-Style Native C++17 Transpiler (lib/compiler.scm):
+    Compile statically typed Lisp functions directly to native machine code
+    via g++ -O3 -march=native with content-hashed caching in *native-cache-dir*.
+    Supports int64, int32, float64, float32, bool, void, string, pointer,
+    typed pointers (f32*, f64*, i64*), zero-copy PyTorch tensor kernels, and
+    inline C++ escape hatches via (c-inline \"...\").
+  Key forms: disassemble, define-native, define-native-module, c-inline,
+             c-source, c-source-string, *native-cache-dir*, *native-verbose*.
+  Try: (help define-native), (help define-native-module), (help c-inline),
+       (help c-source), (help disassemble)")
+
+(set-doc! 'ffi
+  "LiTorch C & C++ Foreign Function Interface (FFI) & Lush-Style C Transpiler:
+  - Dynamic C calls via dlopen + libffi (ffi-open, ffi-fn, ffi-callback, ffi-alloc).
+  - Native C++17 extensions via include/litorch_ffi.hpp (ffi-load-extension).
+  - Lush-style inline C++ transpiler: define-native, define-native-module, c-source.
+  Try: (help define-native), (help ffi-fn), (help ffi-callback), (help ffi-load-extension)")
+
+(set-doc! 'gui
+  "LiTorch Qt 6 OOP GUI Toolkit:
+  Load via (load \"lib/gui.scm\"). Automatically installs a non-blocking
+  REPL event hook so windows stay live and clickable while you type!
+  Classes: Application, Window, Widget, VBox, HBox, Grid, Label, Button,
+           LineEdit, TextEdit, CheckBox, Slider, SpinBox, ProgressBar,
+           ComboBox, Canvas, PlotCanvas, Timer.
+  Try: (load \"lib/gui.scm\") then (help Window) or (help Canvas)")
+
+(set-doc! 'gc
+  "LiTorch Reference-Counted Garbage Collector:
+  Immediate deterministic O(1) destruction for non-cyclic objects (including
+  PyTorch tensors), iterative free worklist (stack-safe on deep lists), and
+  a Bacon-Rajan cycle collector for recursive closures and circular structures.
+  Functions: gc-stats, rc-count, gc-collect-cycles,
+             gc-set-auto-cycle!, gc-set-cycle-threshold!.
+  Try: (help gc-stats), (help rc-count), (help gc-collect-cycles)")
+
+;; ==================== Special Forms ====================
+
+(set-doc! 'help
+  "(help [symb | Class method | \"keyword\"])
+Display online documentation in the REPL.
+  (help)                  — Show help overview and topics
+  (help symb)             — Show doc for function, macro, class, special form, or variable
+  (help Class method)     — Show doc for a method on a class, instance, or tensor
+  (help \"keyword\")        — Search symbols and docstrings matching keyword")
+
+(set-doc! 'doc
+  "(doc symb) or (doc Class method)
+Return the docstring of symb or Class.method as a string, or () if undocumented.")
+
+(set-doc! 'set-doc!
+  "(set-doc! 'symb \"docstring\") or (set-doc! obj \"docstring\")
+Attach or update online documentation for a symbol, function, macro, primitive, or class.")
+
+(set-doc! 'apropos
+  "(apropos \"pattern\")
+Search all defined symbols and documentation entries matching pattern (case-insensitive).")
+
+(set-doc! 'disassemble
+  "(disassemble proc)
+Print the compiled bytecode disassembly of a VM-compiled procedure.")
+
+(set-doc! 'define
+  "(define sym expr [\"docstring\"])
+(define (name args... [. rest]) [\"docstring\"] body...)
+Define a lexical binding or procedure in the current scope.
+An optional docstring string literal is automatically attached for (help name).")
+
+(set-doc! 'lambda
+  "(lambda formals [\"docstring\"] body...)
+Create a lexical closure capturing the enclosing environment.
+Formals may be (a b), variadic args, or dotted (a b . rest). Alias: λ.")
+
+(set-doc! 'set!
+  "(set! sym expr)
+Mutate the nearest enclosing lexical binding (or self field inside a method).
+Returns #<void>. Throws an error if sym is unbound.")
+
+(set-doc! 'setq
+  "(setq sym1 expr1 [sym2 expr2 ...])
+Sequentially evaluate and assign one or more (symbol expr) pairs to existing
+lexical bindings or implicit self fields inside methods. Returns the last value.")
+
+(set-doc! 'let
+  "(let ((var init) ...) body...)
+(let loop ((var init) ...) body...)
+Parallel local lexical bindings (all inits evaluated in outer scope).
+Named let binds loop recursively and invokes it with proper tail-call optimization.")
+
+(set-doc! 'let*
+  "(let* ((var init) ...) body...)
+Sequential local lexical bindings; each init sees earlier bindings.")
+
+(set-doc! 'letrec
+  "(letrec ((var init) ...) body...)
+Mutually recursive local lexical bindings (e.g. mutually recursive closures).")
+
+(set-doc! 'if
+  "(if test consequent [alternate])
+Evaluate consequent if test is truthy (anything except #f), else alternate.")
+
+(set-doc! 'cond
+  "(cond (test expr...) (test => proc) (else expr...))
+Multi-branch conditional. Evaluates clauses in order until one is truthy.")
+
+(set-doc! 'case
+  "(case key ((d1 d2 ...) expr...) (else expr...))
+Evaluate key and match against quoted datum lists using equal?.")
+
+(set-doc! 'and "(and expr ...) — Short-circuiting logical conjunction.")
+(set-doc! 'or  "(or expr ...) — Short-circuiting logical disjunction.")
+(set-doc! 'when "(when test body...) — Execute body... if test is truthy.")
+(set-doc! 'unless "(unless test body...) — Execute body... if test is #f.")
+(set-doc! 'begin "(begin expr ...) — Evaluate expressions sequentially, returning the last.")
+(set-doc! 'do "(do ((var init [step]) ...) (test result...) body...) — R5RS iteration loop.")
+(set-doc! 'quote "(quote datum) or 'datum — Return datum unevaluated.")
+(set-doc! 'quasiquote "(quasiquote template) or `template — Template supporting ,unquote and ,@unquote-splicing.")
+(set-doc! 'define-macro
+  "(define-macro (name args...) [\"docstring\"] body...)
+Define a Lisp macro receiving unevaluated syntax arguments and returning an expanded form.")
+(set-doc! 'try
+  "(try expr (catch err-sym handler-body...))
+Evaluate expr; if any runtime or PyTorch error occurs, bind err-sym to the error message string and run handler-body.")
+
+(set-doc! 'define-class
+  "(define-class Name (Super) [\"docstring\"]
+  (fields f1 (f2 default-expr) ...)
+  (constructor formals [\"docstring\"] body...)
+  (method (mname args...) [\"docstring\"] body...))
+Define a class with optional single inheritance. Inside constructors and methods,
+self, super, and declared fields (via direct reads and setq) are in lexical scope.")
+
+(set-doc! 'define-method
+  "(define-method (ClassName method-name args...) [\"docstring\"] body...)
+Add or override a method on an existing class with implicit self, super, and direct field scope.")
+
+;; ==================== Core Builtins ====================
+
+(set-doc! '+ "(+ x ...) — Sum of numbers (exact int if all arguments are integers).")
+(set-doc! '- "(- x [y ...]) — Negate x, or subtract y... from x.")
+(set-doc! '* "(* x ...) — Product of numbers.")
+(set-doc! '/ "(/ x [y ...]) — Reciprocal of x, or divide x by y....")
+(set-doc! 'modulo "(modulo a b) — Floored integer remainder.")
+(set-doc! 'quotient "(quotient a b) — Truncated integer quotient.")
+(set-doc! 'remainder "(remainder a b) — C-style integer remainder.")
+(set-doc! 'eq? "(eq? a b) — Pointer / immediate identity test.")
+(set-doc! 'eqv? "(eqv? a b) — Value identity test.")
+(set-doc! 'equal? "(equal? a b) — Deep structural equality (cycle-safe; uses torch::equal on tensors).")
+(set-doc! 'cons "(cons a d) — Construct a mutable pair (a . d).")
+(set-doc! 'car "(car pair) — Return the first element of pair.")
+(set-doc! 'cdr "(cdr pair) — Return the tail of pair.")
+(set-doc! 'list "(list x ...) — Construct a proper list.")
+(set-doc! 'length "(length lst) — Return the number of elements in a proper list.")
+(set-doc! 'append "(append l1 ... tail) — Concatenate lists.")
+(set-doc! 'reverse "(reverse lst) — Return a new list with elements in reverse order.")
+(set-doc! 'range "(range [start] end [step]) — Return list of integers from start to end.")
+(set-doc! 'apply "(apply proc arg1 ... arg-list) — Call proc with unpacked arguments.")
+(set-doc! 'map "(map proc l1 [l2 ...]) — Apply proc elementwise across list(s).")
+(set-doc! 'for-each "(for-each proc l1 [l2 ...]) — Apply proc elementwise for side effects.")
+(set-doc! 'filter "(filter pred lst) — Return elements of lst where pred is truthy.")
+(set-doc! 'fold-left "(fold-left proc init lst) — Left fold: (proc (proc init x1) x2 ...).")
+(set-doc! 'fold-right "(fold-right proc init lst) — Right fold: (proc x1 (proc x2 ... init)).")
+(set-doc! 'make-dict "(make-dict k1 v1 ...) — Create a mutable hash map keyed by strings or symbols.")
+(set-doc! 'dict-ref "(dict-ref d key [default]) — Look up key in dictionary d.")
+(set-doc! 'dict-set! "(dict-set! d key val) — Set key to val in dictionary d.")
+(set-doc! 'format "(format fmt args...) — Format string (~a display, ~s repr, ~% newline, ~~ literal ~).")
+(set-doc! 'load
+  "(load \"path\")
+Load and evaluate a Scheme file in the global environment (defined in lib/prelude.scm).
+Search order:
+  1. Current working directory (.)
+  2. Directory of the file currently being loaded
+  3. Directories in `*load-path*` (defaults to `lib`, its subdirectories such as `lib/nnlib`, and `LITORCH_PATH`)
+Automatically appends `.scm` if omitted. See also: *load-path*, resolve-load-path, add-load-path!, addpath, libload, import.")
+(set-doc! 'eval "(eval expr [env]) — Evaluate an S-expression datum.")
+(set-doc! 'time-ms "(time-ms) — Monotonic steady clock time in milliseconds.")
+(set-doc! 'send "(send obj 'method args...) — Dispatch message to an instance, tensor, or optimizer.")
+
+;; ==================== OOP Builtins ====================
+
+(set-doc! 'new "(new Class args...) — Instantiate Class (equivalent to (Class args...)).")
+(set-doc! 'make "(make Class args...) — Instantiate Class (alias for new).")
+(set-doc! 'class? "(class? x) — Return #t if x is a class.")
+(set-doc! 'instance? "(instance? x) — Return #t if x is a class instance.")
+(set-doc! 'is-a? "(is-a? obj Class) — Return #t if obj is an instance of Class or any subclass.")
+(set-doc! 'subclass? "(subclass? Sub Super) — Return #t if Sub is Super or inherits from Super.")
+(set-doc! 'class-of "(class-of obj) — Return the class of instance obj.")
+(set-doc! 'class-name "(class-name Class) — Return Class's name as a symbol.")
+(set-doc! 'class-parent "(class-parent Class) — Return superclass of Class or ().")
+(set-doc! 'class-fields "(class-fields Class) — Return all declared field names (inherited + own).")
+(set-doc! 'class-methods "(class-methods Class) — Return all method names (inherited + own).")
+(set-doc! 'field "(field obj 'name) — Read field 'name from instance obj.")
+(set-doc! 'set-field! "(set-field! obj 'name val) — Set field 'name on instance obj.")
+(set-doc! 'has-field? "(has-field? obj 'name) — Return #t if obj has field 'name.")
+(set-doc! 'responds-to? "(responds-to? obj 'method) — Return #t if obj responds to 'method.")
+(set-doc! 'class-add-method! "(class-add-method! Class 'name (lambda (self ...) ...)) — Attach method dynamically.")
+
+;; ==================== GC Builtins ====================
+
+(set-doc! 'gc-stats
+  "(gc-stats)
+Return a dict of live reference-counting GC statistics:
+total-allocs, total-frees, live-objects, peak-live-objects,
+cycle-collections, cycles-freed, purple-count, auto-cycle-collect, cycle-threshold.")
+(set-doc! 'rc-count
+  "(rc-count obj)
+Return the exact reference count of heap object obj (0 for immediate values).")
+(set-doc! 'gc-collect-cycles
+  "(gc-collect-cycles)
+Run the synchronous Bacon-Rajan cycle collector and return the number of cyclic objects freed.")
+(set-doc! 'gc-set-auto-cycle!
+  "(gc-set-auto-cycle! bool)
+Enable (#t) or disable (#f) automatic cycle collection for strict O(1) refcounting.")
+(set-doc! 'gc-set-cycle-threshold!
+  "(gc-set-cycle-threshold! n)
+Set the purple-buffer threshold (default 4096) for automatic cycle collection.")
+
+;; ==================== FFI Builtins ====================
+
+(set-doc! 'ffi-open "(ffi-open [path]) — dlopen a shared library (or current process if omitted/#f).")
+(set-doc! 'ffi-sym "(ffi-sym lib \"name\") — Resolve symbol pointer via dlsym.")
+(set-doc! 'ffi-fn
+  "(ffi-fn lib \"name\" ret-type '(arg-type ...))
+Bind a C function via libffi. Types: void, bool, int8..int64, uint8..uint64,
+int, long, size_t, float, double, string, pointer.")
+(set-doc! 'ffi-fn-variadic
+  "(ffi-fn-variadic lib \"name\" ret-type '(fixed-arg-type ...))
+Bind a variadic C function (e.g., snprintf); extra argument types are inferred at call time.")
+(set-doc! 'ffi-callback
+  "(ffi-callback ret-type '(arg-type ...) proc)
+Wrap a Scheme closure as a native C function pointer via libffi closures.")
+(set-doc! 'ffi-alloc "(ffi-alloc bytes) — Allocate zeroed C memory with deterministic refcounted free.")
+(set-doc! 'ffi-free "(ffi-free ptr) — Explicitly free a pointer early and set it to null.")
+(set-doc! 'ffi-peek "(ffi-peek ptr type [byte-offset]) — Read typed C value from raw pointer.")
+(set-doc! 'ffi-poke! "(ffi-poke! ptr type val [byte-offset]) — Write typed C value to raw pointer.")
+(set-doc! 'ffi-ptr-add "(ffi-ptr-add ptr byte-offset) — Return offset pointer.")
+(set-doc! 'ffi-string "(ffi-string ptr) — Read null-terminated C string into a Scheme string.")
+(set-doc! 'ffi-c-string "(ffi-c-string str) — Allocate refcounted mutable null-terminated C string copy.")
+(set-doc! 'ffi-load-extension
+  "(ffi-load-extension \"path.so\")
+Load a native C++ extension shared library exporting `extern \"C\" void litorch_init(EnvObj*)`.")
+
+;; ==================== Native Compiler & System Helpers ====================
+
+(set-doc! 'c-inline
+  "(c-inline \"c++ code\")
+Lush-style inline C++ escape hatch inside `define-native` / `define-native-module`.
+In statement position, emits raw C++ statements; in expression position, emits a raw C++ expression.")
+(set-doc! '*native-cache-dir*
+  "Directory where `define-native` stores content-hashed generated `.cpp` and compiled `.so` artifacts (default: \"build/native_cache\").")
+(set-doc! '*native-verbose*
+  "When `#t`, `define-native` prints a notice whenever a cache miss triggers `g++` compilation (default: `#f`).")
+(set-doc! 'file-exists? "(file-exists? path) — Return #t if file or directory at path exists, #f otherwise.")
+(set-doc! 'mkdir-p "(mkdir-p path) — Create directory and any missing parent directories; returns #t.")
+(set-doc! 'shell-exec "(shell-exec cmd) — Execute shell command via popen and return (exit-code output-string).")
+(set-doc! 'hash-string "(hash-string str) — Return 16-char lowercase hex FNV-1a 64-bit hash of str.")
+(set-doc! 'string-join "(string-join list-of-strings [sep]) — Join strings with separator sep (default \"\").")
+(set-doc! 'torch-prefix "(torch-prefix) — Return the libtorch installation prefix compiled into litorch.")
+
+;; ==================== PyTorch Tensor Class & Operations ====================
+
+(set-doc! 'tensor
+  "(tensor data ['dtype dt] ['device dev] ['requires-grad bool])
+Create a PyTorch Tensor from nested lists, vectors, scalars, or another tensor.
+Tensors support both functional calls (tensor-matmul a b) and OOP dispatch (a 'matmul b).
+Call (t 'methods) to list all Tensor methods, or (help tensor matmul) for a specific method.")
+(set-doc! 'tensor-zeros "(tensor-zeros shape ['dtype dt] ['device dev] ['requires-grad bool]) — All-zero tensor.")
+(set-doc! 'tensor-ones "(tensor-ones shape [opts...]) — All-one tensor.")
+(set-doc! 'tensor-full "(tensor-full shape val [opts...]) — Tensor filled with scalar val.")
+(set-doc! 'tensor-eye "(tensor-eye n [m] [opts...]) — 2D identity matrix.")
+(set-doc! 'tensor-arange "(tensor-arange [start] end [step] [opts...]) — Evenly spaced 1D range.")
+(set-doc! 'tensor-linspace "(tensor-linspace start end steps [opts...]) — Linearly spaced 1D tensor.")
+(set-doc! 'tensor-rand "(tensor-rand shape [opts...]) — Uniform random values in [0, 1).")
+(set-doc! 'tensor-randn "(tensor-randn shape [opts...]) — Standard normal N(0, 1) random tensor.")
+(set-doc! 'tensor-randint "(tensor-randint low high shape [opts...]) — Random integers in [low, high).")
+(set-doc! 'tensor-from-ptr "(tensor-from-ptr ptr shape dtype) — Build tensor by copying a raw C FFI buffer.")
+(set-doc! 'tensor-data-ptr "(tensor-data-ptr t) / (t 'data-ptr) — Zero-copy raw void* pointer to contiguous tensor data.")
+(set-doc! 'tensor-shape "(tensor-shape t) / (t 'shape) — Return tensor dimensions as a list of integers.")
+(set-doc! 'tensor-item "(tensor-item t) / (t 'item) — Extract Python/Scheme scalar from 1-element tensor.")
+(set-doc! 'tensor->list "(tensor->list t) / (t '->list) — Convert tensor to nested Scheme lists.")
+(set-doc! 'tensor-to "(tensor-to t dtype-or-device [dtype]) / (t 'to ...) — Cast dtype and/or move device.")
+(set-doc! 'tensor-reshape "(tensor-reshape t shape) / (t 'reshape shape) — Reshape tensor.")
+(set-doc! 'tensor-transpose "(tensor-transpose t d0 d1) / (t 'transpose d0 d1) — Swap two dimensions.")
+(set-doc! 'tensor-matmul "(tensor-matmul a b) / (a 'matmul b) — Matrix multiplication with broadcasting.")
+(set-doc! 'tensor-einsum "(tensor-einsum \"ij,jk->ik\" a b ...) — Einstein summation.")
+(set-doc! 'tensor-sum "(tensor-sum t [dim] [keepdim]) / (t 'sum ...) — Sum elements.")
+(set-doc! 'tensor-mean "(tensor-mean t [dim] [keepdim]) / (t 'mean ...) — Mean of elements.")
+(set-doc! 'tensor-backward! "(tensor-backward! t [grad] [retain-graph?]) / (t 'backward!) — Run autograd backprop.")
+(set-doc! 'tensor-grad "(tensor-grad t) / (t 'grad) — Return accumulated gradient tensor or ().")
+(set-doc! 'autograd-grad
+  "(autograd-grad outputs inputs [grad-outputs] [retain-graph?] [create-graph?])
+Compute gradients of outputs w.r.t. inputs (supports higher-order derivatives with create-graph? #t).")
+(set-doc! 'with-no-grad "(with-no-grad thunk) — Run thunk inside torch::NoGradGuard (see also macro no-grad).")
+(set-doc! 'linalg-solve "(linalg-solve A B) — Solve linear system AX = B.")
+(set-doc! 'linalg-svd "(linalg-svd A [full-matrices?]) — Singular value decomposition returning (U S Vh).")
+(set-doc! 'linalg-eigh "(linalg-eigh A) — Symmetric eigendecomposition returning (eigenvalues eigenvectors).")
+(set-doc! 'nn-linear "(nn-linear input weight [bias]) — Affine linear layer y = x W^T + b.")
+(set-doc! 'nn-conv2d "(nn-conv2d input weight [bias] [stride] [padding] [dilation] [groups]) — 2D convolution.")
+(set-doc! 'nn-conv3d "(nn-conv3d input weight [bias] [stride] [padding] [dilation] [groups]) — 3D volumetric/video convolution.")
+(set-doc! 'nn-conv-transpose2d "(nn-conv-transpose2d input weight [bias] [stride] [padding] [output-padding]) — 2D transposed convolution.")
+(set-doc! 'nn-max-pool1d "(nn-max-pool1d input kernel [stride] [padding]) — 1D max pooling.")
+(set-doc! 'nn-avg-pool1d "(nn-avg-pool1d input kernel [stride] [padding]) — 1D average pooling.")
+(set-doc! 'nn-max-pool3d "(nn-max-pool3d input kernel [stride] [padding]) — 3D max pooling.")
+(set-doc! 'nn-avg-pool3d "(nn-avg-pool3d input kernel [stride] [padding]) — 3D average pooling.")
+(set-doc! 'nn-group-norm "(nn-group-norm input num-groups [weight] [bias] [eps]) — Group normalization.")
+(set-doc! 'nnlib
+  "LiTorch Standard Deep Learning Module Library (lib/nnlib/):
+  Load via `(load \"lib/nnlib/nnlib.scm\")`.
+  Core & Containers: Module, Sequential, ModuleList, Residual, Identity, Flatten
+  Layers: Linear, Conv1d, Conv2d (Conv2D), Conv3d (Conv3D), ConvTranspose2d, Embedding, Dropout
+  Activations: ReLU, LeakyReLU, GELU, SiLU, ELU, Tanh, Sigmoid, Softmax, LogSoftmax, Softplus
+  Pooling: MaxPool1d/2d/3d, AvgPool1d/2d/3d, AdaptiveAvgPool2d
+  Normalization: LayerNorm, RMSNorm, BatchNorm1d, BatchNorm2d, GroupNorm
+  Attention & Transformers: MultiHeadAttention, CausalSelfAttention, MLP, SwiGLUMLP,
+                            TransformerBlock, TransformerEncoderBlock
+  Tokenizers: Tokenizer, CharTokenizer, WordTokenizer
+  Models & Train Utils: LeNet5, ResBlock2d, GPT (GPT2), DataLoader, Trainer,
+                        CosineLRScheduler, clip-grad-norm!, classification-accuracy, evaluate-classifier
+  Try: (load \"lib/nnlib/nnlib.scm\") then (help Trainer), (help GPT), or (help Conv3D)")
+(set-doc! 'nn-scaled-dot-product-attention
+  "(nn-scaled-dot-product-attention q k v [attn-mask] [is-causal?]) — Transformer SDPA.")
+(set-doc! 'nn-mse-loss "(nn-mse-loss input target) — Mean squared error loss.")
+(set-doc! 'nn-cross-entropy "(nn-cross-entropy logits target) — Cross-entropy classification loss.")
+(set-doc! 'optim-sgd "(optim-sgd params-list lr [momentum] [weight-decay]) — Create PyTorch SGD optimizer.")
+(set-doc! 'optim-adam "(optim-adam params-list lr [beta1] [beta2] [eps] [weight-decay]) — Create PyTorch Adam optimizer.")
+(set-doc! 'optim-adamw "(optim-adamw params-list lr [beta1] [beta2] [eps] [weight-decay]) — Create PyTorch AdamW optimizer.")
+(set-doc! 'optim-lr "(optim-lr opt) / (opt 'lr) — Return current learning rate of optimizer.")
+(set-doc! 'optim-set-lr! "(optim-set-lr! opt lr) / (opt 'set-lr! lr) — Update learning rate live while preserving optimizer state.")
+(set-doc! 'optim-set-weight-decay! "(optim-set-weight-decay! opt wd) / (opt 'set-weight-decay! wd) — Update weight decay live.")
+(set-doc! 'optim-set-momentum! "(optim-set-momentum! opt m) / (opt 'set-momentum! m) — Update SGD momentum live.")
+(set-doc! 'tensor-save "(tensor-save t path) — Serialize tensor to disk via torch::save.")
+(set-doc! 'tensor-load "(tensor-load path) — Load serialized tensor via torch::load.")
+(set-doc! 'torch-version "(torch-version) — Return linked libtorch version string.")
+(set-doc! 'torch-config "(torch-config) — Return full libtorch build configuration string (MKL, oneDNN, OpenMP, AVX2, XPU, CUDA).")
+(set-doc! 'torch-devices "(torch-devices) — Return list of available PyTorch device symbols (e.g. '(cpu), '(cpu xpu), '(cpu cuda)).")
+(set-doc! 'torch-default-device "(torch-default-device) — Return best available training device ('cuda -> 'xpu -> 'cpu).")
+(set-doc! 'torch-xpu-available? "(torch-xpu-available?) — Return #t if Intel Arc GPU (XPU) backend is compiled in and available.")
+(set-doc! 'torch-xpu-device-count "(torch-xpu-device-count) — Return number of detected Intel XPU devices.")
+(set-doc! 'torch-xpu-synchronize! "(torch-xpu-synchronize! [dev-idx]) — Wait for all kernels on Intel XPU device to finish.")
+(set-doc! 'torch-cuda-synchronize! "(torch-cuda-synchronize!) — Wait for all kernels on CUDA device to finish.")
+(set-doc! 'torch-mkldnn-available? "(torch-mkldnn-available?) — Return #t if Intel oneDNN (MKL-DNN) CPU acceleration is enabled.")
+(set-doc! 'torch-openmp-available? "(torch-openmp-available?) — Return #t if OpenMP CPU multithreading is enabled.")
+(set-doc! 'openvino
+  "LiTorch Optional OpenVINO Inference Extension (Intel NPU / Arc GPU / CPU):
+  Build with `make openvino` and load via `(load \"lib/openvino.scm\")`.
+  Safe on machines without OpenVINO: `(openvino-available?)` returns `#f`.
+  Key functions & classes: ov-info, ov-version, ov-devices, ov-device-available?,
+  ov-device-name, ov-best-device, ov-read-model, ov-save-model, ov-compile-model,
+  ov-infer, OVModel, and direct graph builders (ov-param, ov-conv2d, ov-linear,
+  ov-max-pool2d, ov-avg-pool2d, ov-relu, ov-tanh, ov-gelu, ov-flatten, ov-build-model).")

@@ -1,0 +1,153 @@
+;; Comprehensive Scheme & Lexical Binding Test Suite
+
+(println "=== Running test_scheme.scm ===")
+
+;; 1. Lexical scoping vs dynamic scoping
+(define x 10)
+(define (make-adder n)
+  (lambda (y) (+ n y)))
+(define add5 (make-adder 5))
+(let ((n 999) (x 999))
+  (assert-equal (add5 7) 12 "lexical capture ignores caller bindings")
+  (assert-equal x 999 "inner let shadows outer binding"))
+(assert-equal x 10 "outer binding untouched after let")
+
+;; Classic lexical vs dynamic binding test
+(define (get-x) x)
+(let ((x 42))
+  (assert-equal (get-x) 10 "procedure sees lexical x=10, not dynamic x=42"))
+
+;; 2. Mutable lexical state via set!
+(define (make-counter init)
+  (let ((count init))
+    (lambda (msg)
+      (cond ((eq? msg 'inc) (set! count (+ count 1)) count)
+            ((eq? msg 'get) count)
+            (else (error "unknown msg"))))))
+
+(define c1 (make-counter 0))
+(define c2 (make-counter 100))
+(assert-equal (c1 'inc) 1 "c1 inc 1")
+(assert-equal (c1 'inc) 2 "c1 inc 2")
+(assert-equal (c2 'inc) 101 "c2 independent state")
+(assert-equal (c1 'get) 2 "c1 unaffected by c2")
+
+;; 3. let, let*, letrec, named let
+(assert-equal
+  (let ((a 2) (b 3))
+    (let ((a b) (b (+ a 10)))
+      (list a b)))
+  '(3 12)
+  "parallel let evaluates all inits in outer scope")
+
+(assert-equal
+  (let* ((a 2) (b (+ a 3)) (c (* b 4)))
+    (list a b c))
+  '(2 5 20)
+  "sequential let*")
+
+;; Mutual recursion with letrec
+(assert-equal
+  (letrec ((my-even? (lambda (n) (if (= n 0) #t (my-odd? (- n 1)))))
+           (my-odd?  (lambda (n) (if (= n 0) #f (my-even? (- n 1))))))
+    (list (my-even? 10) (my-odd? 10) (my-even? 7) (my-odd? 7)))
+  '(#t #f #f #t)
+  "letrec mutual recursion")
+
+;; Named let
+(assert-equal
+  (let fact ((n 10) (acc 1))
+    (if (<= n 1) acc (fact (- n 1) (* acc n))))
+  3628800
+  "named let factorial")
+
+;; 4. Proper Tail-Call Optimization (TCO) — 200,000 iterations must not overflow stack
+(define (tco-sum n acc)
+  (if (= n 0)
+      acc
+      (tco-sum (- n 1) (+ acc n))))
+(assert-equal (tco-sum 200000 0) 20000100000 "TCO 200k recursive calls")
+
+;; 5. Variadic, dotted, and curried define
+(define (variadic a b . rest) (list a b rest))
+(assert-equal (variadic 1 2 3 4 5) '(1 2 (3 4 5)) "dotted rest param")
+(assert-equal (variadic 1 2) '(1 2 ()) "empty rest param")
+
+(define ((curried-mul a) b) (* a b))
+(assert-equal ((curried-mul 6) 7) 42 "curried define")
+
+;; 6. Quasiquote, unquote, unquote-splicing, and macros
+(define ys '(2 3 4))
+(assert-equal `(1 ,@ys 5) '(1 2 3 4 5) "quasiquote splicing")
+(assert-equal `(a ,(+ 1 2) `(b ,(+ 3 4))) '(a 3 (quasiquote (b (unquote (+ 3 4))))) "nested quasiquote")
+
+(define-macro (my-let1 binding . body)
+  `((lambda (,(car binding)) ,@body) ,(cadr binding)))
+(assert-equal (my-let1 (z 21) (* z 2)) 42 "define-macro")
+
+;; 7. cond (with =>), case, do, try/catch
+(assert-equal
+  (cond ((assq 'b '((a . 1) (b . 20))) => cdr)
+        (else 0))
+  20
+  "cond => recipient")
+
+(assert-equal
+  (case (+ 1 2)
+    ((1 2) 'small)
+    ((3 4) 'medium)
+    (else 'large))
+  'medium
+  "case dispatch")
+
+(assert-equal
+  (do ((i 0 (+ i 1))
+       (s 0 (+ s i)))
+      ((= i 10) s))
+  45
+  "do loop")
+
+(assert-equal
+  (try (/ 1 0)
+       (catch err (string? err)))
+  #t
+  "try/catch catches runtime error")
+
+;; 8. Data structures & higher-order functions
+(assert-equal (map + '(1 2 3) '(10 20 30)) '(11 22 33) "multi-list map")
+(assert-equal (filter even? (range 10)) '(0 2 4 6 8) "filter + range")
+(assert-equal (fold-left + 0 (iota 10 1)) 55 "fold-left + iota")
+
+(define v #(10 20 30))
+(vector-set! v 1 99)
+(assert-equal (vector->list v) '(10 99 30) "vector mutation")
+
+(define d (make-dict 'a 1 'b 2))
+(dict-set! d 'c 3)
+(assert-equal (dict-ref d 'c) 3 "dict set/ref")
+(assert-equal (dict-length d) 3 "dict length")
+
+;; 9. Search-path `load` (cwd -> current file dir -> *load-path*, optional .scm)
+(assert (pair? (member "lib" *load-path*)) "*load-path* includes lib")
+(assert (pair? (member "lib/nnlib" *load-path*)) "*load-path* includes lib/nnlib")
+(assert (string? (resolve-load-path "nnlib")) "resolve-load-path finds nnlib without lib/ or .scm")
+(assert (string? (resolve-load-path "gui")) "resolve-load-path finds gui in lib/")
+(assert (string? (resolve-load-path "data_mnist")) "resolve-load-path finds data_mnist in lib/nnlib/")
+
+;; Verify nested current-file-dir lookup and addpath
+(mkdir-p "/tmp/litorch_lp_test/sub")
+(mkdir-p "/tmp/litorch_lp_extra")
+(write-file "/tmp/litorch_lp_test/sub/sibling.scm" "(define *lp-sibling-val* 42)")
+(write-file "/tmp/litorch_lp_test/sub/outer.scm" "(load \"sibling\") (define *lp-outer-val* (+ *lp-sibling-val* 1))")
+(write-file "/tmp/litorch_lp_extra/custom_mod.scm" "(define *lp-custom-val* 99)")
+(load "/tmp/litorch_lp_test/sub/outer.scm")
+(assert-equal *lp-sibling-val* 42 "nested load resolves sibling in currently loading file's dir")
+(assert-equal *lp-outer-val* 43 "outer file sees sibling definitions")
+(addpath "/tmp/litorch_lp_extra")
+(assert-equal (libload "custom_mod") #t "libload loads custom_mod via addpath")
+(assert-equal *lp-custom-val* 99 "libload defines custom_mod binding")
+(assert-equal (libload "custom_mod") #f "second libload is a no-op")
+(assert-equal (import "custom_mod") #f "import aliases libload (already loaded)")
+(shell-exec "rm -rf /tmp/litorch_lp_test /tmp/litorch_lp_extra")
+
+(println "PASS: test_scheme.scm")

@@ -1,0 +1,2 @@
+#!/bin/sh
+rlwrap -pGreen --remember -H ~/.litorch_history ./litorch

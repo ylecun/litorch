@@ -1,0 +1,1857 @@
+#include "tensor.hpp"
+#include "eval.hpp"
+
+#include <ATen/ATen.h>
+#include <ATen/Context.h>
+#include <torch/fft.h>
+#include <torch/nn/functional.h>
+#include <torch/optim/adam.h>
+#include <torch/optim/adamw.h>
+#include <torch/optim/sgd.h>
+#include <torch/serialize.h>
+#include <torch/xpu.h>
+
+#include <cstring>
+#include <sstream>
+#include <unordered_map>
+
+namespace litorch {
+
+namespace {
+
+std::string sym_or_str(const Val& v, const char* ctx) {
+    if (v.is_symbol()) return v.as_symbol()->name();
+    if (v.is_string()) return v.as_string()->value();
+    throw LispError(std::string(ctx) + ": expected symbol or string, got " + v.type_name());
+}
+
+torch::ScalarType parse_dtype(const Val& v) {
+    std::string s = sym_or_str(v, "dtype");
+    if (s == "float32" || s == "float" || s == "f32") return torch::kFloat32;
+    if (s == "float64" || s == "double" || s == "f64") return torch::kFloat64;
+    if (s == "float16" || s == "half" || s == "f16") return torch::kFloat16;
+    if (s == "bfloat16" || s == "bf16") return torch::kBFloat16;
+    if (s == "int8" || s == "i8") return torch::kInt8;
+    if (s == "uint8" || s == "u8" || s == "byte") return torch::kUInt8;
+    if (s == "int16" || s == "i16" || s == "short") return torch::kInt16;
+    if (s == "int32" || s == "i32" || s == "int") return torch::kInt32;
+    if (s == "int64" || s == "i64" || s == "long") return torch::kInt64;
+    if (s == "bool") return torch::kBool;
+    if (s == "complex64" || s == "c64") return torch::kComplexFloat;
+    if (s == "complex128" || s == "c128") return torch::kComplexDouble;
+    throw LispError("unknown tensor dtype: " + s);
+}
+
+std::string dtype_to_name(torch::ScalarType dt) {
+    switch (dt) {
+        case torch::kFloat32: return "float32";
+        case torch::kFloat64: return "float64";
+        case torch::kFloat16: return "float16";
+        case torch::kBFloat16: return "bfloat16";
+        case torch::kInt8: return "int8";
+        case torch::kUInt8: return "uint8";
+        case torch::kInt16: return "int16";
+        case torch::kInt32: return "int32";
+        case torch::kInt64: return "int64";
+        case torch::kBool: return "bool";
+        case torch::kComplexFloat: return "complex64";
+        case torch::kComplexDouble: return "complex128";
+        default: return c10::toString(dt);
+    }
+}
+
+torch::Device parse_device(const Val& v) {
+    return torch::Device(sym_or_str(v, "device"));
+}
+
+std::vector<int64_t> parse_int_list(const Val& v, const char* ctx) {
+    if (v.is_int()) return {v.as_int()};
+    std::vector<int64_t> out;
+    if (v.is_vector()) {
+        for (const auto& el : v.as_vector()->elems()) {
+            if (!el.is_int()) throw LispError(std::string(ctx) + ": expected integer in shape/dims");
+            out.push_back(el.as_int());
+        }
+        return out;
+    }
+    auto items = list_to_vec(v, ctx);
+    out.reserve(items.size());
+    for (const auto& el : items) {
+        if (!el.is_int()) throw LispError(std::string(ctx) + ": expected integer in shape/dims");
+        out.push_back(el.as_int());
+    }
+    return out;
+}
+
+Val int_list_to_val(c10::IntArrayRef arr) {
+    std::vector<Val> out;
+    out.reserve(arr.size());
+    for (int64_t x : arr) out.push_back(Val::make_int(x));
+    return vec_to_list(out);
+}
+
+torch::TensorOptions parse_tensor_options(const std::vector<Val>& args,
+                                          size_t start_idx,
+                                          torch::ScalarType default_dtype,
+                                          bool* has_explicit_dtype = nullptr) {
+    torch::TensorOptions opts = torch::TensorOptions().dtype(default_dtype);
+    if (has_explicit_dtype) *has_explicit_dtype = false;
+    for (size_t i = start_idx; i < args.size();) {
+        std::string key = sym_or_str(args[i], "tensor option");
+        if (i + 1 >= args.size()) {
+            throw LispError("tensor option '" + key + "' missing value");
+        }
+        const Val& val = args[i + 1];
+        if (key == "dtype" || key == ":dtype") {
+            opts = opts.dtype(parse_dtype(val));
+            if (has_explicit_dtype) *has_explicit_dtype = true;
+        } else if (key == "device" || key == ":device") {
+            opts = opts.device(parse_device(val));
+        } else if (key == "requires-grad" || key == ":requires-grad") {
+            opts = opts.requires_grad(val.is_truthy());
+        } else {
+            throw LispError("unknown tensor option: " + key);
+        }
+        i += 2;
+    }
+    return opts;
+}
+
+const torch::Tensor& expect_tensor(const char* name, const Val& v) {
+    if (!v.is_tensor()) {
+        throw LispError(std::string(name) + ": expected tensor, got " + v.type_name());
+    }
+    return v.as_tensor()->tensor();
+}
+
+torch::Tensor as_tensor_or_scalar(const Val& v, const torch::Tensor& like) {
+    if (v.is_tensor()) return v.as_tensor()->tensor();
+    if (v.is_int()) return torch::scalar_tensor(v.as_int(), like.options());
+    if (v.is_float()) return torch::scalar_tensor(v.as_float(), like.options());
+    if (v.is_bool()) return torch::scalar_tensor(v.as_bool(), like.options().dtype(torch::kBool));
+    throw LispError("expected tensor or scalar, got " + v.type_name());
+}
+
+// Recursively infer shape and flatten nested Scheme lists/vectors into double buffer.
+struct NestedData {
+    std::vector<int64_t> shape;
+    std::vector<double> floats;
+    std::vector<int64_t> ints;
+    std::vector<uint8_t> bools;
+    bool all_bool = true;
+    bool any_float = false;
+};
+
+void collect_nested(const Val& v, NestedData& out, size_t depth) {
+    if (v.is_cons() || v.is_nil() || v.is_vector()) {
+        std::vector<Val> elems = v.is_vector() ? v.as_vector()->elems() : list_to_vec(v, "tensor");
+        int64_t len = static_cast<int64_t>(elems.size());
+        if (depth == out.shape.size()) {
+            out.shape.push_back(len);
+        } else if (out.shape[depth] != len) {
+            throw LispError("tensor: ragged nested sequence (inconsistent dimensions)");
+        }
+        for (const auto& el : elems) {
+            collect_nested(el, out, depth + 1);
+        }
+        return;
+    }
+    if (depth != out.shape.size()) {
+        throw LispError("tensor: inconsistent nesting depth");
+    }
+    if (v.is_bool()) {
+        out.bools.push_back(v.as_bool() ? 1 : 0);
+        out.ints.push_back(v.as_bool() ? 1 : 0);
+        out.floats.push_back(v.as_bool() ? 1.0 : 0.0);
+    } else if (v.is_int()) {
+        out.all_bool = false;
+        out.ints.push_back(v.as_int());
+        out.floats.push_back(static_cast<double>(v.as_int()));
+    } else if (v.is_float()) {
+        out.all_bool = false;
+        out.any_float = true;
+        out.floats.push_back(v.as_float());
+    } else {
+        throw LispError("tensor: unsupported element type " + v.type_name());
+    }
+}
+
+torch::Tensor val_to_tensor(const Val& data, const std::vector<Val>& opt_args, size_t opt_start) {
+    if (data.is_tensor()) {
+        bool has_dt = false;
+        auto opts = parse_tensor_options(opt_args, opt_start, data.as_tensor()->tensor().scalar_type(), &has_dt);
+        torch::Tensor t = data.as_tensor()->tensor().clone();
+        if (has_dt || opts.device() != t.device()) {
+            t = t.to(opts.device(), opts.dtype().toScalarType());
+        }
+        if (opts.requires_grad()) t.set_requires_grad(true);
+        return t;
+    }
+
+    NestedData nd;
+    collect_nested(data, nd, 0);
+
+    torch::ScalarType inferred = torch::kFloat32;
+    if (nd.floats.empty()) {
+        inferred = torch::kFloat32;
+    } else if (nd.all_bool) {
+        inferred = torch::kBool;
+    } else if (nd.any_float) {
+        inferred = torch::kFloat32;
+    } else {
+        inferred = torch::kInt64;
+    }
+
+    bool has_dt = false;
+    auto opts = parse_tensor_options(opt_args, opt_start, inferred, &has_dt);
+    torch::ScalarType target_dt = has_dt ? opts.dtype().toScalarType() : inferred;
+
+    torch::Tensor t;
+    if (nd.floats.empty()) {
+        t = torch::empty(nd.shape, torch::TensorOptions().dtype(target_dt));
+    } else if (target_dt == torch::kBool && nd.all_bool) {
+        t = torch::from_blob(nd.bools.data(), nd.shape, torch::kBool).clone();
+    } else if (!nd.any_float && (target_dt == torch::kInt64 || target_dt == torch::kInt32 ||
+                                 target_dt == torch::kInt16 || target_dt == torch::kInt8 ||
+                                 target_dt == torch::kUInt8)) {
+        t = torch::from_blob(nd.ints.data(), nd.shape, torch::kInt64).clone().to(target_dt);
+    } else {
+        t = torch::from_blob(nd.floats.data(), nd.shape, torch::kFloat64).clone().to(target_dt);
+    }
+
+    if (opts.device() != t.device()) {
+        t = t.to(opts.device());
+    }
+    if (opts.requires_grad()) {
+        t.set_requires_grad(true);
+    }
+    return t;
+}
+
+Val scalar_tensor_to_val(const torch::Tensor& t) {
+    if (t.numel() != 1) {
+        throw LispError("tensor-item: tensor must have exactly 1 element, got " + std::to_string(t.numel()));
+    }
+    torch::Tensor cpu = t.detach().cpu();
+    switch (cpu.scalar_type()) {
+        case torch::kBool: return Val::make_bool(cpu.item<bool>());
+        case torch::kInt8:
+        case torch::kUInt8:
+        case torch::kInt16:
+        case torch::kInt32:
+        case torch::kInt64:
+            return Val::make_int(cpu.item<int64_t>());
+        default:
+            return Val::make_float(cpu.item<double>());
+    }
+}
+
+Val tensor_to_nested_list(const torch::Tensor& t) {
+    torch::Tensor cpu = t.detach().cpu();
+    if (cpu.dim() == 0) {
+        return scalar_tensor_to_val(cpu);
+    }
+    int64_t n = cpu.size(0);
+    std::vector<Val> elems;
+    elems.reserve(static_cast<size_t>(n));
+    for (int64_t i = 0; i < n; ++i) {
+        elems.push_back(tensor_to_nested_list(cpu[i]));
+    }
+    return vec_to_list(elems);
+}
+
+// Wrap any PyTorch operation so c10::Error becomes LispError cleanly.
+template <typename Fn>
+BuiltinFn torch_wrap(const char* name, Fn&& fn) {
+    return [name, fn = std::forward<Fn>(fn)](const std::vector<Val>& args, EnvObj* env) -> Val {
+        try {
+            return fn(args, env);
+        } catch (const LispError&) {
+            throw;
+        } catch (const c10::Error& e) {
+            throw LispError(std::string(name) + ": PyTorch error: " + e.what_without_backtrace());
+        } catch (const std::exception& e) {
+            throw LispError(std::string(name) + ": " + e.what());
+        }
+    };
+}
+
+// Helper for reductions: (op t [dim] [keepdim])
+Val run_reduction(const char* name,
+                  const std::vector<Val>& args,
+                  const std::function<torch::Tensor(const torch::Tensor&)>& full_fn,
+                  const std::function<torch::Tensor(const torch::Tensor&, int64_t, bool)>& dim_fn) {
+    if (args.empty() || args.size() > 3) {
+        throw LispError(std::string(name) + ": expects (t [dim] [keepdim])");
+    }
+    const auto& t = expect_tensor(name, args[0]);
+    if (args.size() == 1) {
+        return make_tensor(full_fn(t));
+    }
+    int64_t dim = args[1].as_int();
+    bool keepdim = (args.size() == 3) ? args[2].is_truthy() : false;
+    return make_tensor(dim_fn(t, dim, keepdim));
+}
+
+// Method registry for OOP dispatch on TensorObj: (t 'method args...)
+std::unordered_map<std::string, BuiltinFn>& tensor_methods() {
+    static std::unordered_map<std::string, BuiltinFn> methods;
+    return methods;
+}
+
+}  // namespace
+
+// ---------------- TensorObj Formatting & Equality ----------------
+
+std::string TensorObj::to_repr() const {
+    std::ostringstream oss;
+    oss << "#<tensor shape=(";
+    for (int64_t i = 0; i < tensor_.dim(); ++i) {
+        if (i > 0) oss << " ";
+        oss << tensor_.size(i);
+    }
+    oss << ") dtype=" << dtype_to_name(tensor_.scalar_type())
+        << " device=" << tensor_.device().str();
+    if (tensor_.requires_grad()) oss << " requires_grad=#t";
+    if (tensor_.numel() <= 16) {
+        oss << " data=" << tensor_to_nested_list(tensor_).to_repr();
+    }
+    oss << ">";
+    return oss.str();
+}
+
+bool TensorObj::equal_to(const HeapObject* other) const {
+    if (other->kind() != ValKind::Tensor) return false;
+    const auto& o = static_cast<const TensorObj*>(other)->tensor_;
+    return torch::equal(tensor_, o);
+}
+
+// ---------------- OOP Method Dispatch ----------------
+
+Val tensor_dispatch(TensorObj* tensor, const std::vector<Val>& args) {
+    if (args.empty()) {
+        throw LispError("tensor method call: expected method name symbol, e.g. (t 'shape)");
+    }
+    std::string method = sym_or_str(args[0], "tensor method");
+    if (method == "methods") {
+        std::vector<Val> names;
+        for (const auto& kv : tensor_methods()) {
+            names.push_back(make_symbol(kv.first));
+        }
+        return vec_to_list(names);
+    }
+    auto it = tensor_methods().find(method);
+    if (it == tensor_methods().end()) {
+        throw LispError("tensor has no method '" + method + "'");
+    }
+    std::vector<Val> call_args;
+    call_args.reserve(args.size());
+    call_args.push_back(Val::borrow(tensor));
+    for (size_t i = 1; i < args.size(); ++i) {
+        call_args.push_back(args[i]);
+    }
+    return it->second(call_args, nullptr);
+}
+
+static void optim_set_lr_impl(OptimizerObj* opt, double lr) {
+    for (auto& g : opt->opt()->param_groups()) {
+        g.options().set_lr(lr);
+    }
+}
+
+static double optim_get_lr_impl(OptimizerObj* opt) {
+    auto& groups = opt->opt()->param_groups();
+    if (groups.empty()) return 0.0;
+    return groups[0].options().get_lr();
+}
+
+static void optim_set_wd_impl(OptimizerObj* opt, double wd) {
+    for (auto& g : opt->opt()->param_groups()) {
+        auto& o = g.options();
+        if (auto* sgd = dynamic_cast<torch::optim::SGDOptions*>(&o)) {
+            sgd->weight_decay(wd);
+        } else if (auto* adam = dynamic_cast<torch::optim::AdamOptions*>(&o)) {
+            adam->weight_decay(wd);
+        } else if (auto* adamw = dynamic_cast<torch::optim::AdamWOptions*>(&o)) {
+            adamw->weight_decay(wd);
+        }
+    }
+}
+
+static void optim_set_momentum_impl(OptimizerObj* opt, double m) {
+    for (auto& g : opt->opt()->param_groups()) {
+        if (auto* sgd = dynamic_cast<torch::optim::SGDOptions*>(&g.options())) {
+            sgd->momentum(m);
+        }
+    }
+}
+
+Val optimizer_dispatch(OptimizerObj* opt, const std::vector<Val>& args) {
+    if (args.empty()) {
+        throw LispError("optimizer method call: expected 'step!, 'zero-grad!, 'params, 'kind, 'lr, 'set-lr!, 'set-weight-decay!, or 'set-momentum!");
+    }
+    std::string method = sym_or_str(args[0], "optimizer method");
+    if (method == "step!") {
+        opt->opt()->step();
+        return Val::make_void();
+    }
+    if (method == "zero-grad!") {
+        opt->opt()->zero_grad();
+        return Val::make_void();
+    }
+    if (method == "params") {
+        return vec_to_list(opt->param_vals());
+    }
+    if (method == "kind") {
+        return make_string(opt->opt_kind());
+    }
+    if (method == "lr") {
+        return Val::make_float(optim_get_lr_impl(opt));
+    }
+    if (method == "set-lr!") {
+        if (args.size() != 2) throw LispError("optimizer 'set-lr!: expects 1 numeric argument");
+        optim_set_lr_impl(opt, args[1].as_number());
+        return Val::make_void();
+    }
+    if (method == "set-weight-decay!") {
+        if (args.size() != 2) throw LispError("optimizer 'set-weight-decay!: expects 1 numeric argument");
+        optim_set_wd_impl(opt, args[1].as_number());
+        return Val::make_void();
+    }
+    if (method == "set-momentum!") {
+        if (args.size() != 2) throw LispError("optimizer 'set-momentum!: expects 1 numeric argument");
+        optim_set_momentum_impl(opt, args[1].as_number());
+        return Val::make_void();
+    }
+    throw LispError("optimizer has no method '" + method + "'");
+}
+
+// ---------------- Register Full PyTorch Interface ----------------
+
+void register_tensor(EnvObj* env) {
+    auto def = [&](const char* name, auto fn) {
+        env->define(name, make_builtin(name, torch_wrap(name, std::move(fn))));
+    };
+    auto def_method = [&](const char* fn_name, const char* method_name, auto fn) {
+        BuiltinFn wrapped = torch_wrap(fn_name, std::move(fn));
+        env->define(fn_name, make_builtin(fn_name, wrapped));
+        tensor_methods()[method_name] = std::move(wrapped);
+    };
+
+    // ==================== 1. Creation & Factories ====================
+    def("tensor", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) throw LispError("tensor: expects at least 1 argument");
+        return make_tensor(val_to_tensor(args[0], args, 1));
+    });
+
+    def("tensor-zeros", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) throw LispError("tensor-zeros: expects shape");
+        auto shape = parse_int_list(args[0], "tensor-zeros");
+        auto opts = parse_tensor_options(args, 1, torch::kFloat32);
+        return make_tensor(torch::zeros(shape, opts));
+    });
+
+    def("tensor-ones", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) throw LispError("tensor-ones: expects shape");
+        auto shape = parse_int_list(args[0], "tensor-ones");
+        auto opts = parse_tensor_options(args, 1, torch::kFloat32);
+        return make_tensor(torch::ones(shape, opts));
+    });
+
+    def("tensor-empty", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) throw LispError("tensor-empty: expects shape");
+        auto shape = parse_int_list(args[0], "tensor-empty");
+        auto opts = parse_tensor_options(args, 1, torch::kFloat32);
+        return make_tensor(torch::empty(shape, opts));
+    });
+
+    def("tensor-full", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2) throw LispError("tensor-full: expects (shape fill-value [opts...])");
+        auto shape = parse_int_list(args[0], "tensor-full");
+        auto opts = parse_tensor_options(args, 2, args[1].is_int() ? torch::kInt64 : torch::kFloat32);
+        torch::Scalar fill = args[1].is_int() ? torch::Scalar(args[1].as_int()) : torch::Scalar(args[1].as_number());
+        return make_tensor(torch::full(shape, fill, opts));
+    });
+
+    def("tensor-eye", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) throw LispError("tensor-eye: expects (n [m] [opts...])");
+        int64_t n = args[0].as_int();
+        size_t opt_idx = 1;
+        int64_t m = n;
+        if (args.size() >= 2 && args[1].is_int()) {
+            m = args[1].as_int();
+            opt_idx = 2;
+        }
+        auto opts = parse_tensor_options(args, opt_idx, torch::kFloat32);
+        return make_tensor(torch::eye(n, m, opts));
+    });
+
+    def("tensor-arange", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) throw LispError("tensor-arange: expects (end) or (start end [step] [opts...])");
+        size_t num_nums = 0;
+        while (num_nums < args.size() && args[num_nums].is_number()) ++num_nums;
+        bool any_float = false;
+        for (size_t i = 0; i < num_nums; ++i) if (args[i].is_float()) any_float = true;
+        auto opts = parse_tensor_options(args, num_nums, any_float ? torch::kFloat32 : torch::kInt64);
+        if (num_nums == 1) {
+            return make_tensor(torch::arange(args[0].as_number(), opts));
+        } else if (num_nums == 2) {
+            return make_tensor(torch::arange(args[0].as_number(), args[1].as_number(), opts));
+        } else if (num_nums == 3) {
+            return make_tensor(torch::arange(args[0].as_number(), args[1].as_number(), args[2].as_number(), opts));
+        }
+        throw LispError("tensor-arange: expected 1..3 numeric arguments");
+    });
+
+    def("tensor-linspace", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 3) throw LispError("tensor-linspace: expects (start end steps [opts...])");
+        auto opts = parse_tensor_options(args, 3, torch::kFloat32);
+        return make_tensor(torch::linspace(args[0].as_number(), args[1].as_number(), args[2].as_int(), opts));
+    });
+
+    def("tensor-logspace", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 3) throw LispError("tensor-logspace: expects (start end steps [opts...])");
+        auto opts = parse_tensor_options(args, 3, torch::kFloat32);
+        return make_tensor(torch::logspace(args[0].as_number(), args[1].as_number(), args[2].as_int(), 10.0, opts));
+    });
+
+    def("tensor-rand", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) throw LispError("tensor-rand: expects shape");
+        auto shape = parse_int_list(args[0], "tensor-rand");
+        auto opts = parse_tensor_options(args, 1, torch::kFloat32);
+        return make_tensor(torch::rand(shape, opts));
+    });
+
+    def("tensor-randn", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) throw LispError("tensor-randn: expects shape");
+        auto shape = parse_int_list(args[0], "tensor-randn");
+        auto opts = parse_tensor_options(args, 1, torch::kFloat32);
+        return make_tensor(torch::randn(shape, opts));
+    });
+
+    def("tensor-randint", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 3) throw LispError("tensor-randint: expects (low high shape [opts...])");
+        int64_t low = args[0].as_int();
+        int64_t high = args[1].as_int();
+        auto shape = parse_int_list(args[2], "tensor-randint");
+        auto opts = parse_tensor_options(args, 3, torch::kInt64);
+        return make_tensor(torch::randint(low, high, shape, opts));
+    });
+
+    def("tensor-randperm", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) throw LispError("tensor-randperm: expects (n [opts...])");
+        auto opts = parse_tensor_options(args, 1, torch::kInt64);
+        return make_tensor(torch::randperm(args[0].as_int(), opts));
+    });
+
+    def("tensor-zeros-like", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-zeros-like: expects 1 tensor");
+        return make_tensor(torch::zeros_like(expect_tensor("tensor-zeros-like", args[0])));
+    });
+    def("tensor-ones-like", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-ones-like: expects 1 tensor");
+        return make_tensor(torch::ones_like(expect_tensor("tensor-ones-like", args[0])));
+    });
+    def("tensor-full-like", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-full-like: expects (t fill-val)");
+        return make_tensor(torch::full_like(expect_tensor("tensor-full-like", args[0]), args[1].as_number()));
+    });
+    def("tensor-rand-like", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-rand-like: expects 1 tensor");
+        return make_tensor(torch::rand_like(expect_tensor("tensor-rand-like", args[0])));
+    });
+    def("tensor-randn-like", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-randn-like: expects 1 tensor");
+        return make_tensor(torch::randn_like(expect_tensor("tensor-randn-like", args[0])));
+    });
+
+    // Zero-copy view from raw C/C++ FFI pointer!
+    def("tensor-from-ptr", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 3) throw LispError("tensor-from-ptr: expects (ptr shape dtype)");
+        void* ptr = args[0].as_pointer()->ptr();
+        if (!ptr) throw LispError("tensor-from-ptr: null pointer");
+        auto shape = parse_int_list(args[1], "tensor-from-ptr");
+        auto dt = parse_dtype(args[2]);
+        return make_tensor(torch::from_blob(ptr, shape, torch::TensorOptions().dtype(dt)).clone());
+    });
+
+    def("torch-manual-seed!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("torch-manual-seed!: expects 1 integer seed");
+        torch::manual_seed(static_cast<uint64_t>(args[0].as_int()));
+        return Val::make_void();
+    });
+
+    // ==================== 2. Metadata & Conversion ====================
+    def_method("tensor-shape", "shape", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-shape: expects 1 tensor");
+        return int_list_to_val(expect_tensor("tensor-shape", args[0]).sizes());
+    });
+    def_method("tensor-size", "size", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() == 1) return int_list_to_val(expect_tensor("tensor-size", args[0]).sizes());
+        if (args.size() == 2) return Val::make_int(expect_tensor("tensor-size", args[0]).size(args[1].as_int()));
+        throw LispError("tensor-size: expects (t [dim])");
+    });
+    def_method("tensor-ndim", "ndim", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-ndim: expects 1 tensor");
+        return Val::make_int(expect_tensor("tensor-ndim", args[0]).dim());
+    });
+    def_method("tensor-numel", "numel", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-numel: expects 1 tensor");
+        return Val::make_int(expect_tensor("tensor-numel", args[0]).numel());
+    });
+    def_method("tensor-dtype", "dtype", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-dtype: expects 1 tensor");
+        return make_symbol(dtype_to_name(expect_tensor("tensor-dtype", args[0]).scalar_type()));
+    });
+    def_method("tensor-device", "device", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-device: expects 1 tensor");
+        return make_symbol(expect_tensor("tensor-device", args[0]).device().str());
+    });
+    def_method("tensor-strides", "strides", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-strides: expects 1 tensor");
+        return int_list_to_val(expect_tensor("tensor-strides", args[0]).strides());
+    });
+    def_method("tensor-contiguous?", "contiguous?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-contiguous?: expects 1 tensor");
+        return Val::make_bool(expect_tensor("tensor-contiguous?", args[0]).is_contiguous());
+    });
+    def_method("tensor-requires-grad?", "requires-grad?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-requires-grad?: expects 1 tensor");
+        return Val::make_bool(expect_tensor("tensor-requires-grad?", args[0]).requires_grad());
+    });
+    def_method("tensor-item", "item", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-item: expects 1 tensor");
+        return scalar_tensor_to_val(expect_tensor("tensor-item", args[0]));
+    });
+    def_method("tensor->list", "->list", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor->list: expects 1 tensor");
+        return tensor_to_nested_list(expect_tensor("tensor->list", args[0]));
+    });
+    def_method("tensor-clone", "clone", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-clone: expects 1 tensor");
+        return make_tensor(expect_tensor("tensor-clone", args[0]).clone());
+    });
+    def_method("tensor-detach", "detach", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-detach: expects 1 tensor");
+        return make_tensor(expect_tensor("tensor-detach", args[0]).detach());
+    });
+    def_method("tensor-contiguous", "contiguous", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-contiguous: expects 1 tensor");
+        return make_tensor(expect_tensor("tensor-contiguous", args[0]).contiguous());
+    });
+    def_method("tensor-to", "to", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) {
+            throw LispError("tensor-to: expects (t dtype-or-device [dtype])");
+        }
+        torch::Tensor t = expect_tensor("tensor-to", args[0]);
+        for (size_t i = 1; i < args.size(); ++i) {
+            std::string s = sym_or_str(args[i], "tensor-to");
+            if (s == "cpu" || s.rfind("cuda", 0) == 0 || s.rfind("xpu", 0) == 0 ||
+                s == "mps" || s == "meta") {
+                t = t.to(torch::Device(s));
+            } else {
+                t = t.to(parse_dtype(args[i]));
+            }
+        }
+        return make_tensor(std::move(t));
+    });
+    def_method("tensor-data-ptr", "data-ptr", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-data-ptr: expects 1 tensor");
+        const auto& t = expect_tensor("tensor-data-ptr", args[0]);
+        if (!t.is_contiguous()) {
+            throw LispError("tensor-data-ptr: tensor must be contiguous (call tensor-contiguous first)");
+        }
+        return Val::adopt(new PointerObj(t.data_ptr(), "tensor*"));
+    });
+
+    // ==================== 3. Indexing & Slicing ====================
+    def_method("tensor-ref", "ref", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2) throw LispError("tensor-ref: expects (t idx1 [idx2 ...])");
+        torch::Tensor t = expect_tensor("tensor-ref", args[0]);
+        for (size_t i = 1; i < args.size(); ++i) {
+            t = t.select(0, args[i].as_int());
+        }
+        return make_tensor(std::move(t));
+    });
+    def_method("tensor-set!", "set!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 3) throw LispError("tensor-set!: expects (t idx1 [idx2 ...] val)");
+        torch::Tensor t = expect_tensor("tensor-set!", args[0]);
+        for (size_t i = 1; i + 1 < args.size(); ++i) {
+            t = t.select(0, args[i].as_int());
+        }
+        const Val& rhs = args.back();
+        if (rhs.is_tensor()) {
+            t.copy_(rhs.as_tensor()->tensor());
+        } else {
+            t.fill_(rhs.as_number());
+        }
+        return Val::make_void();
+    });
+    def_method("tensor-slice", "slice", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 4 || args.size() > 5) {
+            throw LispError("tensor-slice: expects (t dim start end [step])");
+        }
+        const auto& t = expect_tensor("tensor-slice", args[0]);
+        int64_t dim = args[1].as_int();
+        c10::optional<int64_t> start = args[2].is_nil() || (args[2].is_bool() && !args[2].as_bool())
+                                           ? c10::nullopt
+                                           : c10::optional<int64_t>(args[2].as_int());
+        c10::optional<int64_t> end = args[3].is_nil() || (args[3].is_bool() && !args[3].as_bool())
+                                         ? c10::nullopt
+                                         : c10::optional<int64_t>(args[3].as_int());
+        int64_t step = (args.size() == 5) ? args[4].as_int() : 1;
+        return make_tensor(t.slice(dim, start, end, step));
+    });
+    def_method("tensor-select", "select", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 3) throw LispError("tensor-select: expects (t dim index)");
+        return make_tensor(expect_tensor("tensor-select", args[0]).select(args[1].as_int(), args[2].as_int()));
+    });
+    def_method("tensor-narrow", "narrow", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 4) throw LispError("tensor-narrow: expects (t dim start length)");
+        return make_tensor(expect_tensor("tensor-narrow", args[0]).narrow(
+            args[1].as_int(), args[2].as_int(), args[3].as_int()));
+    });
+    def_method("tensor-index-select", "index-select", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 3) throw LispError("tensor-index-select: expects (t dim index-tensor)");
+        return make_tensor(expect_tensor("tensor-index-select", args[0]).index_select(
+            args[1].as_int(), expect_tensor("tensor-index-select", args[2])));
+    });
+    def_method("tensor-gather", "gather", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 3) throw LispError("tensor-gather: expects (t dim index-tensor)");
+        return make_tensor(expect_tensor("tensor-gather", args[0]).gather(
+            args[1].as_int(), expect_tensor("tensor-gather", args[2])));
+    });
+    def_method("tensor-masked-select", "masked-select", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-masked-select: expects (t mask)");
+        return make_tensor(expect_tensor("tensor-masked-select", args[0]).masked_select(
+            expect_tensor("tensor-masked-select", args[1])));
+    });
+    def_method("tensor-masked-fill", "masked-fill", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 3) throw LispError("tensor-masked-fill: expects (t mask val)");
+        return make_tensor(expect_tensor("tensor-masked-fill", args[0]).masked_fill(
+            expect_tensor("tensor-masked-fill", args[1]), args[2].as_number()));
+    });
+    def("tensor-where", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 3) throw LispError("tensor-where: expects (cond x y)");
+        const auto& cond = expect_tensor("tensor-where", args[0]);
+        const auto& x = expect_tensor("tensor-where", args[1]);
+        torch::Tensor y = as_tensor_or_scalar(args[2], x);
+        return make_tensor(torch::where(cond, x, y));
+    });
+    def_method("tensor-nonzero", "nonzero", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-nonzero: expects 1 tensor");
+        return make_tensor(expect_tensor("tensor-nonzero", args[0]).nonzero());
+    });
+
+    // ==================== 4. Shape Manipulation ====================
+    def_method("tensor-reshape", "reshape", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-reshape: expects (t shape)");
+        return make_tensor(expect_tensor("tensor-reshape", args[0]).reshape(parse_int_list(args[1], "tensor-reshape")));
+    });
+    def_method("tensor-view", "view", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-view: expects (t shape)");
+        return make_tensor(expect_tensor("tensor-view", args[0]).view(parse_int_list(args[1], "tensor-view")));
+    });
+    def_method("tensor-transpose", "transpose", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 3) throw LispError("tensor-transpose: expects (t dim0 dim1)");
+        return make_tensor(expect_tensor("tensor-transpose", args[0]).transpose(args[1].as_int(), args[2].as_int()));
+    });
+    def_method("tensor-t", "t", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-t: expects 1 2D tensor");
+        return make_tensor(expect_tensor("tensor-t", args[0]).t());
+    });
+    def_method("tensor-permute", "permute", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-permute: expects (t dims)");
+        return make_tensor(expect_tensor("tensor-permute", args[0]).permute(parse_int_list(args[1], "tensor-permute")));
+    });
+    def_method("tensor-squeeze", "squeeze", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() == 1) return make_tensor(expect_tensor("tensor-squeeze", args[0]).squeeze());
+        if (args.size() == 2) return make_tensor(expect_tensor("tensor-squeeze", args[0]).squeeze(args[1].as_int()));
+        throw LispError("tensor-squeeze: expects (t [dim])");
+    });
+    def_method("tensor-unsqueeze", "unsqueeze", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-unsqueeze: expects (t dim)");
+        return make_tensor(expect_tensor("tensor-unsqueeze", args[0]).unsqueeze(args[1].as_int()));
+    });
+    def_method("tensor-flatten", "flatten", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 3) throw LispError("tensor-flatten: expects (t [start-dim] [end-dim])");
+        int64_t start = (args.size() >= 2) ? args[1].as_int() : 0;
+        int64_t end = (args.size() == 3) ? args[2].as_int() : -1;
+        return make_tensor(expect_tensor("tensor-flatten", args[0]).flatten(start, end));
+    });
+    def_method("tensor-expand", "expand", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-expand: expects (t shape)");
+        return make_tensor(expect_tensor("tensor-expand", args[0]).expand(parse_int_list(args[1], "tensor-expand")));
+    });
+    def_method("tensor-repeat", "repeat", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-repeat: expects (t repeats)");
+        return make_tensor(expect_tensor("tensor-repeat", args[0]).repeat(parse_int_list(args[1], "tensor-repeat")));
+    });
+    def("tensor-cat", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 1 || args.size() > 2) throw LispError("tensor-cat: expects (tensor-list [dim])");
+        auto vals = list_to_vec(args[0], "tensor-cat");
+        std::vector<torch::Tensor> ts;
+        ts.reserve(vals.size());
+        for (const auto& v : vals) ts.push_back(expect_tensor("tensor-cat", v));
+        int64_t dim = (args.size() == 2) ? args[1].as_int() : 0;
+        return make_tensor(torch::cat(ts, dim));
+    });
+    def("tensor-stack", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 1 || args.size() > 2) throw LispError("tensor-stack: expects (tensor-list [dim])");
+        auto vals = list_to_vec(args[0], "tensor-stack");
+        std::vector<torch::Tensor> ts;
+        ts.reserve(vals.size());
+        for (const auto& v : vals) ts.push_back(expect_tensor("tensor-stack", v));
+        int64_t dim = (args.size() == 2) ? args[1].as_int() : 0;
+        return make_tensor(torch::stack(ts, dim));
+    });
+    def_method("tensor-split", "split", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) throw LispError("tensor-split: expects (t split-size [dim])");
+        int64_t dim = (args.size() == 3) ? args[2].as_int() : 0;
+        auto parts = expect_tensor("tensor-split", args[0]).split(args[1].as_int(), dim);
+        std::vector<Val> out;
+        for (auto& p : parts) out.push_back(make_tensor(std::move(p)));
+        return vec_to_list(out);
+    });
+    def_method("tensor-chunk", "chunk", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) throw LispError("tensor-chunk: expects (t chunks [dim])");
+        int64_t dim = (args.size() == 3) ? args[2].as_int() : 0;
+        auto parts = expect_tensor("tensor-chunk", args[0]).chunk(args[1].as_int(), dim);
+        std::vector<Val> out;
+        for (auto& p : parts) out.push_back(make_tensor(std::move(p)));
+        return vec_to_list(out);
+    });
+    def_method("tensor-flip", "flip", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-flip: expects (t dims)");
+        return make_tensor(expect_tensor("tensor-flip", args[0]).flip(parse_int_list(args[1], "tensor-flip")));
+    });
+    def_method("tensor-roll", "roll", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) throw LispError("tensor-roll: expects (t shifts [dims])");
+        auto shifts = parse_int_list(args[1], "tensor-roll");
+        if (args.size() == 2) return make_tensor(expect_tensor("tensor-roll", args[0]).roll(shifts));
+        auto dims = parse_int_list(args[2], "tensor-roll");
+        return make_tensor(expect_tensor("tensor-roll", args[0]).roll(shifts, dims));
+    });
+
+    // ==================== 5. Elementwise Math & In-Place Ops ====================
+    def_method("tensor-add", "add", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-add: expects 2 args");
+        const auto& a = expect_tensor("tensor-add", args[0]);
+        if (args[1].is_tensor()) return make_tensor(torch::add(a, args[1].as_tensor()->tensor()));
+        return make_tensor(torch::add(a, args[1].as_number()));
+    });
+    def_method("tensor-sub", "sub", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-sub: expects 2 args");
+        const auto& a = expect_tensor("tensor-sub", args[0]);
+        if (args[1].is_tensor()) return make_tensor(torch::sub(a, args[1].as_tensor()->tensor()));
+        return make_tensor(torch::sub(a, args[1].as_number()));
+    });
+    def_method("tensor-mul", "mul", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-mul: expects 2 args");
+        const auto& a = expect_tensor("tensor-mul", args[0]);
+        if (args[1].is_tensor()) return make_tensor(torch::mul(a, args[1].as_tensor()->tensor()));
+        return make_tensor(torch::mul(a, args[1].as_number()));
+    });
+    def_method("tensor-div", "div", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-div: expects 2 args");
+        const auto& a = expect_tensor("tensor-div", args[0]);
+        if (args[1].is_tensor()) return make_tensor(torch::div(a, args[1].as_tensor()->tensor()));
+        return make_tensor(torch::div(a, args[1].as_number()));
+    });
+    def_method("tensor-floor-div", "floor-div", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-floor-div: expects 2 args");
+        const auto& a = expect_tensor("tensor-floor-div", args[0]);
+        return make_tensor(torch::div(a, as_tensor_or_scalar(args[1], a), "floor"));
+    });
+    def_method("tensor-remainder", "remainder", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-remainder: expects 2 args");
+        const auto& a = expect_tensor("tensor-remainder", args[0]);
+        if (args[1].is_tensor()) return make_tensor(torch::remainder(a, args[1].as_tensor()->tensor()));
+        return make_tensor(torch::remainder(a, args[1].as_number()));
+    });
+    def_method("tensor-pow", "pow", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-pow: expects 2 args");
+        const auto& a = expect_tensor("tensor-pow", args[0]);
+        if (args[1].is_tensor()) return make_tensor(torch::pow(a, args[1].as_tensor()->tensor()));
+        return make_tensor(torch::pow(a, args[1].as_number()));
+    });
+    def_method("tensor-clamp", "clamp", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 3) throw LispError("tensor-clamp: expects (t min max)");
+        const auto& t = expect_tensor("tensor-clamp", args[0]);
+        c10::optional<at::Scalar> lo = args[1].is_number() ? c10::optional<at::Scalar>(args[1].as_number()) : c10::nullopt;
+        c10::optional<at::Scalar> hi = args[2].is_number() ? c10::optional<at::Scalar>(args[2].as_number()) : c10::nullopt;
+        return make_tensor(torch::clamp(t, lo, hi));
+    });
+
+    // In-place operations
+    def_method("tensor-add!", "add!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-add!: expects 2 args");
+        auto& a = args[0].as_tensor()->tensor_mut();
+        if (args[1].is_tensor()) a.add_(args[1].as_tensor()->tensor());
+        else a.add_(args[1].as_number());
+        return args[0];
+    });
+    def_method("tensor-sub!", "sub!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-sub!: expects 2 args");
+        auto& a = args[0].as_tensor()->tensor_mut();
+        if (args[1].is_tensor()) a.sub_(args[1].as_tensor()->tensor());
+        else a.sub_(args[1].as_number());
+        return args[0];
+    });
+    def_method("tensor-mul!", "mul!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-mul!: expects 2 args");
+        auto& a = args[0].as_tensor()->tensor_mut();
+        if (args[1].is_tensor()) a.mul_(args[1].as_tensor()->tensor());
+        else a.mul_(args[1].as_number());
+        return args[0];
+    });
+    def_method("tensor-div!", "div!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-div!: expects 2 args");
+        auto& a = args[0].as_tensor()->tensor_mut();
+        if (args[1].is_tensor()) a.div_(args[1].as_tensor()->tensor());
+        else a.div_(args[1].as_number());
+        return args[0];
+    });
+    def_method("tensor-zero!", "zero!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-zero!: expects 1 tensor");
+        args[0].as_tensor()->tensor_mut().zero_();
+        return args[0];
+    });
+    def_method("tensor-fill!", "fill!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-fill!: expects (t val)");
+        args[0].as_tensor()->tensor_mut().fill_(args[1].as_number());
+        return args[0];
+    });
+    def_method("tensor-copy!", "copy!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-copy!: expects (dst src)");
+        args[0].as_tensor()->tensor_mut().copy_(expect_tensor("tensor-copy!", args[1]));
+        return args[0];
+    });
+
+    // Unary math helpers
+    #define DEF_UNARY(FN_NAME, METHOD_NAME, EXPR) \
+        def_method(FN_NAME, METHOD_NAME, [](const std::vector<Val>& args, EnvObj*) -> Val { \
+            if (args.size() != 1) throw LispError(std::string(FN_NAME) + ": expects 1 tensor"); \
+            const auto& t = expect_tensor(FN_NAME, args[0]); \
+            return make_tensor(EXPR); \
+        })
+
+    DEF_UNARY("tensor-neg", "neg", torch::neg(t));
+    DEF_UNARY("tensor-abs", "abs", torch::abs(t));
+    DEF_UNARY("tensor-reciprocal", "reciprocal", torch::reciprocal(t));
+    DEF_UNARY("tensor-exp", "exp", torch::exp(t));
+    DEF_UNARY("tensor-expm1", "expm1", torch::expm1(t));
+    DEF_UNARY("tensor-log", "log", torch::log(t));
+    DEF_UNARY("tensor-log2", "log2", torch::log2(t));
+    DEF_UNARY("tensor-log10", "log10", torch::log10(t));
+    DEF_UNARY("tensor-log1p", "log1p", torch::log1p(t));
+    DEF_UNARY("tensor-sqrt", "sqrt", torch::sqrt(t));
+    DEF_UNARY("tensor-rsqrt", "rsqrt", torch::rsqrt(t));
+    DEF_UNARY("tensor-sin", "sin", torch::sin(t));
+    DEF_UNARY("tensor-cos", "cos", torch::cos(t));
+    DEF_UNARY("tensor-tan", "tan", torch::tan(t));
+    DEF_UNARY("tensor-asin", "asin", torch::asin(t));
+    DEF_UNARY("tensor-acos", "acos", torch::acos(t));
+    DEF_UNARY("tensor-atan", "atan", torch::atan(t));
+    DEF_UNARY("tensor-sinh", "sinh", torch::sinh(t));
+    DEF_UNARY("tensor-cosh", "cosh", torch::cosh(t));
+    DEF_UNARY("tensor-tanh", "tanh", torch::tanh(t));
+    DEF_UNARY("tensor-sigmoid", "sigmoid", torch::sigmoid(t));
+    DEF_UNARY("tensor-floor", "floor", torch::floor(t));
+    DEF_UNARY("tensor-ceil", "ceil", torch::ceil(t));
+    DEF_UNARY("tensor-round", "round", torch::round(t));
+    DEF_UNARY("tensor-trunc", "trunc", torch::trunc(t));
+    DEF_UNARY("tensor-sign", "sign", torch::sign(t));
+    DEF_UNARY("tensor-erf", "erf", torch::erf(t));
+    DEF_UNARY("tensor-lgamma", "lgamma", torch::lgamma(t));
+    DEF_UNARY("tensor-isnan", "isnan", torch::isnan(t));
+    DEF_UNARY("tensor-isinf", "isinf", torch::isinf(t));
+    DEF_UNARY("tensor-logical-not", "logical-not", torch::logical_not(t));
+    #undef DEF_UNARY
+
+    def("tensor-atan2", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-atan2: expects 2 tensors");
+        return make_tensor(torch::atan2(expect_tensor("tensor-atan2", args[0]),
+                                        expect_tensor("tensor-atan2", args[1])));
+    });
+
+    // ==================== 6. Comparisons & Logic ====================
+    #define DEF_CMP(FN_NAME, METHOD_NAME, TORCH_FN) \
+        def_method(FN_NAME, METHOD_NAME, [](const std::vector<Val>& args, EnvObj*) -> Val { \
+            if (args.size() != 2) throw LispError(std::string(FN_NAME) + ": expects 2 args"); \
+            const auto& a = expect_tensor(FN_NAME, args[0]); \
+            if (args[1].is_tensor()) return make_tensor(TORCH_FN(a, args[1].as_tensor()->tensor())); \
+            return make_tensor(TORCH_FN(a, args[1].as_number())); \
+        })
+
+    DEF_CMP("tensor-eq", "eq", torch::eq);
+    DEF_CMP("tensor-ne", "ne", torch::ne);
+    DEF_CMP("tensor-lt", "lt", torch::lt);
+    DEF_CMP("tensor-le", "le", torch::le);
+    DEF_CMP("tensor-gt", "gt", torch::gt);
+    DEF_CMP("tensor-ge", "ge", torch::ge);
+    #undef DEF_CMP
+
+    def_method("tensor-allclose?", "allclose?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) throw LispError("tensor-allclose?: expects (a b [rtol] [atol])");
+        double rtol = (args.size() >= 3) ? args[2].as_number() : 1e-5;
+        double atol = (args.size() == 4) ? args[3].as_number() : 1e-8;
+        return Val::make_bool(torch::allclose(
+            expect_tensor("tensor-allclose?", args[0]),
+            expect_tensor("tensor-allclose?", args[1]), rtol, atol));
+    });
+    def_method("tensor-equal?", "equal?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-equal?: expects 2 tensors");
+        return Val::make_bool(torch::equal(expect_tensor("tensor-equal?", args[0]),
+                                           expect_tensor("tensor-equal?", args[1])));
+    });
+    def("tensor-logical-and", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-logical-and: expects 2 tensors");
+        return make_tensor(torch::logical_and(expect_tensor("tensor-logical-and", args[0]),
+                                              expect_tensor("tensor-logical-and", args[1])));
+    });
+    def("tensor-logical-or", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-logical-or: expects 2 tensors");
+        return make_tensor(torch::logical_or(expect_tensor("tensor-logical-or", args[0]),
+                                             expect_tensor("tensor-logical-or", args[1])));
+    });
+    def("tensor-maximum", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-maximum: expects 2 tensors");
+        return make_tensor(torch::maximum(expect_tensor("tensor-maximum", args[0]),
+                                          expect_tensor("tensor-maximum", args[1])));
+    });
+    def("tensor-minimum", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-minimum: expects 2 tensors");
+        return make_tensor(torch::minimum(expect_tensor("tensor-minimum", args[0]),
+                                          expect_tensor("tensor-minimum", args[1])));
+    });
+
+    // ==================== 7. Reductions & Sorting ====================
+    def_method("tensor-sum", "sum", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return run_reduction("tensor-sum", args,
+                             [](const torch::Tensor& t) { return t.sum(); },
+                             [](const torch::Tensor& t, int64_t d, bool kd) { return t.sum(d, kd); });
+    });
+    def_method("tensor-mean", "mean", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return run_reduction("tensor-mean", args,
+                             [](const torch::Tensor& t) { return t.mean(); },
+                             [](const torch::Tensor& t, int64_t d, bool kd) { return t.mean(d, kd); });
+    });
+    def_method("tensor-prod", "prod", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return run_reduction("tensor-prod", args,
+                             [](const torch::Tensor& t) { return t.prod(); },
+                             [](const torch::Tensor& t, int64_t d, bool kd) { return t.prod(d, kd); });
+    });
+    def_method("tensor-std", "std", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return run_reduction("tensor-std", args,
+                             [](const torch::Tensor& t) { return t.std(); },
+                             [](const torch::Tensor& t, int64_t d, bool kd) { return t.std(d, true, kd); });
+    });
+    def_method("tensor-var", "var", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return run_reduction("tensor-var", args,
+                             [](const torch::Tensor& t) { return t.var(); },
+                             [](const torch::Tensor& t, int64_t d, bool kd) { return t.var(d, true, kd); });
+    });
+    def_method("tensor-min", "min", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() == 1) return make_tensor(expect_tensor("tensor-min", args[0]).min());
+        if (args.size() == 2 || args.size() == 3) {
+            bool kd = (args.size() == 3) ? args[2].is_truthy() : false;
+            auto tup = expect_tensor("tensor-min", args[0]).min(args[1].as_int(), kd);
+            return vec_to_list({make_tensor(std::get<0>(tup)), make_tensor(std::get<1>(tup))});
+        }
+        throw LispError("tensor-min: expects (t [dim] [keepdim])");
+    });
+    def_method("tensor-max", "max", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() == 1) return make_tensor(expect_tensor("tensor-max", args[0]).max());
+        if (args.size() == 2 || args.size() == 3) {
+            bool kd = (args.size() == 3) ? args[2].is_truthy() : false;
+            auto tup = expect_tensor("tensor-max", args[0]).max(args[1].as_int(), kd);
+            return vec_to_list({make_tensor(std::get<0>(tup)), make_tensor(std::get<1>(tup))});
+        }
+        throw LispError("tensor-max: expects (t [dim] [keepdim])");
+    });
+    def_method("tensor-argmin", "argmin", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return run_reduction("tensor-argmin", args,
+                             [](const torch::Tensor& t) { return t.argmin(); },
+                             [](const torch::Tensor& t, int64_t d, bool kd) { return t.argmin(d, kd); });
+    });
+    def_method("tensor-argmax", "argmax", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return run_reduction("tensor-argmax", args,
+                             [](const torch::Tensor& t) { return t.argmax(); },
+                             [](const torch::Tensor& t, int64_t d, bool kd) { return t.argmax(d, kd); });
+    });
+    def_method("tensor-cumsum", "cumsum", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-cumsum: expects (t dim)");
+        return make_tensor(expect_tensor("tensor-cumsum", args[0]).cumsum(args[1].as_int()));
+    });
+    def_method("tensor-cumprod", "cumprod", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-cumprod: expects (t dim)");
+        return make_tensor(expect_tensor("tensor-cumprod", args[0]).cumprod(args[1].as_int()));
+    });
+    def_method("tensor-all", "all", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return run_reduction("tensor-all", args,
+                             [](const torch::Tensor& t) { return t.all(); },
+                             [](const torch::Tensor& t, int64_t d, bool kd) { return t.all(d, kd); });
+    });
+    def_method("tensor-any", "any", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return run_reduction("tensor-any", args,
+                             [](const torch::Tensor& t) { return t.any(); },
+                             [](const torch::Tensor& t, int64_t d, bool kd) { return t.any(d, kd); });
+    });
+    def_method("tensor-norm", "norm", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 4) throw LispError("tensor-norm: expects (t [p] [dim] [keepdim])");
+        const auto& t = expect_tensor("tensor-norm", args[0]);
+        if (args.size() == 1) return make_tensor(torch::norm(t));
+        double p = args[1].as_number();
+        if (args.size() == 2) return make_tensor(torch::norm(t, p));
+        int64_t dim = args[2].as_int();
+        bool kd = (args.size() == 4) ? args[3].is_truthy() : false;
+        return make_tensor(torch::norm(t, p, dim, kd));
+    });
+    def_method("tensor-topk", "topk", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) throw LispError("tensor-topk: expects (t k [dim] [largest?])");
+        int64_t k = args[1].as_int();
+        int64_t dim = (args.size() >= 3) ? args[2].as_int() : -1;
+        bool largest = (args.size() == 4) ? args[3].is_truthy() : true;
+        auto tup = expect_tensor("tensor-topk", args[0]).topk(k, dim, largest);
+        return vec_to_list({make_tensor(std::get<0>(tup)), make_tensor(std::get<1>(tup))});
+    });
+    def_method("tensor-sort", "sort", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 3) throw LispError("tensor-sort: expects (t [dim] [descending?])");
+        int64_t dim = (args.size() >= 2) ? args[1].as_int() : -1;
+        bool desc = (args.size() == 3) ? args[2].is_truthy() : false;
+        auto tup = expect_tensor("tensor-sort", args[0]).sort(dim, desc);
+        return vec_to_list({make_tensor(std::get<0>(tup)), make_tensor(std::get<1>(tup))});
+    });
+    def_method("tensor-argsort", "argsort", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 3) throw LispError("tensor-argsort: expects (t [dim] [descending?])");
+        int64_t dim = (args.size() >= 2) ? args[1].as_int() : -1;
+        bool desc = (args.size() == 3) ? args[2].is_truthy() : false;
+        return make_tensor(expect_tensor("tensor-argsort", args[0]).argsort(dim, desc));
+    });
+    def_method("tensor-unique", "unique", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-unique: expects 1 tensor");
+        auto tup = at::_unique(expect_tensor("tensor-unique", args[0]), true, false);
+        return make_tensor(std::get<0>(tup));
+    });
+
+    // ==================== 8. Linear Algebra ====================
+    def_method("tensor-matmul", "matmul", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-matmul: expects 2 tensors");
+        return make_tensor(torch::matmul(expect_tensor("tensor-matmul", args[0]),
+                                         expect_tensor("tensor-matmul", args[1])));
+    });
+    def_method("tensor-mm", "mm", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-mm: expects 2 tensors");
+        return make_tensor(torch::mm(expect_tensor("tensor-mm", args[0]),
+                                     expect_tensor("tensor-mm", args[1])));
+    });
+    def_method("tensor-bmm", "bmm", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-bmm: expects 2 3D tensors");
+        return make_tensor(torch::bmm(expect_tensor("tensor-bmm", args[0]),
+                                      expect_tensor("tensor-bmm", args[1])));
+    });
+    def_method("tensor-mv", "mv", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-mv: expects (mat vec)");
+        return make_tensor(torch::mv(expect_tensor("tensor-mv", args[0]),
+                                     expect_tensor("tensor-mv", args[1])));
+    });
+    def_method("tensor-dot", "dot", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-dot: expects 2 1D tensors");
+        return make_tensor(torch::dot(expect_tensor("tensor-dot", args[0]),
+                                      expect_tensor("tensor-dot", args[1])));
+    });
+    def("tensor-outer", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-outer: expects 2 1D tensors");
+        return make_tensor(torch::outer(expect_tensor("tensor-outer", args[0]),
+                                        expect_tensor("tensor-outer", args[1])));
+    });
+    def("tensor-einsum", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2) throw LispError("tensor-einsum: expects (equation tensor1 ...)");
+        std::string eq = args[0].as_string()->value();
+        std::vector<torch::Tensor> ts;
+        for (size_t i = 1; i < args.size(); ++i) ts.push_back(expect_tensor("tensor-einsum", args[i]));
+        return make_tensor(torch::einsum(eq, ts));
+    });
+    def("tensor-kron", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-kron: expects 2 tensors");
+        return make_tensor(torch::kron(expect_tensor("tensor-kron", args[0]),
+                                       expect_tensor("tensor-kron", args[1])));
+    });
+    def_method("tensor-trace", "trace", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-trace: expects 1 2D tensor");
+        return make_tensor(torch::trace(expect_tensor("tensor-trace", args[0])));
+    });
+    def_method("tensor-diag", "diag", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("tensor-diag: expects (t [diagonal])");
+        int64_t diag = (args.size() == 2) ? args[1].as_int() : 0;
+        return make_tensor(torch::diag(expect_tensor("tensor-diag", args[0]), diag));
+    });
+    def_method("tensor-tril", "tril", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("tensor-tril: expects (t [diagonal])");
+        int64_t diag = (args.size() == 2) ? args[1].as_int() : 0;
+        return make_tensor(torch::tril(expect_tensor("tensor-tril", args[0]), diag));
+    });
+    def_method("tensor-triu", "triu", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("tensor-triu: expects (t [diagonal])");
+        int64_t diag = (args.size() == 2) ? args[1].as_int() : 0;
+        return make_tensor(torch::triu(expect_tensor("tensor-triu", args[0]), diag));
+    });
+
+    def("linalg-inv", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("linalg-inv: expects 1 tensor");
+        return make_tensor(torch::linalg_inv(expect_tensor("linalg-inv", args[0])));
+    });
+    def("linalg-pinv", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("linalg-pinv: expects 1 tensor");
+        return make_tensor(torch::linalg_pinv(expect_tensor("linalg-pinv", args[0])));
+    });
+    def("linalg-det", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("linalg-det: expects 1 tensor");
+        return make_tensor(torch::linalg_det(expect_tensor("linalg-det", args[0])));
+    });
+    def("linalg-slogdet", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("linalg-slogdet: expects 1 tensor");
+        auto tup = torch::linalg_slogdet(expect_tensor("linalg-slogdet", args[0]));
+        return vec_to_list({make_tensor(std::get<0>(tup)), make_tensor(std::get<1>(tup))});
+    });
+    def("linalg-solve", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("linalg-solve: expects (A B)");
+        return make_tensor(torch::linalg_solve(expect_tensor("linalg-solve", args[0]),
+                                               expect_tensor("linalg-solve", args[1])));
+    });
+    def("linalg-lstsq", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("linalg-lstsq: expects (A B)");
+        auto tup = torch::linalg_lstsq(expect_tensor("linalg-lstsq", args[0]),
+                                       expect_tensor("linalg-lstsq", args[1]),
+                                       c10::nullopt, c10::nullopt);
+        return vec_to_list({make_tensor(std::get<0>(tup)),
+                            make_tensor(std::get<1>(tup)),
+                            make_tensor(std::get<2>(tup)),
+                            make_tensor(std::get<3>(tup))});
+    });
+    def("linalg-cholesky", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("linalg-cholesky: expects 1 tensor");
+        return make_tensor(torch::linalg_cholesky(expect_tensor("linalg-cholesky", args[0])));
+    });
+    def("linalg-qr", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("linalg-qr: expects 1 tensor");
+        auto tup = torch::linalg_qr(expect_tensor("linalg-qr", args[0]));
+        return vec_to_list({make_tensor(std::get<0>(tup)), make_tensor(std::get<1>(tup))});
+    });
+    def("linalg-svd", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("linalg-svd: expects (A [full-matrices?])");
+        bool full = (args.size() == 2) ? args[1].is_truthy() : true;
+        auto tup = torch::linalg_svd(expect_tensor("linalg-svd", args[0]), full);
+        return vec_to_list({make_tensor(std::get<0>(tup)),
+                            make_tensor(std::get<1>(tup)),
+                            make_tensor(std::get<2>(tup))});
+    });
+    def("linalg-eigh", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("linalg-eigh: expects 1 symmetric tensor");
+        auto tup = torch::linalg_eigh(expect_tensor("linalg-eigh", args[0]));
+        return vec_to_list({make_tensor(std::get<0>(tup)), make_tensor(std::get<1>(tup))});
+    });
+    def("linalg-matrix-rank", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("linalg-matrix-rank: expects 1 tensor");
+        return make_tensor(torch::linalg_matrix_rank(expect_tensor("linalg-matrix-rank", args[0])));
+    });
+    def("linalg-norm", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("linalg-norm: expects 1 tensor");
+        return make_tensor(torch::linalg_vector_norm(expect_tensor("linalg-norm", args[0])));
+    });
+
+    // ==================== 9. FFT ====================
+    def("fft-fft", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("fft-fft: expects (t [dim])");
+        int64_t dim = (args.size() == 2) ? args[1].as_int() : -1;
+        return make_tensor(torch::fft::fft(expect_tensor("fft-fft", args[0]), c10::nullopt, dim));
+    });
+    def("fft-ifft", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("fft-ifft: expects (t [dim])");
+        int64_t dim = (args.size() == 2) ? args[1].as_int() : -1;
+        return make_tensor(torch::fft::ifft(expect_tensor("fft-ifft", args[0]), c10::nullopt, dim));
+    });
+    def("fft-rfft", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("fft-rfft: expects (t [dim])");
+        int64_t dim = (args.size() == 2) ? args[1].as_int() : -1;
+        return make_tensor(torch::fft::rfft(expect_tensor("fft-rfft", args[0]), c10::nullopt, dim));
+    });
+    def("fft-irfft", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 3) throw LispError("fft-irfft: expects (t [n] [dim])");
+        c10::optional<int64_t> n = (args.size() >= 2 && args[1].is_int())
+                                       ? c10::optional<int64_t>(args[1].as_int()) : c10::nullopt;
+        int64_t dim = (args.size() == 3) ? args[2].as_int() : -1;
+        return make_tensor(torch::fft::irfft(expect_tensor("fft-irfft", args[0]), n, dim));
+    });
+    def("fft-fft2", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("fft-fft2: expects 1 tensor");
+        return make_tensor(torch::fft::fft2(expect_tensor("fft-fft2", args[0])));
+    });
+    def("fft-ifft2", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("fft-ifft2: expects 1 tensor");
+        return make_tensor(torch::fft::ifft2(expect_tensor("fft-ifft2", args[0])));
+    });
+
+    // ==================== 10. Neural Network Functional Ops ====================
+    namespace F = torch::nn::functional;
+
+    def_method("nn-relu", "relu", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("nn-relu: expects 1 tensor");
+        return make_tensor(torch::relu(expect_tensor("nn-relu", args[0])));
+    });
+    def_method("nn-leaky-relu", "leaky-relu", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("nn-leaky-relu: expects (t [negative-slope])");
+        double slope = (args.size() == 2) ? args[1].as_number() : 0.01;
+        return make_tensor(F::leaky_relu(expect_tensor("nn-leaky-relu", args[0]),
+                                         F::LeakyReLUFuncOptions().negative_slope(slope)));
+    });
+    def_method("nn-gelu", "gelu", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("nn-gelu: expects 1 tensor");
+        return make_tensor(torch::gelu(expect_tensor("nn-gelu", args[0])));
+    });
+    def_method("nn-silu", "silu", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("nn-silu: expects 1 tensor");
+        return make_tensor(torch::silu(expect_tensor("nn-silu", args[0])));
+    });
+    def_method("nn-elu", "elu", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("nn-elu: expects (t [alpha])");
+        double alpha = (args.size() == 2) ? args[1].as_number() : 1.0;
+        return make_tensor(torch::elu(expect_tensor("nn-elu", args[0]), alpha));
+    });
+    def("nn-sigmoid", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("nn-sigmoid: expects 1 tensor");
+        return make_tensor(torch::sigmoid(expect_tensor("nn-sigmoid", args[0])));
+    });
+    def("nn-tanh", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("nn-tanh: expects 1 tensor");
+        return make_tensor(torch::tanh(expect_tensor("nn-tanh", args[0])));
+    });
+    def_method("nn-softmax", "softmax", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-softmax: expects (t dim)");
+        return make_tensor(torch::softmax(expect_tensor("nn-softmax", args[0]), args[1].as_int()));
+    });
+    def_method("nn-log-softmax", "log-softmax", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-log-softmax: expects (t dim)");
+        return make_tensor(torch::log_softmax(expect_tensor("nn-log-softmax", args[0]), args[1].as_int()));
+    });
+    def_method("nn-softplus", "softplus", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("nn-softplus: expects 1 tensor");
+        return make_tensor(F::softplus(expect_tensor("nn-softplus", args[0])));
+    });
+
+    def("nn-linear", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) throw LispError("nn-linear: expects (input weight [bias])");
+        const auto& inp = expect_tensor("nn-linear", args[0]);
+        const auto& w = expect_tensor("nn-linear", args[1]);
+        if (args.size() == 3 && args[2].is_tensor()) {
+            return make_tensor(F::linear(inp, w, args[2].as_tensor()->tensor()));
+        }
+        return make_tensor(F::linear(inp, w));
+    });
+
+    def("nn-conv1d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 5) {
+            throw LispError("nn-conv1d: expects (input weight [bias] [stride] [padding])");
+        }
+        const auto& inp = expect_tensor("nn-conv1d", args[0]);
+        const auto& w = expect_tensor("nn-conv1d", args[1]);
+        c10::optional<torch::Tensor> bias =
+            (args.size() >= 3 && args[2].is_tensor()) ? c10::optional<torch::Tensor>(args[2].as_tensor()->tensor())
+                                                      : c10::nullopt;
+        int64_t stride = (args.size() >= 4) ? args[3].as_int() : 1;
+        int64_t padding = (args.size() == 5) ? args[4].as_int() : 0;
+        return make_tensor(torch::conv1d(inp, w, bias, {stride}, {padding}));
+    });
+
+    def("nn-conv2d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 7) {
+            throw LispError("nn-conv2d: expects (input weight [bias] [stride] [padding] [dilation] [groups])");
+        }
+        const auto& inp = expect_tensor("nn-conv2d", args[0]);
+        const auto& w = expect_tensor("nn-conv2d", args[1]);
+        c10::optional<torch::Tensor> bias =
+            (args.size() >= 3 && args[2].is_tensor()) ? c10::optional<torch::Tensor>(args[2].as_tensor()->tensor())
+                                                      : c10::nullopt;
+        auto stride = (args.size() >= 4) ? parse_int_list(args[3], "nn-conv2d stride") : std::vector<int64_t>{1, 1};
+        if (stride.size() == 1) stride.push_back(stride[0]);
+        auto padding = (args.size() >= 5) ? parse_int_list(args[4], "nn-conv2d padding") : std::vector<int64_t>{0, 0};
+        if (padding.size() == 1) padding.push_back(padding[0]);
+        auto dilation = (args.size() >= 6) ? parse_int_list(args[5], "nn-conv2d dilation") : std::vector<int64_t>{1, 1};
+        if (dilation.size() == 1) dilation.push_back(dilation[0]);
+        int64_t groups = (args.size() == 7) ? args[6].as_int() : 1;
+        return make_tensor(torch::conv2d(inp, w, bias, stride, padding, dilation, groups));
+    });
+
+    def("nn-conv3d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 7) {
+            throw LispError("nn-conv3d: expects (input weight [bias] [stride] [padding] [dilation] [groups])");
+        }
+        const auto& inp = expect_tensor("nn-conv3d", args[0]);
+        const auto& w = expect_tensor("nn-conv3d", args[1]);
+        c10::optional<torch::Tensor> bias =
+            (args.size() >= 3 && args[2].is_tensor()) ? c10::optional<torch::Tensor>(args[2].as_tensor()->tensor())
+                                                      : c10::nullopt;
+        auto stride = (args.size() >= 4) ? parse_int_list(args[3], "nn-conv3d stride") : std::vector<int64_t>{1, 1, 1};
+        if (stride.size() == 1) stride = {stride[0], stride[0], stride[0]};
+        auto padding = (args.size() >= 5) ? parse_int_list(args[4], "nn-conv3d padding") : std::vector<int64_t>{0, 0, 0};
+        if (padding.size() == 1) padding = {padding[0], padding[0], padding[0]};
+        auto dilation = (args.size() >= 6) ? parse_int_list(args[5], "nn-conv3d dilation") : std::vector<int64_t>{1, 1, 1};
+        if (dilation.size() == 1) dilation = {dilation[0], dilation[0], dilation[0]};
+        int64_t groups = (args.size() == 7) ? args[6].as_int() : 1;
+        return make_tensor(torch::conv3d(inp, w, bias, stride, padding, dilation, groups));
+    });
+
+    def("nn-conv-transpose2d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 6) {
+            throw LispError("nn-conv-transpose2d: expects (input weight [bias] [stride] [padding] [output-padding])");
+        }
+        const auto& inp = expect_tensor("nn-conv-transpose2d", args[0]);
+        const auto& w = expect_tensor("nn-conv-transpose2d", args[1]);
+        c10::optional<torch::Tensor> bias =
+            (args.size() >= 3 && args[2].is_tensor()) ? c10::optional<torch::Tensor>(args[2].as_tensor()->tensor())
+                                                      : c10::nullopt;
+        auto stride = (args.size() >= 4) ? parse_int_list(args[3], "nn-conv-transpose2d stride") : std::vector<int64_t>{1, 1};
+        if (stride.size() == 1) stride.push_back(stride[0]);
+        auto padding = (args.size() >= 5) ? parse_int_list(args[4], "nn-conv-transpose2d padding") : std::vector<int64_t>{0, 0};
+        if (padding.size() == 1) padding.push_back(padding[0]);
+        auto out_pad = (args.size() == 6) ? parse_int_list(args[5], "nn-conv-transpose2d output-padding") : std::vector<int64_t>{0, 0};
+        if (out_pad.size() == 1) out_pad.push_back(out_pad[0]);
+        return make_tensor(torch::conv_transpose2d(inp, w, bias, stride, padding, out_pad));
+    });
+
+    def("nn-max-pool1d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) {
+            throw LispError("nn-max-pool1d: expects (input kernel-size [stride] [padding])");
+        }
+        int64_t ks = args[1].as_int();
+        int64_t st = (args.size() >= 3) ? args[2].as_int() : ks;
+        int64_t pd = (args.size() == 4) ? args[3].as_int() : 0;
+        return make_tensor(torch::max_pool1d(expect_tensor("nn-max-pool1d", args[0]), {ks}, {st}, {pd}));
+    });
+
+    def("nn-avg-pool1d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) {
+            throw LispError("nn-avg-pool1d: expects (input kernel-size [stride] [padding])");
+        }
+        int64_t ks = args[1].as_int();
+        int64_t st = (args.size() >= 3) ? args[2].as_int() : ks;
+        int64_t pd = (args.size() == 4) ? args[3].as_int() : 0;
+        return make_tensor(torch::avg_pool1d(expect_tensor("nn-avg-pool1d", args[0]), {ks}, {st}, {pd}));
+    });
+
+    def("nn-max-pool2d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) {
+            throw LispError("nn-max-pool2d: expects (input kernel-size [stride] [padding])");
+        }
+        auto ks = parse_int_list(args[1], "nn-max-pool2d");
+        if (ks.size() == 1) ks.push_back(ks[0]);
+        auto stride = (args.size() >= 3) ? parse_int_list(args[2], "nn-max-pool2d") : ks;
+        if (stride.size() == 1) stride.push_back(stride[0]);
+        auto pad = (args.size() == 4) ? parse_int_list(args[3], "nn-max-pool2d") : std::vector<int64_t>{0, 0};
+        if (pad.size() == 1) pad.push_back(pad[0]);
+        return make_tensor(torch::max_pool2d(expect_tensor("nn-max-pool2d", args[0]), ks, stride, pad));
+    });
+
+    def("nn-max-pool3d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) {
+            throw LispError("nn-max-pool3d: expects (input kernel-size [stride] [padding])");
+        }
+        auto ks = parse_int_list(args[1], "nn-max-pool3d");
+        if (ks.size() == 1) ks = {ks[0], ks[0], ks[0]};
+        auto stride = (args.size() >= 3) ? parse_int_list(args[2], "nn-max-pool3d") : ks;
+        if (stride.size() == 1) stride = {stride[0], stride[0], stride[0]};
+        auto pad = (args.size() == 4) ? parse_int_list(args[3], "nn-max-pool3d") : std::vector<int64_t>{0, 0, 0};
+        if (pad.size() == 1) pad = {pad[0], pad[0], pad[0]};
+        return make_tensor(torch::max_pool3d(expect_tensor("nn-max-pool3d", args[0]), ks, stride, pad));
+    });
+
+    def("nn-avg-pool3d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) {
+            throw LispError("nn-avg-pool3d: expects (input kernel-size [stride] [padding])");
+        }
+        auto ks = parse_int_list(args[1], "nn-avg-pool3d");
+        if (ks.size() == 1) ks = {ks[0], ks[0], ks[0]};
+        auto stride = (args.size() >= 3) ? parse_int_list(args[2], "nn-avg-pool3d") : ks;
+        if (stride.size() == 1) stride = {stride[0], stride[0], stride[0]};
+        auto pad = (args.size() == 4) ? parse_int_list(args[3], "nn-avg-pool3d") : std::vector<int64_t>{0, 0, 0};
+        if (pad.size() == 1) pad = {pad[0], pad[0], pad[0]};
+        return make_tensor(torch::avg_pool3d(expect_tensor("nn-avg-pool3d", args[0]), ks, stride, pad));
+    });
+
+    def("nn-group-norm", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 5) {
+            throw LispError("nn-group-norm: expects (input num-groups [weight] [bias] [eps])");
+        }
+        const auto& inp = expect_tensor("nn-group-norm", args[0]);
+        int64_t ng = args[1].as_int();
+        c10::optional<torch::Tensor> w =
+            (args.size() >= 3 && args[2].is_tensor()) ? c10::optional<torch::Tensor>(args[2].as_tensor()->tensor()) : c10::nullopt;
+        c10::optional<torch::Tensor> b =
+            (args.size() >= 4 && args[3].is_tensor()) ? c10::optional<torch::Tensor>(args[3].as_tensor()->tensor()) : c10::nullopt;
+        double eps = (args.size() == 5) ? args[4].as_number() : 1e-5;
+        return make_tensor(torch::group_norm(inp, ng, w, b, eps));
+    });
+
+    def("nn-avg-pool2d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) {
+            throw LispError("nn-avg-pool2d: expects (input kernel-size [stride] [padding])");
+        }
+        auto ks = parse_int_list(args[1], "nn-avg-pool2d");
+        if (ks.size() == 1) ks.push_back(ks[0]);
+        auto stride = (args.size() >= 3) ? parse_int_list(args[2], "nn-avg-pool2d") : ks;
+        if (stride.size() == 1) stride.push_back(stride[0]);
+        auto pad = (args.size() == 4) ? parse_int_list(args[3], "nn-avg-pool2d") : std::vector<int64_t>{0, 0};
+        if (pad.size() == 1) pad.push_back(pad[0]);
+        return make_tensor(torch::avg_pool2d(expect_tensor("nn-avg-pool2d", args[0]), ks, stride, pad));
+    });
+
+    def("nn-adaptive-avg-pool2d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-adaptive-avg-pool2d: expects (input output-size)");
+        auto os = parse_int_list(args[1], "nn-adaptive-avg-pool2d");
+        if (os.size() == 1) os.push_back(os[0]);
+        return make_tensor(torch::adaptive_avg_pool2d(expect_tensor("nn-adaptive-avg-pool2d", args[0]), os));
+    });
+
+    def("nn-layer-norm", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 5) {
+            throw LispError("nn-layer-norm: expects (input normalized-shape [weight] [bias] [eps])");
+        }
+        auto shape = parse_int_list(args[1], "nn-layer-norm");
+        c10::optional<torch::Tensor> w =
+            (args.size() >= 3 && args[2].is_tensor()) ? c10::optional<torch::Tensor>(args[2].as_tensor()->tensor()) : c10::nullopt;
+        c10::optional<torch::Tensor> b =
+            (args.size() >= 4 && args[3].is_tensor()) ? c10::optional<torch::Tensor>(args[3].as_tensor()->tensor()) : c10::nullopt;
+        double eps = (args.size() == 5) ? args[4].as_number() : 1e-5;
+        return make_tensor(torch::layer_norm(expect_tensor("nn-layer-norm", args[0]), shape, w, b, eps));
+    });
+
+    def("nn-batch-norm", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 3 || args.size() > 8) {
+            throw LispError("nn-batch-norm: expects (input running-mean running-var [weight] [bias] [training?] [momentum] [eps])");
+        }
+        const auto& inp = expect_tensor("nn-batch-norm", args[0]);
+        c10::optional<torch::Tensor> rm = args[1].is_tensor() ? c10::optional<torch::Tensor>(args[1].as_tensor()->tensor()) : c10::nullopt;
+        c10::optional<torch::Tensor> rv = args[2].is_tensor() ? c10::optional<torch::Tensor>(args[2].as_tensor()->tensor()) : c10::nullopt;
+        c10::optional<torch::Tensor> w = (args.size() >= 4 && args[3].is_tensor()) ? c10::optional<torch::Tensor>(args[3].as_tensor()->tensor()) : c10::nullopt;
+        c10::optional<torch::Tensor> b = (args.size() >= 5 && args[4].is_tensor()) ? c10::optional<torch::Tensor>(args[4].as_tensor()->tensor()) : c10::nullopt;
+        bool training = (args.size() >= 6) ? args[5].is_truthy() : false;
+        double momentum = (args.size() >= 7) ? args[6].as_number() : 0.1;
+        double eps = (args.size() == 8) ? args[7].as_number() : 1e-5;
+        return make_tensor(torch::batch_norm(inp, w, b, rm, rv, training, momentum, eps, true));
+    });
+
+    def("nn-dropout", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 3) throw LispError("nn-dropout: expects (input [p] [training?])");
+        double p = (args.size() >= 2) ? args[1].as_number() : 0.5;
+        bool training = (args.size() == 3) ? args[2].is_truthy() : true;
+        return make_tensor(torch::dropout(expect_tensor("nn-dropout", args[0]), p, training));
+    });
+
+    def("nn-embedding", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-embedding: expects (indices weight)");
+        return make_tensor(torch::embedding(expect_tensor("nn-embedding", args[1]),
+                                            expect_tensor("nn-embedding", args[0])));
+    });
+
+    def("nn-scaled-dot-product-attention", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 3 || args.size() > 5) {
+            throw LispError("nn-scaled-dot-product-attention: expects (q k v [attn-mask] [is-causal?])");
+        }
+        c10::optional<torch::Tensor> mask =
+            (args.size() >= 4 && args[3].is_tensor()) ? c10::optional<torch::Tensor>(args[3].as_tensor()->tensor()) : c10::nullopt;
+        bool causal = (args.size() == 5) ? args[4].is_truthy() : false;
+        return make_tensor(at::scaled_dot_product_attention(
+            expect_tensor("nn-scaled-dot-product-attention", args[0]),
+            expect_tensor("nn-scaled-dot-product-attention", args[1]),
+            expect_tensor("nn-scaled-dot-product-attention", args[2]),
+            mask, 0.0, causal));
+    });
+
+    def("nn-pad", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) throw LispError("nn-pad: expects (input pad-list [value])");
+        auto pad = parse_int_list(args[1], "nn-pad");
+        double val = (args.size() == 3) ? args[2].as_number() : 0.0;
+        return make_tensor(torch::constant_pad_nd(expect_tensor("nn-pad", args[0]), pad, val));
+    });
+
+    // Losses
+    def("nn-mse-loss", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-mse-loss: expects (input target)");
+        return make_tensor(F::mse_loss(expect_tensor("nn-mse-loss", args[0]),
+                                       expect_tensor("nn-mse-loss", args[1])));
+    });
+    def("nn-l1-loss", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-l1-loss: expects (input target)");
+        return make_tensor(F::l1_loss(expect_tensor("nn-l1-loss", args[0]),
+                                      expect_tensor("nn-l1-loss", args[1])));
+    });
+    def("nn-smooth-l1-loss", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-smooth-l1-loss: expects (input target)");
+        return make_tensor(F::smooth_l1_loss(expect_tensor("nn-smooth-l1-loss", args[0]),
+                                             expect_tensor("nn-smooth-l1-loss", args[1])));
+    });
+    def("nn-cross-entropy", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-cross-entropy: expects (logits target)");
+        return make_tensor(F::cross_entropy(expect_tensor("nn-cross-entropy", args[0]),
+                                            expect_tensor("nn-cross-entropy", args[1])));
+    });
+    def("nn-nll-loss", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-nll-loss: expects (log-probs target)");
+        return make_tensor(F::nll_loss(expect_tensor("nn-nll-loss", args[0]),
+                                       expect_tensor("nn-nll-loss", args[1])));
+    });
+    def("nn-bce-loss", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-bce-loss: expects (input target)");
+        return make_tensor(F::binary_cross_entropy(expect_tensor("nn-bce-loss", args[0]),
+                                                   expect_tensor("nn-bce-loss", args[1])));
+    });
+    def("nn-bce-with-logits-loss", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-bce-with-logits-loss: expects (logits target)");
+        return make_tensor(F::binary_cross_entropy_with_logits(
+            expect_tensor("nn-bce-with-logits-loss", args[0]),
+            expect_tensor("nn-bce-with-logits-loss", args[1])));
+    });
+    def("nn-kl-div-loss", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("nn-kl-div-loss: expects (input target)");
+        return make_tensor(F::kl_div(expect_tensor("nn-kl-div-loss", args[0]),
+                                     expect_tensor("nn-kl-div-loss", args[1]),
+                                     F::KLDivFuncOptions().reduction(torch::kBatchMean)));
+    });
+    def("nn-cosine-similarity", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) throw LispError("nn-cosine-similarity: expects (x1 x2 [dim])");
+        int64_t dim = (args.size() == 3) ? args[2].as_int() : 1;
+        return make_tensor(torch::cosine_similarity(expect_tensor("nn-cosine-similarity", args[0]),
+                                                    expect_tensor("nn-cosine-similarity", args[1]), dim));
+    });
+
+    // ==================== 11. Autograd ====================
+    def_method("tensor-requires-grad!", "requires-grad!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-requires-grad!: expects (t bool)");
+        args[0].as_tensor()->tensor_mut().set_requires_grad(args[1].is_truthy());
+        return args[0];
+    });
+    def_method("tensor-backward!", "backward!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 3) {
+            throw LispError("tensor-backward!: expects (t [grad-tensor] [retain-graph?])");
+        }
+        auto& t = args[0].as_tensor()->tensor_mut();
+        torch::Tensor grad = (args.size() >= 2 && args[1].is_tensor()) ? args[1].as_tensor()->tensor() : torch::Tensor();
+        bool retain = (args.size() == 3) ? args[2].is_truthy() : false;
+        t.backward(grad, retain);
+        return Val::make_void();
+    });
+    def_method("tensor-grad", "grad", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-grad: expects 1 tensor");
+        const auto& g = expect_tensor("tensor-grad", args[0]).grad();
+        if (!g.defined()) return Val::nil();
+        return make_tensor(g);
+    });
+    def_method("tensor-zero-grad!", "zero-grad!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-zero-grad!: expects 1 tensor");
+        auto& g = args[0].as_tensor()->tensor_mut().mutable_grad();
+        if (g.defined()) g.zero_();
+        return Val::make_void();
+    });
+    def_method("tensor-retain-grad!", "retain-grad!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-retain-grad!: expects 1 tensor");
+        args[0].as_tensor()->tensor_mut().retain_grad();
+        return args[0];
+    });
+    def_method("tensor-grad-fn?", "grad-fn?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-grad-fn?: expects 1 tensor");
+        return Val::make_bool(expect_tensor("tensor-grad-fn?", args[0]).grad_fn() != nullptr);
+    });
+
+    def("with-no-grad", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        if (args.size() != 1) throw LispError("with-no-grad: expects 1 thunk procedure");
+        torch::NoGradGuard guard;
+        return apply_proc(args[0], {}, call_env);
+    });
+
+    def("autograd-grad", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 5) {
+            throw LispError("autograd-grad: expects (outputs inputs [grad-outputs] [retain-graph?] [create-graph?])");
+        }
+        auto to_tvec = [](const Val& v, const char* ctx) -> std::vector<torch::Tensor> {
+            if (v.is_tensor()) return {v.as_tensor()->tensor()};
+            auto items = list_to_vec(v, ctx);
+            std::vector<torch::Tensor> out;
+            for (const auto& it : items) out.push_back(expect_tensor(ctx, it));
+            return out;
+        };
+        auto outputs = to_tvec(args[0], "autograd-grad outputs");
+        auto inputs = to_tvec(args[1], "autograd-grad inputs");
+        std::vector<torch::Tensor> grad_outputs;
+        if (args.size() >= 3 && !args[2].is_nil() && !(args[2].is_bool() && !args[2].as_bool())) {
+            grad_outputs = to_tvec(args[2], "autograd-grad grad-outputs");
+        }
+        bool retain = (args.size() >= 4) ? args[3].is_truthy() : false;
+        bool create = (args.size() == 5) ? args[4].is_truthy() : false;
+        auto grads = torch::autograd::grad(outputs, inputs, grad_outputs, retain, create);
+        std::vector<Val> out;
+        for (auto& g : grads) out.push_back(g.defined() ? make_tensor(std::move(g)) : Val::nil());
+        return vec_to_list(out);
+    });
+
+    // ==================== 12. Optimizers ====================
+    def("optim-sgd", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) {
+            throw LispError("optim-sgd: expects (params-list lr [momentum] [weight-decay])");
+        }
+        auto pvals = list_to_vec(args[0], "optim-sgd");
+        std::vector<torch::Tensor> params;
+        for (const auto& pv : pvals) params.push_back(expect_tensor("optim-sgd", pv));
+        double lr = args[1].as_number();
+        auto opts = torch::optim::SGDOptions(lr);
+        if (args.size() >= 3) opts.momentum(args[2].as_number());
+        if (args.size() == 4) opts.weight_decay(args[3].as_number());
+        auto opt = std::make_unique<torch::optim::SGD>(params, opts);
+        return Val::adopt(new OptimizerObj("SGD", std::move(opt), std::move(pvals)));
+    });
+
+    def("optim-adam", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 6) {
+            throw LispError("optim-adam: expects (params-list lr [beta1] [beta2] [eps] [weight-decay])");
+        }
+        auto pvals = list_to_vec(args[0], "optim-adam");
+        std::vector<torch::Tensor> params;
+        for (const auto& pv : pvals) params.push_back(expect_tensor("optim-adam", pv));
+        auto opts = torch::optim::AdamOptions(args[1].as_number());
+        double b1 = (args.size() >= 3) ? args[2].as_number() : 0.9;
+        double b2 = (args.size() >= 4) ? args[3].as_number() : 0.999;
+        opts.betas(std::make_tuple(b1, b2));
+        if (args.size() >= 5) opts.eps(args[4].as_number());
+        if (args.size() == 6) opts.weight_decay(args[5].as_number());
+        auto opt = std::make_unique<torch::optim::Adam>(params, opts);
+        return Val::adopt(new OptimizerObj("Adam", std::move(opt), std::move(pvals)));
+    });
+
+    def("optim-adamw", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 6) {
+            throw LispError("optim-adamw: expects (params-list lr [beta1] [beta2] [eps] [weight-decay])");
+        }
+        auto pvals = list_to_vec(args[0], "optim-adamw");
+        std::vector<torch::Tensor> params;
+        for (const auto& pv : pvals) params.push_back(expect_tensor("optim-adamw", pv));
+        auto opts = torch::optim::AdamWOptions(args[1].as_number());
+        double b1 = (args.size() >= 3) ? args[2].as_number() : 0.9;
+        double b2 = (args.size() >= 4) ? args[3].as_number() : 0.999;
+        opts.betas(std::make_tuple(b1, b2));
+        if (args.size() >= 5) opts.eps(args[4].as_number());
+        if (args.size() == 6) opts.weight_decay(args[5].as_number());
+        auto opt = std::make_unique<torch::optim::AdamW>(params, opts);
+        return Val::adopt(new OptimizerObj("AdamW", std::move(opt), std::move(pvals)));
+    });
+
+    def("optim-step!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("optim-step!: expects 1 optimizer");
+        args[0].as_optimizer()->opt()->step();
+        return Val::make_void();
+    });
+    def("optim-zero-grad!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("optim-zero-grad!: expects 1 optimizer");
+        args[0].as_optimizer()->opt()->zero_grad();
+        return Val::make_void();
+    });
+    def("optim-lr", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("optim-lr: expects 1 optimizer");
+        return Val::make_float(optim_get_lr_impl(args[0].as_optimizer()));
+    });
+    def("optim-set-lr!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("optim-set-lr!: expects (opt lr)");
+        optim_set_lr_impl(args[0].as_optimizer(), args[1].as_number());
+        return Val::make_void();
+    });
+    def("optim-set-weight-decay!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("optim-set-weight-decay!: expects (opt wd)");
+        optim_set_wd_impl(args[0].as_optimizer(), args[1].as_number());
+        return Val::make_void();
+    });
+    def("optim-set-momentum!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("optim-set-momentum!: expects (opt momentum)");
+        optim_set_momentum_impl(args[0].as_optimizer(), args[1].as_number());
+        return Val::make_void();
+    });
+
+    // ==================== 13. Serialization & Runtime Info ====================
+    def("tensor-save", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-save: expects (tensor path)");
+        torch::save(expect_tensor("tensor-save", args[0]), args[1].as_string()->value());
+        return Val::make_void();
+    });
+    def("tensor-load", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-load: expects (path)");
+        torch::Tensor t;
+        torch::load(t, args[0].as_string()->value());
+        return make_tensor(std::move(t));
+    });
+    def("torch-version", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-version: expects 0 args");
+        return make_string(TORCH_VERSION);
+    });
+    def("torch-config", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-config: expects 0 args");
+        return make_string(torch::show_config());
+    });
+    def("torch-cuda-available?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-cuda-available?: expects 0 args");
+        return Val::make_bool(torch::cuda::is_available());
+    });
+    def("torch-cuda-device-count", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-cuda-device-count: expects 0 args");
+        return Val::make_int(static_cast<int64_t>(torch::cuda::device_count()));
+    });
+    def("torch-cuda-synchronize!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-cuda-synchronize!: expects 0 args");
+        if (torch::cuda::is_available()) torch::cuda::synchronize();
+        return Val::make_void();
+    });
+    def("torch-xpu-available?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-xpu-available?: expects 0 args");
+        return Val::make_bool(torch::xpu::is_available());
+    });
+    def("torch-xpu-device-count", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-xpu-device-count: expects 0 args");
+        return Val::make_int(static_cast<int64_t>(torch::xpu::device_count()));
+    });
+    def("torch-xpu-synchronize!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() > 1) throw LispError("torch-xpu-synchronize!: expects 0 or 1 integer device index");
+        int64_t idx = args.empty() ? 0 : args[0].as_int();
+        if (torch::xpu::is_available()) torch::xpu::synchronize(idx);
+        return Val::make_void();
+    });
+    def("torch-mkldnn-available?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-mkldnn-available?: expects 0 args");
+        return Val::make_bool(at::hasMKLDNN());
+    });
+    def("torch-openmp-available?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-openmp-available?: expects 0 args");
+        return Val::make_bool(at::hasOpenMP());
+    });
+    def("torch-devices", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-devices: expects 0 args");
+        std::vector<Val> devs;
+        devs.push_back(make_symbol("cpu"));
+        if (torch::cuda::is_available()) devs.push_back(make_symbol("cuda"));
+        if (torch::xpu::is_available()) devs.push_back(make_symbol("xpu"));
+        return vec_to_list(devs);
+    });
+    def("torch-default-device", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-default-device: expects 0 args");
+        if (torch::cuda::is_available()) return make_symbol("cuda");
+        if (torch::xpu::is_available()) return make_symbol("xpu");
+        return make_symbol("cpu");
+    });
+    def("torch-num-threads", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-num-threads: expects 0 args");
+        return Val::make_int(torch::get_num_threads());
+    });
+    def("torch-set-num-threads!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("torch-set-num-threads!: expects 1 integer");
+        torch::set_num_threads(static_cast<int>(args[0].as_int()));
+        return Val::make_void();
+    });
+}
+
+}  // namespace litorch
