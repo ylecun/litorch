@@ -17,6 +17,7 @@
 ;;                     TransformerBlock, TransformerEncoderBlock
 ;;   tokenizer.scm   — Tokenizer, CharTokenizer, WordTokenizer
 ;;   models.scm      — LeNet5, ResBlock2d, GPT (GPT2)
+;;   ebm.scm         — EBM, LatentEBM, JointEmbeddingEBM, and canonical energy losses
 ;;   train.scm       — DataLoader, Trainer, CosineLRScheduler, clip-grad-norm!,
 ;;                     classification-accuracy, evaluate-classifier
 
@@ -28,4 +29,5 @@
 (load "lib/nnlib/attention.scm")
 (load "lib/nnlib/tokenizer.scm")
 (load "lib/nnlib/models.scm")
+(load "lib/nnlib/ebm.scm")
 (load "lib/nnlib/train.scm")

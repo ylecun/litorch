@@ -160,7 +160,47 @@
 (define loaded (tensor-load "/tmp/litorch_test_tensor.pt"))
 (assert-equal (tensor-equal? orig loaded) #t "tensor-save / tensor-load round-trip")
 
-;; 11. PyTorch runtime errors caught cleanly by Lisp try/catch
+;; 11. PyTorch / NumPy `[...]` bracket slicing & in-place assignment
+(let* ((m ((tensor-arange 0 24 'dtype 'int64) 'reshape '(6 4)))
+       (v (tensor-arange 0 10 'dtype 'int64)))
+  ;; Basic 1D & 2D range slices
+  (assert-equal ((m [2:5, :]) 'shape) '(3 4) "m[2:5, :] shape")
+  (assert-equal ((m [2:5, :]) '->list) '((8 9 10 11) (12 13 14 15) (16 17 18 19)) "m[2:5, :] values")
+  (assert-equal ((m [1:4, 1:3]) '->list) '((5 6) (9 10) (13 14)) "m[1:4, 1:3]")
+  (assert-equal ((m [:, 0:4:2]) '->list) '((0 2) (4 6) (8 10) (12 14) (16 18) (20 22)) "m[:, 0:4:2] step")
+  (assert-equal ((m [2:5 :]) '->list) ((m [2:5, :]) '->list) "space-separated m[2:5 :]")
+  ;; Open bounds & single indices & negative indices
+  (assert-equal ((v [:4]) '->list) '(0 1 2 3) "v[:4]")
+  (assert-equal ((v [7:]) '->list) '(7 8 9) "v[7:]")
+  (assert-equal ((m [0, 3]) 'item) 3 "m[0, 3]")
+  (assert-equal ((m [-1, -1]) 'item) 23 "m[-1, -1]")
+  ;; Negative steps (NumPy reverse / strided reverse)
+  (assert-equal ((v [::-1]) '->list) '(9 8 7 6 5 4 3 2 1 0) "v[::-1]")
+  (assert-equal ((v [::-2]) '->list) '(9 7 5 3 1) "v[::-2]")
+  (assert-equal ((v [6:1:-2]) '->list) '(6 4 2) "v[6:1:-2]")
+  (assert-equal ((m [::-1, -1]) '->list) '(23 19 15 11 7 3) "m[::-1, -1]")
+  ;; Ellipsis (...) and axis insertion (None)
+  (let ((t3 ((tensor-arange 0 24 'dtype 'int64) 'reshape '(2 3 4))))
+    (assert-equal ((t3 [..., -1]) 'shape) '(2 3) "t3[..., -1] shape")
+    (assert-equal ((t3 [1, ..., 2]) '->list) '(14 18 22) "t3[1, ..., 2]")
+    (assert-equal ((m [:, None, :]) 'shape) '(6 1 4) "m[:, None, :] unsqueeze"))
+  ;; Dynamic variables & arbitrary expressions inside [...] (also inside VM functions!)
+  (define (dyn-slice mat r0 r1 c)
+    (mat [r0:(+ r1 1), c]))
+  (assert-equal ((dyn-slice m 1 3 2) '->list) '(6 10 14) "dynamic variables & exprs in [...] inside VM fn")
+  ;; Boolean mask & integer index tensor
+  (assert-equal ((v [(v 'gt 6)]) '->list) '(7 8 9) "boolean mask v[(v 'gt 6)]")
+  (let ((idx (tensor '(5 1 3) 'dtype 'int64)))
+    (assert-equal ((m [idx, 0]) '->list) '(20 4 12) "index tensor m[idx, 0]"))
+  ;; In-place slice assignment: (t [...] val)
+  (let ((w (tensor-zeros '(4 4))))
+    (w [1:3, 1:3] 5.0)
+    (assert-equal ((w [1, 1]) 'item) 5.0 "in-place scalar slice assignment")
+    (assert-equal ((w [0, 0]) 'item) 0.0 "outside slice untouched")
+    (w [0, 0:2] (tensor '(7.0 8.0)))
+    (assert-equal ((w [0, :2]) '->list) '(7.0 8.0) "in-place tensor slice assignment")))
+
+;; 12. PyTorch runtime errors caught cleanly by Lisp try/catch
 (assert-equal
   (try (tensor-matmul (tensor-zeros '(2 3)) (tensor-zeros '(4 5)))
        (catch err (string? err)))

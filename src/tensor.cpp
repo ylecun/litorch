@@ -326,11 +326,179 @@ bool TensorObj::equal_to(const HeapObject* other) const {
     return torch::equal(tensor_, o);
 }
 
+// ---------------- PyTorch / NumPy `[...]` Slice Indexing ----------------
+
+static bool is_slice_spec(const Val& v) {
+    static SymbolObj* sym_slice_spec = intern_symbol("%slice-spec");
+    return v.is_cons() && v.as_cons()->car().is_symbol() &&
+           v.as_cons()->car().as_symbol() == sym_slice_spec;
+}
+
+static bool is_unset_bound(const Val& v) {
+    return v.is_nil() || (v.is_bool() && !v.as_bool());
+}
+
+static Val tensor_apply_slice_spec(TensorObj* tensor_obj, const Val& spec_val, const Val* rhs) {
+    static SymbolObj* sym_slice = intern_symbol("slice");
+    static SymbolObj* sym_ellipsis = intern_symbol("...");
+    static SymbolObj* sym_None = intern_symbol("None");
+    static SymbolObj* sym_none = intern_symbol("none");
+
+    auto items = list_to_vec(spec_val.as_cons()->cdr(), "tensor slice");
+    if (items.empty()) {
+        if (rhs) {
+            torch::Tensor& t = tensor_obj->tensor_mut();
+            if (rhs->is_tensor()) t.copy_(rhs->as_tensor()->tensor());
+            else t.fill_(rhs->as_number());
+            return Val::make_void();
+        }
+        return make_tensor(tensor_obj->tensor());
+    }
+
+    const torch::Tensor& base_t = tensor_obj->tensor();
+    const int64_t ndim = base_t.dim();
+
+    // Count how many source dimensions are explicitly consumed so Ellipsis (`...`) can
+    // map exact dimension indices for negative-step slices.
+    int64_t consumed = 0;
+    int ellipsis_count = 0;
+    for (const auto& it : items) {
+        if (it.is_symbol()) {
+            SymbolObj* s = it.as_symbol();
+            if (s == sym_ellipsis) {
+                ++ellipsis_count;
+            } else if (s == sym_None || s == sym_none) {
+                // inserts a new axis, consumes 0 source dims
+            } else {
+                ++consumed;
+            }
+        } else if (it.is_tensor() && it.as_tensor()->tensor().scalar_type() == torch::kBool) {
+            consumed += it.as_tensor()->tensor().dim();
+        } else {
+            ++consumed;
+        }
+    }
+    if (ellipsis_count > 1) {
+        throw LispError("tensor slice: at most one '...' ellipsis is allowed");
+    }
+    int64_t ellipsis_dims = (ellipsis_count == 1) ? std::max<int64_t>(0, ndim - consumed) : 0;
+
+    std::vector<torch::indexing::TensorIndex> indices;
+    indices.reserve(items.size());
+    std::vector<int64_t> flip_dims;
+    int64_t cur_dim = 0;
+
+    for (const auto& it : items) {
+        if (it.is_int()) {
+            indices.emplace_back(it.as_int());
+            ++cur_dim;
+        } else if (it.is_bool()) {
+            indices.emplace_back(it.as_bool());
+            ++cur_dim;
+        } else if (it.is_tensor()) {
+            const torch::Tensor& idx_t = it.as_tensor()->tensor();
+            indices.emplace_back(idx_t);
+            cur_dim += (idx_t.scalar_type() == torch::kBool) ? idx_t.dim() : 1;
+        } else if (it.is_symbol()) {
+            SymbolObj* s = it.as_symbol();
+            if (s == sym_ellipsis) {
+                indices.emplace_back(torch::indexing::Ellipsis);
+                cur_dim += ellipsis_dims;
+            } else if (s == sym_None || s == sym_none) {
+                indices.emplace_back(torch::indexing::None);
+            } else {
+                throw LispError("tensor slice: unexpected symbol '" + s->name() + "'");
+            }
+        } else if (it.is_cons() && it.as_cons()->car().is_symbol() &&
+                   it.as_cons()->car().as_symbol() == sym_slice) {
+            auto parts = list_to_vec(it.as_cons()->cdr(), "slice");
+            if (parts.size() != 3) {
+                throw LispError("tensor slice: malformed slice descriptor");
+            }
+            bool has_start = !is_unset_bound(parts[0]);
+            bool has_end = !is_unset_bound(parts[1]);
+            bool has_step = !is_unset_bound(parts[2]);
+            int64_t step = has_step ? parts[2].as_int() : 1;
+            if (step == 0) {
+                throw LispError("tensor slice: step cannot be 0");
+            }
+            if (step > 0) {
+                c10::optional<int64_t> s_opt = has_start ? c10::optional<int64_t>(parts[0].as_int()) : c10::nullopt;
+                c10::optional<int64_t> e_opt = has_end ? c10::optional<int64_t>(parts[1].as_int()) : c10::nullopt;
+                indices.emplace_back(torch::indexing::Slice(s_opt, e_opt, step));
+            } else {
+                // Negative step (NumPy-compatible, e.g. [::-1], [5:1:-2]): flip dim then apply positive slice
+                if (cur_dim >= ndim) {
+                    throw LispError("tensor slice: too many indices for tensor of dimension " + std::to_string(ndim));
+                }
+                int64_t N = base_t.size(cur_dim);
+                int64_t s = has_start ? parts[0].as_int() : (N - 1);
+                int64_t e = has_end ? parts[1].as_int() : (-1);
+                if (has_start) {
+                    if (s < 0) s += N;
+                    if (s >= N) s = N - 1;
+                    if (s < -1) s = -1;
+                }
+                if (has_end) {
+                    if (e < 0) e += N;
+                    if (e >= N) e = N - 1;
+                    if (e < -1) e = -1;
+                }
+                flip_dims.push_back(cur_dim);
+                int64_t fs = (N - 1) - s;
+                int64_t fe = (N - 1) - e;
+                if (fs < 0) fs = 0;
+                if (fs > N) fs = N;
+                if (fe < 0) fe = 0;
+                if (fe > N) fe = N;
+                if (fs >= fe) {
+                    indices.emplace_back(torch::indexing::Slice(0, 0, 1));
+                } else {
+                    indices.emplace_back(torch::indexing::Slice(fs, fe, -step));
+                }
+            }
+            ++cur_dim;
+        } else {
+            throw LispError("tensor slice: unsupported index element of type " + it.type_name());
+        }
+    }
+
+    try {
+        if (rhs) {
+            if (!flip_dims.empty()) {
+                throw LispError("tensor slice assignment: negative step is not supported for in-place assignment");
+            }
+            torch::Tensor& t_mut = tensor_obj->tensor_mut();
+            if (rhs->is_tensor()) {
+                t_mut.index_put_(indices, rhs->as_tensor()->tensor());
+            } else if (rhs->is_bool()) {
+                t_mut.index_put_(indices, rhs->as_bool());
+            } else {
+                t_mut.index_put_(indices, rhs->as_number());
+            }
+            return Val::make_void();
+        }
+        torch::Tensor src = flip_dims.empty() ? base_t : base_t.flip(flip_dims);
+        return make_tensor(src.index(indices));
+    } catch (const LispError&) {
+        throw;
+    } catch (const c10::Error& e) {
+        throw LispError(std::string("tensor slice: PyTorch error: ") + e.what_without_backtrace());
+    }
+}
+
 // ---------------- OOP Method Dispatch ----------------
 
 Val tensor_dispatch(TensorObj* tensor, const std::vector<Val>& args) {
     if (args.empty()) {
-        throw LispError("tensor method call: expected method name symbol, e.g. (t 'shape)");
+        throw LispError("tensor method call: expected method name symbol or [...] slice, e.g. (t 'shape) or (t [2:6, :])");
+    }
+    // PyTorch / NumPy bracket slicing: (t [2:6, :]) or in-place assignment (t [2:6, :] rhs)
+    if (is_slice_spec(args[0])) {
+        if (args.size() > 2) {
+            throw LispError("tensor slice: expects (t [...]) or (t [...] rhs-val)");
+        }
+        return tensor_apply_slice_spec(tensor, args[0], (args.size() == 2) ? &args[1] : nullptr);
     }
     std::string method = sym_or_str(args[0], "tensor method");
     if (method == "methods") {
@@ -1666,6 +1834,12 @@ void register_tensor(EnvObj* env) {
     def("with-no-grad", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
         if (args.size() != 1) throw LispError("with-no-grad: expects 1 thunk procedure");
         torch::NoGradGuard guard;
+        return apply_proc(args[0], {}, call_env);
+    });
+
+    def("with-enable-grad", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        if (args.size() != 1) throw LispError("with-enable-grad: expects 1 thunk procedure");
+        torch::AutoGradMode guard(true);
         return apply_proc(args[0], {}, call_env);
     });
 

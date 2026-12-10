@@ -150,4 +150,81 @@
 (assert-equal (import "custom_mod") #f "import aliases libload (already loaded)")
 (shell-exec "rm -rf /tmp/litorch_lp_test /tmp/litorch_lp_extra")
 
+;; Lush-style `for`, `for*`, `while`, and `repeat` loops
+(let ((xs '()))
+  (define r (for (i 1 5) (set! xs (cons i xs)) (* i 10)))
+  (assert-equal (reverse xs) '(1 2 3 4 5) "for inclusive default step 1")
+  (assert-equal r 50 "for returns last iteration value"))
+
+(assert-equal (for (i 5 1) i) '() "for 0 iterations returns ()")
+
+(let ((xs '()))
+  (define r (for (i 0 10 2) (set! xs (cons i xs)) i))
+  (assert-equal (reverse xs) '(0 2 4 6 8 10) "for positive step inclusive")
+  (assert-equal r 10 "for positive step return value"))
+
+(let ((xs '()))
+  (define r (for (i 5 1 -1) (set! xs (cons i xs)) i))
+  (assert-equal (reverse xs) '(5 4 3 2 1) "for negative step inclusive")
+  (assert-equal r 1 "for negative step return value"))
+
+(let ((xs '()))
+  (for (x 0.0 1.0 0.25) (set! xs (cons x xs)))
+  (assert-equal (reverse xs) '(0.0 0.25 0.5 0.75 1.0) "for supports float step"))
+
+(let ((xs '()))
+  (define r (for* (i 0 5) (set! xs (cons i xs)) i))
+  (assert-equal (reverse xs) '(0 1 2 3 4) "for* exclusive default step")
+  (assert-equal r 4 "for* return value"))
+
+(let ((xs '()))
+  (for* (i 5 0 -2) (set! xs (cons i xs)))
+  (assert-equal (reverse xs) '(5 3 1) "for* exclusive negative step"))
+
+(assert-equal (for* (i 5 5) i) '() "for* 0 iterations returns ()")
+
+;; While loop (normal, 0 iterations, and return value)
+(let ((i 0) (sum 0))
+  (define r (while (< i 5) (set! i (+ i 1)) (set! sum (+ sum i)) sum))
+  (assert-equal sum 15 "while loop accumulation")
+  (assert-equal r 15 "while returns last body value"))
+(assert-equal (while #f 123) '() "while 0 iterations returns ()")
+
+;; Repeat loop
+(let ((c 0))
+  (define r (repeat 4 (set! c (+ c 1)) (* c c)))
+  (assert-equal c 4 "repeat runs n times")
+  (assert-equal r 16 "repeat returns last body value"))
+(assert-equal (repeat 0 99) '() "repeat 0 iterations returns ()")
+
+;; Hygiene, nested loops, single evaluation of end/step, closures capturing loop var, and VM compilation
+(let ((end-calls 0) (step-calls 0))
+  (define (get-end)  (set! end-calls (+ end-calls 1)) 4)
+  (define (get-step) (set! step-calls (+ step-calls 1)) 2)
+  (let ((acc 0))
+    (for (i 0 (get-end) (get-step)) (set! acc (+ acc i)))
+    (assert-equal acc 6 "for evaluates end and step once")
+    (assert-equal end-calls 1 "end evaluated exactly once")
+    (assert-equal step-calls 1 "step evaluated exactly once")))
+
+(define (vm-loop-test n)
+  (let ((s 0) (k 0))
+    (for (i 1 n)
+      (for* (j 0 2)
+        (set! s (+ s i j))))
+    (while (< k n)
+      (set! k (+ k 1)))
+    (list s k)))
+(assert-equal (vm-loop-test 4) '(24 4) "nested for/for*/while inside VM-compiled function")
+
+;; Closures capturing `for` loop variable get distinct per-iteration bindings
+(let ((fns '()))
+  (for (i 1 3)
+    (set! fns (cons (lambda () i) fns)))
+  (assert-equal (map (lambda (f) (f)) (reverse fns)) '(1 2 3)
+                "closures capture distinct per-iteration for variable"))
+
+;; Step = 0 raises error
+(assert (try (begin (for (i 0 5 0) i) #f) (catch e #t)) "for step=0 throws error")
+
 (println "PASS: test_scheme.scm")

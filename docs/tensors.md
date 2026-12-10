@@ -21,12 +21,44 @@ Optimizers also support both styles: `(opt 'step!)` / `(optim-step! opt)`, `(opt
 
 ---
 
-## 2. Dtypes, Devices & Creation Options
+## 2. Dtypes, Devices, Type Conversion & Creation Options
 
 Creation functions accept optional `'key value` pairs:
-- **`'dtype`**: `'float32` (`'float`, `'f32`), `'float64` (`'double`, `'f64`), `'float16` (`'half`, `'f16`), `'bfloat16` (`'bf16`), `'int8`, `'uint8` (`'byte`), `'int16`, `'int32` (`'int`), `'int64` (`'long`), `'bool`, `'complex64` (`'c64`), `'complex128` (`'c128`).
-- **`'device`**: `'cpu`, `'cuda`, `'cuda:0`, etc.
+- **`'dtype`**: specify element type explicitly via symbol or string:
+
+  | PyTorch Dtype | Accepted Names / Aliases |
+  |---|---|
+  | `float32` | `'float32`, `'float`, `'f32` |
+  | `float64` | `'float64`, `'double`, `'f64` |
+  | `float16` | `'float16`, `'half`, `'f16` |
+  | `bfloat16` | `'bfloat16`, `'bf16` |
+  | `int8` / `uint8` | `'int8`, `'i8` / `'uint8`, `'u8`, `'byte` |
+  | `int16` / `int32` / `int64` | `'int16`, `'i16`, `'short` / `'int32`, `'i32`, `'int` / `'int64`, `'i64`, `'long` |
+  | `bool` | `'bool` |
+  | `complex64` / `complex128` | `'complex64`, `'c64` / `'complex128`, `'c128` |
+
+  When `'dtype` is omitted from `(tensor data)`, LiTorch infers: all booleans → `bool`, all integers → `int64`, any float → `float32`.
+- **`'device`**: `'cpu`, `'xpu`, `'xpu:0`, `'cuda`, `'cuda:0`, etc.
 - **`'requires-grad`**: `#t` or `#f`.
+
+### Literal Initialization & Type / Device Conversion Examples
+```scheme
+;; Specify dtype / device / requires-grad at literal initialization
+(define a (tensor '((1 2) (3 4)) 'dtype 'float32))
+(define b (tensor '((1 2) (3 4)) 'dtype 'float64 'requires-grad #t))
+(define c (tensor '(0 128 255)   'dtype 'uint8))
+(define m (tensor '(#t #f #t)    'dtype 'bool))
+
+;; Cast dtype and/or move device on an existing tensor (functional or OOP method)
+(tensor-to a 'float64)            ; or (a 'to 'float64)
+(tensor-to a 'int32)              ; or (a 'to 'int32)
+(tensor-to a 'xpu 'float16)       ; or (a 'to 'xpu 'float16)
+(tensor-to a 'cpu)                ; or (a 'to 'cpu)
+
+;; Convert between Tensor and Scheme values
+(tensor->list a)                  ; or (a '->list)  -> ((1.0 2.0) (3.0 4.0))
+(tensor-item (a [0, 1]))          ; or ((a [0, 1]) 'item) -> 2.0
+```
 
 ### Creation Functions
 | Function | Description |
@@ -57,6 +89,14 @@ Methods listed in parentheses can be called directly as `(t 'method ...)`.
 - **Inspection**: `tensor-shape` (`shape`), `tensor-size` (`size` — optional `dim`), `tensor-ndim` (`ndim`), `tensor-numel` (`numel`), `tensor-dtype` (`dtype`), `tensor-device` (`device`), `tensor-strides` (`strides`), `tensor-contiguous?` (`contiguous?`), `tensor-requires-grad?` (`requires-grad?`)
 - **Conversion & Raw Memory**: `tensor-item` (`item`), `tensor->list` (`->list`), `tensor-clone` (`clone`), `tensor-detach` (`detach`), `tensor-contiguous` (`contiguous`), `tensor-to` (`to` — `(t 'to 'float64)` or `(t 'to 'cuda 'float32)`), `tensor-data-ptr` (`data-ptr` — zero-copy `void*` pointer for C/C++ FFI)
 - **Indexing & Slicing**:
+  - **PyTorch / NumPy `[...]` bracket syntax**:
+    - `(t [2:6, :])`, `(t [1:5, 2:8])`, `(t [:, 0:10:2])`, `(t [:4])`, `(t [5:])` — range slices (also supports space-separated `(t [2:6 :])`)
+    - `(t [0, 3])`, `(t [-1, -1])` — integer & negative indexing
+    - `(t [::-1])`, `(t [6:1:-2])` — negative-step / reverse slices
+    - `(t [..., -1])`, `(t [:, None, :])` — ellipsis (`...`) and axis insertion (`None` / `none`)
+    - `(t [i:(+ j 1), k])` — dynamic variables and arbitrary Scheme expressions inside slices
+    - `(t [(t 'gt 0.5)])`, `(t [idx, :])` — boolean mask and integer index-tensor indexing
+    - `(t [1:3, 1:3] 0.0)` / `(t [0, :2] rhs)` — in-place scalar or tensor slice assignment
   - `(tensor-ref t i1 [i2 ...])` / `(t 'ref i1 ...)` — multi-dimensional indexing
   - `(tensor-set! t i1 [i2 ...] val)` / `(t 'set! i1 ... val)` — mutate element or slice
   - `(tensor-slice t dim start end [step])` / `(t 'slice ...)` (`#f`/`'()` for open bounds)

@@ -794,6 +794,18 @@ void register_builtins(EnvObj* env) {
         check_arity("read-string", args, 1);
         return read_one(args[0].as_string()->value());
     });
+    def_builtin(env, "read-all-string", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("read-all-string", args, 1);
+        const std::string& src = args[0].as_string()->value();
+        int bal = check_parens_balance(src);
+        if (bal > 0) throw LispError("read-all-string: unclosed delimiter '(' or '['");
+        if (bal < 0) throw LispError("read-all-string: unexpected closing delimiter");
+        return vec_to_list(read_all(src, "<read-all-string>"));
+    });
+    def_builtin(env, "%compile-context", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("%compile-context", args, 0);
+        return vm_current_compile_context();
+    });
     def_builtin(env, "load", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
         check_arity("load", args, 1);
         // Always evaluate loaded files into the top-level global environment so
@@ -1004,6 +1016,178 @@ void register_builtins(EnvObj* env) {
         std::string pat = expect_string_or_sym("apropos", args[0]);
         print_apropos(pat, call_env);
         return Val::make_void();
+    });
+
+    def_builtin(env, "object-info", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("object-info", args, 1);
+        const Val& v = args[0];
+        Val d = make_dict();
+        auto& m = d.as_dict()->map();
+        m["type"] = make_string(v.type_name());
+        m["repr"] = make_string(v.to_repr());
+
+        switch (v.kind()) {
+            case ValKind::VmClosure: {
+                VmClosureObj* cl = v.as_vm_closure();
+                ProtoObj* p = cl->proto();
+                m["kind"] = make_symbol("vm-closure");
+                m["name"] = make_string(p ? p->name : "");
+                m["doc"] = make_string(p ? p->doc : "");
+                m["source-file"] = make_string(p ? p->source_file : "");
+                m["is-method"] = Val::make_bool(p && p->is_method);
+                m["bytecode-len"] = Val::make_int(p ? static_cast<int64_t>(p->code.size()) : 0);
+                m["num-locals"] = Val::make_int(p ? static_cast<int64_t>(p->num_locals) : 0);
+                std::vector<Val> pvals;
+                if (p) {
+                    size_t skip = p->is_method ? 2 : 0;
+                    for (size_t i = skip; i < p->param_names.size(); ++i) {
+                        pvals.push_back(Val::borrow(p->param_names[i]));
+                    }
+                }
+                m["params"] = vec_to_list(pvals);
+                m["rest-param"] = (p && p->rest_name) ? Val::borrow(p->rest_name) : Val::make_bool(false);
+                m["body"] = p ? p->source_body : Val::nil();
+                std::vector<Val> uvals;
+                if (p) {
+                    size_t nu = std::min(cl->upvalues().size(), p->upvalue_names.size());
+                    for (size_t i = 0; i < nu; ++i) {
+                        SymbolObj* sym = p->upvalue_names[i];
+                        if (!sym) continue;
+                        Val uv = cl->upvalues()[i];
+                        if (i < p->upvalues.size() && p->upvalues[i].is_boxed && uv.is_box()) {
+                            uv = uv.as_box()->value();
+                        }
+                        uvals.push_back(make_cons(Val::borrow(sym), std::move(uv)));
+                    }
+                }
+                m["upvalues"] = vec_to_list(uvals);
+                break;
+            }
+            case ValKind::Closure: {
+                ClosureObj* cl = v.as_closure();
+                m["kind"] = make_symbol("closure");
+                m["name"] = make_string(cl->name());
+                m["doc"] = make_string(cl->doc());
+                m["source-file"] = make_string(cl->source_file());
+                std::vector<Val> pvals;
+                for (SymbolObj* ps : cl->params()) pvals.push_back(Val::borrow(ps));
+                m["params"] = vec_to_list(pvals);
+                m["rest-param"] = cl->rest_param() ? Val::borrow(cl->rest_param()) : Val::make_bool(false);
+                m["body"] = cl->body();
+                break;
+            }
+            case ValKind::Macro: {
+                MacroObj* mc = v.as_macro();
+                m["kind"] = make_symbol("macro");
+                m["name"] = make_string(mc->name());
+                m["doc"] = make_string(mc->doc());
+                m["source-file"] = make_string(mc->source_file());
+                std::vector<Val> pvals;
+                for (SymbolObj* ps : mc->params()) pvals.push_back(Val::borrow(ps));
+                m["params"] = vec_to_list(pvals);
+                m["rest-param"] = mc->rest_param() ? Val::borrow(mc->rest_param()) : Val::make_bool(false);
+                m["body"] = mc->body();
+                break;
+            }
+            case ValKind::Builtin: {
+                BuiltinObj* b = v.as_builtin();
+                m["kind"] = make_symbol("builtin");
+                m["name"] = make_string(b->name());
+                m["doc"] = make_string(b->doc());
+                break;
+            }
+            case ValKind::Class: {
+                ClassObj* cls = v.as_class();
+                m["kind"] = make_symbol("class");
+                m["name"] = make_string(cls->name());
+                m["parent"] = cls->parent() ? make_string(cls->parent()->name()) : Val::make_bool(false);
+                m["doc"] = make_string(cls->doc());
+                m["source-file"] = make_string(cls->source_file());
+
+                // Own fields with original default expression AST (if any)
+                std::vector<Val> fvals;
+                for (const auto& fs : cls->own_fields()) {
+                    if (fs.default_thunk.is_closure() && fs.default_thunk.as_closure()->body().is_cons()) {
+                        Val def_expr = fs.default_thunk.as_closure()->body().as_cons()->car();
+                        fvals.push_back(vec_to_list({Val::borrow(fs.name), Val::make_bool(true), def_expr}));
+                    } else {
+                        fvals.push_back(vec_to_list({Val::borrow(fs.name), Val::make_bool(false), Val::nil()}));
+                    }
+                }
+                m["own-fields"] = vec_to_list(fvals);
+
+                // Inherited field names
+                std::vector<Val> all_f;
+                for (const auto& fs : cls->all_fields()) all_f.push_back(Val::borrow(fs.name));
+                m["all-fields"] = vec_to_list(all_f);
+
+                // Own methods sorted alphabetically (with init first if present)
+                std::vector<std::pair<std::string, std::pair<SymbolObj*, Val>>> mlist;
+                for (const auto& kv : cls->own_methods()) {
+                    mlist.push_back({kv.first->name(), {kv.first, kv.second.proc}});
+                }
+                std::sort(mlist.begin(), mlist.end(), [](const auto& a, const auto& b) {
+                    if (a.first == "init") return true;
+                    if (b.first == "init") return false;
+                    return a.first < b.first;
+                });
+                std::vector<Val> mvals;
+                for (const auto& it : mlist) {
+                    mvals.push_back(make_cons(Val::borrow(it.second.first), it.second.second));
+                }
+                m["own-methods"] = vec_to_list(mvals);
+
+                // Inherited method names (excluding own)
+                std::vector<std::string> inh;
+                for (SymbolObj* ms : cls->all_method_names()) {
+                    if (!cls->own_methods().count(ms)) inh.push_back(ms->name());
+                }
+                std::sort(inh.begin(), inh.end());
+                std::vector<Val> inh_vals;
+                for (const auto& s : inh) inh_vals.push_back(make_symbol(s));
+                m["inherited-methods"] = vec_to_list(inh_vals);
+                break;
+            }
+            case ValKind::Instance: {
+                InstanceObj* inst = v.as_instance();
+                ClassObj* cls = inst->cls();
+                m["kind"] = make_symbol("instance");
+                m["class-name"] = make_string(cls ? cls->name() : "");
+                m["parent"] = (cls && cls->parent()) ? make_string(cls->parent()->name()) : Val::make_bool(false);
+                std::vector<Val> fvals;
+                if (cls) {
+                    for (const auto& fs : cls->all_fields()) {
+                        if (inst->has_field(fs.name)) {
+                            fvals.push_back(make_cons(Val::borrow(fs.name), inst->get_field(fs.name)));
+                        }
+                    }
+                }
+                m["fields"] = vec_to_list(fvals);
+                break;
+            }
+            case ValKind::Tensor:
+                m["kind"] = make_symbol("tensor");
+                break;
+            case ValKind::Optimizer:
+                m["kind"] = make_symbol("optimizer");
+                break;
+            case ValKind::Pointer:
+                m["kind"] = make_symbol("pointer");
+                break;
+            case ValKind::FFILib:
+                m["kind"] = make_symbol("ffi-lib");
+                break;
+            case ValKind::FFIFunc:
+                m["kind"] = make_symbol("ffi-func");
+                break;
+            case ValKind::FFICallback:
+                m["kind"] = make_symbol("ffi-callback");
+                break;
+            default:
+                m["kind"] = make_symbol(v.type_name());
+                break;
+        }
+        return d;
     });
 
     // ---------------- Native C-Transpiler & Load-Path OS Helpers ----------------

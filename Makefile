@@ -62,8 +62,8 @@ OV_INCLUDES := -isystem $(OPENVINO_PREFIX)/include
 OV_LDFLAGS  := -L$(OV_LIBDIR) -Wl,-rpath,$(OV_LIBDIR)
 OV_LIBS     := -lopenvino
 
-CORE_SRCS := src/gc.cpp src/value.cpp src/reader.cpp src/vm.cpp src/eval.cpp src/builtins.cpp src/ffi.cpp src/main.cpp
-TORCH_SRCS := src/tensor.cpp
+CORE_SRCS := src/gc.cpp src/value.cpp src/reader.cpp src/vm.cpp src/eval.cpp src/builtins.cpp src/ffi.cpp src/debug.cpp src/main.cpp
+TORCH_SRCS := src/tensor.cpp src/remote.cpp
 
 CORE_OBJS := $(patsubst src/%.cpp,build/%.o,$(CORE_SRCS))
 TORCH_OBJS := $(patsubst src/%.cpp,build/%.o,$(TORCH_SRCS))
@@ -80,7 +80,7 @@ all: $(TARGET) $(EXT_SO) $(GUI_SO)
 build:
 	mkdir -p build
 
-HEADERS := src/gc.hpp src/value.hpp src/reader.hpp src/vm.hpp src/eval.hpp src/builtins.hpp src/ffi.hpp src/tensor.hpp
+HEADERS := src/gc.hpp src/value.hpp src/reader.hpp src/vm.hpp src/eval.hpp src/builtins.hpp src/ffi.hpp src/tensor.hpp src/remote.hpp src/debug.hpp
 
 $(CORE_OBJS): build/%.o: src/%.cpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) -Isrc -Iinclude -I$(SYS_PREFIX_ABS)/include -c $< -o $@
@@ -112,7 +112,12 @@ test: all
 	./$(TARGET) tests/test_ffi.scm
 	./$(TARGET) tests/test_tensor.scm
 	./$(TARGET) tests/test_nnlib.scm
+	./$(TARGET) tests/test_ebm.scm
 	./$(TARGET) tests/test_native.scm
+	./$(TARGET) tests/test_break.scm
+	./$(TARGET) tests/test_dwim.scm
+	./$(TARGET) tests/test_pretty.scm
+	./$(TARGET) tests/test_remote.scm
 	QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_gui.scm
 	@if [ -f $(OV_SO) ]; then ./$(TARGET) tests/test_openvino.scm; fi
 

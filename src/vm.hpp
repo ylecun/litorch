@@ -111,6 +111,14 @@ struct UpvalueDesc {
     bool is_boxed;    // true: upvalue holds a BoxObj*
 };
 
+struct LocalDebugInfo {
+    SymbolObj* name = nullptr;
+    uint16_t slot = 0;
+    uint32_t start_pc = 0;
+    uint32_t end_pc = 0;
+    bool is_boxed = false;
+};
+
 struct GlobalCache {
     SymbolObj* sym = nullptr;
     EnvObj* cached_env = nullptr;
@@ -125,6 +133,8 @@ public:
     std::vector<uint32_t> code;
     std::vector<Val> constants;
     std::vector<UpvalueDesc> upvalues;
+    std::vector<SymbolObj*> upvalue_names;
+    std::vector<LocalDebugInfo> local_debug;
     std::vector<GlobalCache> global_caches;
 
     uint16_t num_params = 0;
@@ -137,6 +147,7 @@ public:
     std::string source_file;
     std::vector<SymbolObj*> param_names;
     SymbolObj* rest_name = nullptr;
+    Val source_body;  // Original Scheme body list retained for `:p` / `pretty` introspection
 
     std::string format_signature(size_t skip_params = 0) const;
 
@@ -145,12 +156,14 @@ public:
         for (const auto& c : constants) {
             if (c.is_heap()) fn(c.as_heap());
         }
+        if (source_body.is_heap()) fn(source_body.as_heap());
     }
     void clear_children() override {
         constants.clear();
         code.clear();
         upvalues.clear();
         global_caches.clear();
+        source_body = Val::nil();
     }
 
     std::string type_name() const override { return "proto"; }
@@ -250,5 +263,36 @@ Val vm_call(VmClosureObj* cl,
 
 // Return human-readable bytecode disassembly of a compiled VmClosureObj.
 std::string disassemble_closure(VmClosureObj* cl);
+
+// Return a dict describing the enclosing function/locals during compile-time macro expansion
+// (or #f when not currently expanding a macro inside a compiled function/method).
+Val vm_current_compile_context();
+
+// ---- Debugger / Break REPL Inspection API ----
+
+struct VmFrameSummary {
+    size_t depth = 0;
+    std::string name;
+    std::string source_file;
+    uint32_t pc = 0;
+};
+
+struct VmDebugContext {
+    Rc<EnvObj> env;
+    size_t frame_idx = 0;
+    std::vector<SymbolObj*> local_syms;
+    std::vector<uint16_t> local_slots;
+    std::vector<bool> local_boxed;
+    std::vector<Val> local_vals;
+    std::vector<SymbolObj*> upval_syms;
+    std::vector<size_t> upval_indices;
+    std::vector<Val> upval_vals;
+};
+
+size_t vm_frame_count();
+std::vector<VmFrameSummary> vm_backtrace();
+VmDebugContext vm_build_frame_env(size_t frame_idx);
+void vm_sync_frame_env(VmDebugContext& ctx);
+void vm_print_frame_locals(size_t frame_idx);
 
 }  // namespace litorch

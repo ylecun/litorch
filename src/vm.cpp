@@ -1,9 +1,11 @@
 #include "vm.hpp"
+#include "debug.hpp"
 #include "eval.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iostream>
 #include <unordered_set>
 
 namespace litorch {
@@ -24,6 +26,13 @@ std::string ProtoObj::format_signature(size_t skip_params) const {
     }
     out += ")";
     return out;
+}
+
+// Active compile-time context exposed to macros (e.g. `dwim`) during bytecode compilation.
+thread_local Val g_compile_macro_context = Val::make_bool(false);
+
+Val vm_current_compile_context() {
+    return g_compile_macro_context;
 }
 
 namespace {
@@ -134,7 +143,8 @@ struct VarUsage {
     bool used_in_inner_lambda = false;
 };
 
-void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage& u) {
+void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda,
+                    EnvObj* env, bool macro_as_lambda, VarUsage& u) {
     const auto& S = syms();
     if (expr.is_symbol()) {
         if (expr.as_symbol() == target && in_lambda) {
@@ -155,7 +165,7 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage
                 if (in_lambda) u.used_in_inner_lambda = true;
             }
             if (rest.as_cons()->cdr().is_cons()) {
-                scan_var_usage(rest.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+                scan_var_usage(rest.as_cons()->cdr().as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
             }
             return;
         }
@@ -166,7 +176,7 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage
                     u.mutated = true;
                     if (in_lambda) u.used_in_inner_lambda = true;
                 }
-                scan_var_usage(cur.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+                scan_var_usage(cur.as_cons()->cdr().as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
                 cur = cur.as_cons()->cdr().as_cons()->cdr();
             }
             return;
@@ -176,7 +186,7 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage
             if (formals_contain(formals, target)) return;  // shadowed
             Val cur = rest.as_cons()->cdr();
             while (cur.is_cons()) {
-                scan_var_usage(cur.as_cons()->car(), target, true, u);
+                scan_var_usage(cur.as_cons()->car(), target, true, env, macro_as_lambda, u);
                 cur = cur.as_cons()->cdr();
             }
             return;
@@ -184,10 +194,11 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage
         if (h == S.let && rest.is_cons()) {
             Val first = rest.as_cons()->car();
             Val after = rest.as_cons()->cdr();
+            bool is_named = first.is_symbol();
             bool shadowed = false;
             Val bindings = first;
             Val body = after;
-            if (first.is_symbol()) {
+            if (is_named) {
                 if (first.as_symbol() == target) shadowed = true;
                 if (!after.is_cons()) return;
                 bindings = after.as_cons()->car();
@@ -201,15 +212,16 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage
                         shadowed = true;
                     }
                     if (bf.as_cons()->cdr().is_cons()) {
-                        scan_var_usage(bf.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+                        scan_var_usage(bf.as_cons()->cdr().as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
                     }
                 }
                 bcur = bcur.as_cons()->cdr();
             }
             if (!shadowed) {
+                bool body_in_lam = in_lambda || (macro_as_lambda && is_named);
                 Val cur = body;
                 while (cur.is_cons()) {
-                    scan_var_usage(cur.as_cons()->car(), target, in_lambda, u);
+                    scan_var_usage(cur.as_cons()->car(), target, body_in_lam, env, macro_as_lambda, u);
                     cur = cur.as_cons()->cdr();
                 }
             }
@@ -222,7 +234,7 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage
                 Val bf = bcur.as_cons()->car();
                 if (bf.is_cons()) {
                     if (!shadowed && bf.as_cons()->cdr().is_cons()) {
-                        scan_var_usage(bf.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+                        scan_var_usage(bf.as_cons()->cdr().as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
                     }
                     if (bf.as_cons()->car().is_symbol() && bf.as_cons()->car().as_symbol() == target) {
                         shadowed = true;
@@ -233,7 +245,7 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage
             if (!shadowed) {
                 Val cur = rest.as_cons()->cdr();
                 while (cur.is_cons()) {
-                    scan_var_usage(cur.as_cons()->car(), target, in_lambda, u);
+                    scan_var_usage(cur.as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
                     cur = cur.as_cons()->cdr();
                 }
             }
@@ -252,42 +264,54 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda, VarUsage
             while (bcur.is_cons()) {
                 Val bf = bcur.as_cons()->car();
                 if (bf.is_cons() && bf.as_cons()->cdr().is_cons()) {
-                    scan_var_usage(bf.as_cons()->cdr().as_cons()->car(), target, in_lambda, u);
+                    scan_var_usage(bf.as_cons()->cdr().as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
                 }
                 bcur = bcur.as_cons()->cdr();
             }
             Val cur = rest.as_cons()->cdr();
             while (cur.is_cons()) {
-                scan_var_usage(cur.as_cons()->car(), target, in_lambda, u);
+                scan_var_usage(cur.as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
                 cur = cur.as_cons()->cdr();
             }
             return;
+        }
+        // Macro calls may expand into lambdas/closures (e.g. `no-grad`, `for`, `while`).
+        if (macro_as_lambda && env) {
+            Val maybe_mac;
+            if (env->lookup(h, maybe_mac) && maybe_mac.is_macro()) {
+                Val cur = rest;
+                while (cur.is_cons()) {
+                    scan_var_usage(cur.as_cons()->car(), target, true, env, macro_as_lambda, u);
+                    cur = cur.as_cons()->cdr();
+                }
+                return;
+            }
         }
     }
 
     Val cur = expr;
     while (cur.is_cons()) {
-        scan_var_usage(cur.as_cons()->car(), target, in_lambda, u);
+        scan_var_usage(cur.as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
         cur = cur.as_cons()->cdr();
     }
 }
 
-bool var_needs_box(const Val& body_list, SymbolObj* sym) {
+bool var_needs_box(const Val& body_list, SymbolObj* sym, EnvObj* env) {
     VarUsage u;
     Val cur = body_list;
     while (cur.is_cons()) {
-        scan_var_usage(cur.as_cons()->car(), sym, false, u);
+        scan_var_usage(cur.as_cons()->car(), sym, false, env, true, u);
         if (u.mutated && u.used_in_inner_lambda) return true;
         cur = cur.as_cons()->cdr();
     }
     return false;
 }
 
-bool var_used_in_lambda(const Val& body_list, SymbolObj* sym) {
+bool var_used_in_lambda(const Val& body_list, SymbolObj* sym, EnvObj* env) {
     VarUsage u;
     Val cur = body_list;
     while (cur.is_cons()) {
-        scan_var_usage(cur.as_cons()->car(), sym, false, u);
+        scan_var_usage(cur.as_cons()->car(), sym, false, env, false, u);
         if (u.used_in_inner_lambda) return true;
         cur = cur.as_cons()->cdr();
     }
@@ -467,6 +491,7 @@ struct LocalSlot {
     SymbolObj* name;
     uint16_t slot;
     bool is_boxed;
+    size_t debug_idx;
 };
 
 struct LoopTarget {
@@ -496,23 +521,25 @@ public:
         proto_->source_file = source_file;
         proto_->param_names = params;
         proto_->rest_name = rest_param;
+        proto_->source_body = body;
         proto_->num_params = static_cast<uint16_t>(params.size());
         proto_->has_rest = (rest_param != nullptr);
 
         // Declare fixed params
         for (SymbolObj* p : params) {
-            bool box = var_needs_box(body, p);
+            bool box = var_needs_box(body, p, compile_env_);
             uint16_t s = add_local(p, box);
             if (box) emit(Op::BOX_LOCAL, s);
         }
         if (rest_param) {
-            bool box = var_needs_box(body, rest_param);
+            bool box = var_needs_box(body, rest_param, compile_env_);
             uint16_t s = add_local(rest_param, box);
             if (box) emit(Op::BOX_LOCAL, s);
         }
 
         compile_seq(body, true);
         emit(Op::RETURN);
+        pop_locals(0);
         proto_->num_locals = max_locals_;
         return proto_;
     }
@@ -520,6 +547,7 @@ public:
     Rc<ProtoObj> compile_single_expr(const Val& expr) {
         compile_expr(expr, true);
         emit(Op::RETURN);
+        pop_locals(0);
         proto_->num_locals = max_locals_;
         return proto_;
     }
@@ -528,8 +556,19 @@ private:
     uint16_t add_local(SymbolObj* sym, bool is_boxed) {
         uint16_t s = next_slot_++;
         if (next_slot_ > max_locals_) max_locals_ = next_slot_;
-        locals_.push_back(LocalSlot{sym, s, is_boxed});
+        size_t dbg_idx = proto_->local_debug.size();
+        uint32_t pc = static_cast<uint32_t>(proto_->code.size());
+        proto_->local_debug.push_back(LocalDebugInfo{sym, s, pc, 0xFFFFFFFFu, is_boxed});
+        locals_.push_back(LocalSlot{sym, s, is_boxed, dbg_idx});
         return s;
+    }
+
+    void pop_locals(size_t target_size) {
+        uint32_t pc = static_cast<uint32_t>(proto_->code.size());
+        for (size_t i = target_size; i < locals_.size(); ++i) {
+            proto_->local_debug[locals_[i].debug_idx].end_pc = pc;
+        }
+        locals_.resize(target_size);
     }
 
     int find_local(SymbolObj* sym) const {
@@ -547,18 +586,18 @@ private:
         if (loc >= 0) {
             const auto& l = parent_->locals_[loc];
             out_boxed = l.is_boxed;
-            return add_upvalue(l.slot, true, l.is_boxed);
+            return add_upvalue(sym, l.slot, true, l.is_boxed);
         }
         bool parent_boxed = false;
         int up = parent_->resolve_upvalue(sym, parent_boxed);
         if (up >= 0) {
             out_boxed = parent_boxed;
-            return add_upvalue(static_cast<uint16_t>(up), false, parent_boxed);
+            return add_upvalue(sym, static_cast<uint16_t>(up), false, parent_boxed);
         }
         return -1;
     }
 
-    int add_upvalue(uint16_t idx, bool from_local, bool is_boxed) {
+    int add_upvalue(SymbolObj* sym, uint16_t idx, bool from_local, bool is_boxed) {
         for (size_t i = 0; i < proto_->upvalues.size(); ++i) {
             const auto& u = proto_->upvalues[i];
             if (u.index == idx && u.from_local == from_local) {
@@ -566,6 +605,7 @@ private:
             }
         }
         proto_->upvalues.push_back(UpvalueDesc{idx, from_local, is_boxed});
+        proto_->upvalue_names.push_back(sym);
         return static_cast<int>(proto_->upvalues.size() - 1);
     }
 
@@ -799,6 +839,36 @@ private:
                             }
                             m_env->define(m->rest_param(), std::move(rl));
                         }
+                        // Expose enclosing function signature & visible locals to the macro (e.g. `dwim`)
+                        Val ctx_dict = make_dict();
+                        auto& cm = ctx_dict.as_dict()->map();
+                        cm["fn-name"] = make_string(proto_->name);
+                        cm["is-method"] = Val::make_bool(proto_->is_method);
+                        std::vector<Val> pvals;
+                        size_t skip = proto_->is_method ? 2 : 0;  // skip implicit self/super
+                        for (size_t pi = skip; pi < proto_->param_names.size(); ++pi) {
+                            pvals.push_back(Val::borrow(proto_->param_names[pi]));
+                        }
+                        cm["params"] = vec_to_list(pvals);
+                        cm["rest-param"] = proto_->rest_name ? Val::borrow(proto_->rest_name) : Val::make_bool(false);
+                        std::vector<Val> lvals;
+                        std::unordered_set<SymbolObj*> seen_l;
+                        for (const Compiler* cc = this; cc != nullptr; cc = cc->parent_) {
+                            for (const auto& ls : cc->locals_) {
+                                if (ls.name && seen_l.insert(ls.name).second) {
+                                    lvals.push_back(Val::borrow(ls.name));
+                                }
+                            }
+                        }
+                        cm["locals"] = vec_to_list(lvals);
+
+                        Val prev_ctx = g_compile_macro_context;
+                        struct CtxGuard {
+                            Val prev;
+                            ~CtxGuard() { g_compile_macro_context = std::move(prev); }
+                        } ctx_guard{std::move(prev_ctx)};
+                        g_compile_macro_context = std::move(ctx_dict);
+
                         Val cur = m->body();
                         Val expanded = Val::nil();
                         while (cur.is_cons()) {
@@ -1176,7 +1246,7 @@ private:
             // Fast loop optimization: compile tail-only named let to direct JUMP loop!
             bool any_var_captured = false;
             for (SymbolObj* nm : names) {
-                if (var_used_in_lambda(body, nm)) { any_var_captured = true; break; }
+                if (var_used_in_lambda(body, nm, compile_env_)) { any_var_captured = true; break; }
             }
             if (!any_var_captured && check_tail_only_seq(body, loop_name, names.size(), true)) {
                 size_t prev_loc_sz = locals_.size();
@@ -1198,7 +1268,7 @@ private:
                 if (!in_tail && next_slot_ > prev_slot) {
                     emit_clear_scope(prev_slot, next_slot_);
                 }
-                locals_.resize(prev_loc_sz);
+                pop_locals(prev_loc_sz);
                 next_slot_ = prev_slot;
                 return;
             }
@@ -1221,7 +1291,7 @@ private:
             if (!in_tail && next_slot_ > prev_slot) {
                 emit_clear_scope(prev_slot, next_slot_);
             }
-            locals_.resize(prev_loc_sz);
+            pop_locals(prev_loc_sz);
             next_slot_ = prev_slot;
             return;
         }
@@ -1233,7 +1303,7 @@ private:
         std::vector<uint16_t> slots;
         std::vector<bool> boxed;
         for (SymbolObj* nm : names) {
-            bool b = var_needs_box(body, nm);
+            bool b = var_needs_box(body, nm, compile_env_);
             slots.push_back(add_local(nm, b));
             boxed.push_back(b);
         }
@@ -1245,7 +1315,7 @@ private:
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
-        locals_.resize(prev_loc_sz);
+        pop_locals(prev_loc_sz);
         next_slot_ = prev_slot;
     }
 
@@ -1271,7 +1341,7 @@ private:
                 auto jp = list_to_vec(binding_forms[j], "let*");
                 rem = make_cons(jp[1], rem);
             }
-            bool b = var_needs_box(rem, nm);
+            bool b = var_needs_box(rem, nm, compile_env_);
             uint16_t s = add_local(nm, b);
             emit(Op::SET_LOCAL_POP, s);
             if (b) emit(Op::BOX_LOCAL, s);
@@ -1281,7 +1351,7 @@ private:
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
-        locals_.resize(prev_loc_sz);
+        pop_locals(prev_loc_sz);
         next_slot_ = prev_slot;
     }
 
@@ -1320,7 +1390,7 @@ private:
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
-        locals_.resize(prev_loc_sz);
+        pop_locals(prev_loc_sz);
         next_slot_ = prev_slot;
     }
 
@@ -1481,7 +1551,7 @@ private:
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
-        locals_.resize(prev_loc_sz);
+        pop_locals(prev_loc_sz);
         next_slot_ = prev_slot;
     }
 
@@ -1509,7 +1579,7 @@ private:
         // Handler target: VM has pushed error string onto the stack!
         size_t prev_loc_sz = locals_.size();
         uint16_t prev_slot = next_slot_;
-        bool b = var_needs_box(handler_body, err_sym);
+        bool b = var_needs_box(handler_body, err_sym, compile_env_);
         uint16_t eslot = add_local(err_sym, b);
         emit(Op::SET_LOCAL_POP, eslot);
         if (b) emit(Op::BOX_LOCAL, eslot);
@@ -1517,7 +1587,7 @@ private:
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
-        locals_.resize(prev_loc_sz);
+        pop_locals(prev_loc_sz);
         next_slot_ = prev_slot;
         patch_jump(j_done);
     }
@@ -1897,7 +1967,13 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
             }
 
             VM_CASE(JUMP) {
-                ip += decode_s16(instr);
+                int16_t off = decode_s16(instr);
+                ip += off;
+                if (__builtin_expect(off <= 0 && g_sigint_requested != 0, 0)) {
+                    sync_to_vm();
+                    handle_pending_sigint(env, true);
+                    reload_from_vm();
+                }
                 VM_DISPATCH_FAST();
             }
             VM_CASE(JUMP_IF_FALSE) {
@@ -1941,6 +2017,11 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
             }
 
             VM_CASE(CALL) {
+                if (__builtin_expect(g_sigint_requested != 0, 0)) {
+                    sync_to_vm();
+                    handle_pending_sigint(env, true);
+                    reload_from_vm();
+                }
                 uint16_t argc = decode_b(instr);
                 size_t callee_idx = sp - argc - 1;
                 Val& callee = stack[callee_idx];
@@ -2039,6 +2120,11 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
             }
 
             VM_CASE(TAIL_CALL) {
+                if (__builtin_expect(g_sigint_requested != 0, 0)) {
+                    sync_to_vm();
+                    handle_pending_sigint(env, true);
+                    reload_from_vm();
+                }
                 uint16_t argc = decode_b(instr);
                 size_t callee_idx = sp - argc - 1;
                 Val& callee = stack[callee_idx];
@@ -2623,6 +2709,8 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 }  // switch
             }  // inner while
 #endif
+        } catch (const BreakAbortError&) {
+            throw;
         } catch (const std::exception& e) {
             if (vm.handlers.size() > base_handler_depth) {
                 ExceptionHandler h = vm.handlers.back();
@@ -2734,6 +2822,196 @@ std::string disassemble_closure(VmClosureObj* cl) {
         out += "\n";
     }
     return out;
+}
+
+// ==================== Debugger / Break REPL Inspection API ====================
+
+size_t vm_frame_count() {
+    return vm_state().frame_sp;
+}
+
+std::vector<VmFrameSummary> vm_backtrace() {
+    VmState& vm = vm_state();
+    std::vector<VmFrameSummary> out;
+    out.reserve(vm.frame_sp);
+    for (size_t i = 0; i < vm.frame_sp; ++i) {
+        const CallFrame& f = vm.frames[i];
+        uint32_t pc = 0;
+        if (f.proto && f.ip && !f.proto->code.empty()) {
+            const uint32_t* base = f.proto->code.data();
+            if (f.ip >= base) pc = static_cast<uint32_t>(f.ip - base);
+        }
+        out.push_back(VmFrameSummary{
+            i,
+            f.proto ? f.proto->name : "",
+            f.proto ? f.proto->source_file : "",
+            pc
+        });
+    }
+    return out;
+}
+
+VmDebugContext vm_build_frame_env(size_t frame_idx) {
+    VmState& vm = vm_state();
+    VmDebugContext ctx;
+    ctx.frame_idx = frame_idx;
+    if (frame_idx >= vm.frame_sp) {
+        return ctx;
+    }
+
+    const CallFrame& f = vm.frames[frame_idx];
+    VmClosureObj* cl = f.closure;
+    ProtoObj* p = f.proto;
+    Rc<EnvObj> base_env = cl ? cl->env_rc() : nullptr;
+
+    // Preserve OOP `self` field scope: locals -> upvalues -> self fields -> enclosing/global env
+    Rc<EnvObj> upval_env = make_rc<EnvObj>(base_env, f.bound_self);
+    Rc<EnvObj> frame_env = make_rc<EnvObj>(upval_env, nullptr);
+
+    // 1. Bind captured upvalues in `upval_env`
+    if (cl && p) {
+        size_t nu = std::min(cl->upvalues().size(), p->upvalue_names.size());
+        for (size_t i = 0; i < nu; ++i) {
+            SymbolObj* sym = p->upvalue_names[i];
+            if (!sym) continue;
+            Val v = cl->upvalues()[i];
+            bool boxed = (i < p->upvalues.size()) && p->upvalues[i].is_boxed;
+            if (boxed && v.is_box()) {
+                v = v.as_box()->value();
+                ctx.upval_syms.push_back(sym);
+                ctx.upval_indices.push_back(i);
+                ctx.upval_vals.push_back(v);
+            }
+            upval_env->define(sym, std::move(v));
+        }
+    }
+
+    // 2. Bind active locals at the frame's current PC (in declaration order so inner scopes shadow outer)
+    uint32_t pc = 0;
+    if (p && f.ip && !p->code.empty()) {
+        const uint32_t* base = p->code.data();
+        if (f.ip >= base) pc = static_cast<uint32_t>(f.ip - base);
+    }
+    if (p) {
+        // Track last active entry per symbol (innermost shadowing)
+        std::vector<const LocalDebugInfo*> active;
+        for (const auto& info : p->local_debug) {
+            if (info.start_pc <= pc && pc <= info.end_pc) {
+                active.push_back(&info);
+            }
+        }
+        // Build map of symbol -> innermost LocalDebugInfo so sync writes back cleanly
+        std::unordered_map<SymbolObj*, const LocalDebugInfo*> sym_to_info;
+        std::vector<SymbolObj*> sym_order;
+        for (const auto* info : active) {
+            if (!sym_to_info.count(info->name)) {
+                sym_order.push_back(info->name);
+            }
+            sym_to_info[info->name] = info;
+        }
+        for (SymbolObj* sym : sym_order) {
+            const LocalDebugInfo* info = sym_to_info[sym];
+            size_t abs_slot = f.fp + info->slot;
+            if (abs_slot >= vm.stack.size()) continue;
+            Val v = vm.stack[abs_slot];
+            if (info->is_boxed && v.is_box()) {
+                v = v.as_box()->value();
+            }
+            frame_env->define(sym, v);
+            ctx.local_syms.push_back(sym);
+            ctx.local_slots.push_back(info->slot);
+            ctx.local_boxed.push_back(info->is_boxed);
+            ctx.local_vals.push_back(std::move(v));
+        }
+    }
+
+    ctx.env = std::move(frame_env);
+    return ctx;
+}
+
+void vm_sync_frame_env(VmDebugContext& ctx) {
+    VmState& vm = vm_state();
+    if (!ctx.env || ctx.frame_idx >= vm.frame_sp) return;
+    const CallFrame& f = vm.frames[ctx.frame_idx];
+
+    // Write back any mutated local variable to the live VM stack slot (or BoxObj)
+    for (size_t i = 0; i < ctx.local_syms.size(); ++i) {
+        Val* slot_val = ctx.env->find_local_slot(ctx.local_syms[i]);
+        if (!slot_val) continue;
+        if (!slot_val->eq(ctx.local_vals[i])) {
+            size_t abs_slot = f.fp + ctx.local_slots[i];
+            if (abs_slot < vm.stack.size()) {
+                if (ctx.local_boxed[i] && vm.stack[abs_slot].is_box()) {
+                    vm.stack[abs_slot].as_box()->set(*slot_val);
+                } else {
+                    vm.stack[abs_slot] = *slot_val;
+                }
+            }
+            ctx.local_vals[i] = *slot_val;
+        }
+    }
+
+    // Write back any mutated boxed upvalue (stored in parent `upval_env`)
+    if (f.closure && ctx.env->parent()) {
+        EnvObj* upval_env = ctx.env->parent();
+        auto& uvs = f.closure->upvalues_mut();
+        for (size_t i = 0; i < ctx.upval_syms.size(); ++i) {
+            Val* slot_val = upval_env->find_local_slot(ctx.upval_syms[i]);
+            if (!slot_val) continue;
+            if (!slot_val->eq(ctx.upval_vals[i])) {
+                size_t uidx = ctx.upval_indices[i];
+                if (uidx < uvs.size() && uvs[uidx].is_box()) {
+                    uvs[uidx].as_box()->set(*slot_val);
+                }
+                ctx.upval_vals[i] = *slot_val;
+            }
+        }
+    }
+}
+
+void vm_print_frame_locals(size_t frame_idx) {
+    VmState& vm = vm_state();
+    if (frame_idx >= vm.frame_sp) {
+        std::cout << "  (no active frame)\n" << std::flush;
+        return;
+    }
+    const CallFrame& f = vm.frames[frame_idx];
+    VmDebugContext ctx = vm_build_frame_env(frame_idx);
+    bool any = false;
+
+    if (f.bound_self) {
+        std::cout << "  self (" << f.bound_self->cls()->name() << "):\n";
+        for (const auto& kv : f.bound_self->fields()) {
+            std::cout << "    " << kv.first->name() << " = " << kv.second.to_repr() << "\n";
+            any = true;
+        }
+    }
+    if (f.closure && f.proto) {
+        size_t nu = std::min(f.closure->upvalues().size(), f.proto->upvalue_names.size());
+        if (nu > 0) {
+            std::cout << "  upvalues:\n";
+            for (size_t i = 0; i < nu; ++i) {
+                SymbolObj* sym = f.proto->upvalue_names[i];
+                if (!sym) continue;
+                Val v = f.closure->upvalues()[i];
+                bool boxed = (i < f.proto->upvalues.size()) && f.proto->upvalues[i].is_boxed;
+                if (boxed && v.is_box()) v = v.as_box()->value();
+                std::cout << "    " << sym->name() << " = " << v.to_repr() << "\n";
+                any = true;
+            }
+        }
+    }
+    if (!ctx.local_syms.empty()) {
+        std::cout << "  locals:\n";
+        for (size_t i = 0; i < ctx.local_syms.size(); ++i) {
+            std::cout << "    " << ctx.local_syms[i]->name() << " = " << ctx.local_vals[i].to_repr() << "\n";
+            any = true;
+        }
+    }
+    if (!any) {
+        std::cout << "  (no local bindings in this frame)\n";
+    }
+    std::cout << std::flush;
 }
 
 }  // namespace litorch

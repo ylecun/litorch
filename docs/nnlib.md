@@ -161,8 +161,31 @@ For GUI timers or interactive REPL loops, call `(trainer 'train-step! bx by)` on
 
 ---
 
-## 5. Examples Powered by `lib/nnlib`
+## 5. Energy-Based Models (`lib/nnlib/ebm.scm`)
+
+Inspired by LeCun et al. (2006), *A Tutorial on Energy-Based Learning*, `lib/nnlib/ebm.scm` provides a generic `EBM` class hierarchy (all inheriting from `Module` and compatible with `Trainer`'s `'loss-fn 'model-loss`):
+
+### Classes
+- **`EBM`**: Generic Energy-Based Model mapping observed input(s) `x` (or `x1, ..., xk`, or none for unconditional $F(y)$) and candidate `y` to a scalar energy $F(x, y)$ (shape `[B]` or `[]`).
+  - **Direct wrapping**: `(EBM energy-net-or-fn 'steps 50 'step-size 0.1 'y-shape '(2))`
+  - **Subclassing**: subclass `EBM`, override `(energy x y)` (or `(energy x1 x2 ... y)`) and `(submodules)`.
+  - **Inference** (`y* = argmin_y F(x, y)`):
+    - `(ebm 'infer x ...)` / `(ebm 'infer-info x ...)` / `(ebm 'infer-multi obs-list ...)`
+    - Continuous gradient-based minimization (`'mode 'gd`): supports momentum, Langevin noise (`'noise-std`), gradient clipping (`'grad-clip`), box clamping (`'y-min`/`'y-max`), custom projection (`'project-y`), early stopping (`'tol`), trajectory logging (`'return-trajectory #t`), and differentiable unrolled inference (`'create-graph? #t`). Uses `enable-grad` internally so inference works cleanly even inside `(no-grad ...)` evaluation blocks.
+    - Discrete candidate-set minimization (`'mode 'discrete` / `'candidates`): evaluates `(ebm 'energies-over-candidates x cands)`, `(ebm 'gibbs-probs x cands [beta])`, and `(ebm 'free-energy x cands [beta])`.
+    - Custom/analytic inference (`'mode 'custom` + `'infer-fn` or subclass override).
+  - **Training loss**: `(ebm 'loss x y)` supports `'loss-type`: `'cd`, `'hinge`/`'margin`, `'log`, `'contrastive`, `'nll`, `'perceptron`, `'energy`, or a custom `(lambda (e-pos e-neg) -> loss)`.
+- **`LatentEBM`** (subclass of `EBM`): Energy $E(x, y, z)$ with latent variable $z$. Provides `(infer-latent x y)`, free energy $F(x, y) = \min_z E(x, y, z)$ (or soft log-sum-exp free energy when `'z-beta` is set), and simultaneous joint inference `(infer-joint x ...)`.
+- **`JointEmbeddingEBM`** (subclass of `EBM`): Siamese / JEPA-style architecture $F(x, y) = D(\text{predictor}(g_x(x)), g_y(y))$ supporting `'l2`, `'l1`, `'cosine`, `'dot`, or custom distance functions.
+
+### Canonical Energy Loss Functionals
+`ebm-energy-loss`, `ebm-perceptron-loss`, `ebm-hinge-loss` (`ebm-margin-loss`), `ebm-log-loss`, `ebm-contrastive-loss`, `ebm-nll-loss`, `ebm-cd-loss`.
+
+---
+
+## 6. Examples Powered by `lib/nnlib`
 - [examples/oop_nn.scm](file:///home/yann/Projects/litorch/examples/oop_nn.scm) — `Sequential` MLP learning XOR.
 - [examples/lenet_mnist.scm](file:///home/yann/Projects/litorch/examples/lenet_mnist.scm) — Minimalist terminal `LeNet5` + `DataLoader` + `Trainer` printing per-epoch train/test loss and error rates.
 - [examples/lenet_mnist_gui.scm](file:///home/yann/Projects/litorch/examples/lenet_mnist_gui.scm) — Full interactive Qt 6 hyperparameter dashboard for `LeNet5` on MNIST with Intel Arc `xpu` switching and OpenVINO inference.
 - [examples/gpt2_text.scm](file:///home/yann/Projects/litorch/examples/gpt2_text.scm) — `CharTokenizer` + `GPT` + `CosineLRScheduler` + `Trainer` trained on Shakespeare text.
+- [examples/ebm_demo.scm](file:///home/yann/Projects/litorch/examples/ebm_demo.scm) — Multi-modal continuous `EBM` (unit circle), discrete `JointEmbeddingEBM` (Gibbs NLL), and `LatentEBM`.

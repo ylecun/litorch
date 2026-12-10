@@ -142,8 +142,77 @@ Use `tensor-data-f32`, `tensor-data-f64`, `tensor-data-i64`, `tensor-data-i32`, 
     out))
 ```
 
+### Inline C/C++ Escape Hatch (`c-inline`)
+
+Like Lush's `#{ ... #}`, `(c-inline "raw C/C++ code")` lets you embed arbitrary C++17 directly inside `define-native` or `define-native-module` functions — giving direct access to C/C++ standard libraries, bit-twiddling, raw pointers, SIMD loops, and the full LibTorch C++ API (`torch::*`).
+
+#### 1. Statement vs. Expression vs. Return Position
+`c-inline` adapts automatically to where it appears in the Scheme AST:
+- **Expression position** (inside an arithmetic op, `let` initializer, or function argument): emits `(<code-str>)`.
+- **Statement position** (a non-tail form inside `begin`, `let`, `for`, `while`, `when`, `if`): emits `<code-str>;`.
+- **Return (tail) position** (final form of a non-`void` function): emits `return (<code-str>);`. For multi-statement C++ blocks in return position, either bind a `let` local and mutate it in statement position, or wrap the block in an immediately-invoked C++17 lambda `[&]() -> RetType { ... }()`.
+
+#### 2. Variable & Function Naming Rules
+To avoid colliding with C++ keywords, the transpiler prefixes every Scheme parameter and `let` variable with **`v_`** and escapes Scheme punctuation:
+
+| Scheme identifier | Generated C++ identifier |
+|---|---|
+| `x`, `n`, `path` | `v_x`, `v_n`, `v_path` |
+| `max-val`, `in.ch` | `v_max_val`, `v_in_ch` |
+| `valid?` | `v_valid_p` |
+| `update!` | `v_update_bang` |
+| sibling `define-native-module` fn `helper-fn` | `lt_fn_helper_fn` |
+
+Other character escapes: `>` → `_gt_`, `<` → `_lt_`, `*` → `_star`, `+` → `_plus`, `/` → `_div`, `%` → `_mod`, `=` → `_eq`.
+
+#### 3. C++ Types & Available Headers
+- **Type mapping**: `int64`/`long` → `int64_t`, `int32`/`int` → `int32_t`, `float64`/`double` → `double`, `float32`/`float` → `float`, `bool` → `bool`, `void` → `void`, `string` → `std::string`, `pointer`/`ptr` → `void*`, `f32*` → `float*`, `f64*` → `double*`, `i64*` → `int64_t*`, `i32*` → `int32_t*`, `tensor` → `torch::Tensor`.
+- **Automatic headers**: every compiled unit includes `litorch_ffi_core.hpp` (plus `<cmath>`, `<cstdint>`, `<algorithm>`, `<cstdio>`, `<string>`, `<vector>`, `<stdexcept>`). Whenever any parameter, return type, or body references `tensor`, the compiler automatically includes `litorch_ffi.hpp` (full `<torch/torch.h>` / LibTorch C++ API) and links `libtorch`.
+- **Error handling**: throw `litorch::LispError("message")` inside `c-inline` to raise a normal Scheme exception catchable with `(try ... (catch err ...))`.
+
+#### 4. Inline C/C++ Examples
+
+**Example A — Inline C++ expression (hardware popcount):**
+```scheme
+(define-native (popcount64 (x int64) -> int64)
+  "Count set bits in a 64-bit integer using GCC builtin popcountll."
+  (c-inline "__builtin_popcountll(static_cast<unsigned long long>(v_x))"))
+
+(popcount64 255) ; => 8
+```
+
+**Example B — Statement-position C++ mutating a Scheme `let` local:**
+```scheme
+(define-native (clamp-sum (x tensor) (lo float32) (hi float32) -> float64)
+  "Sum elements of a float32 tensor clamped to [lo, hi] in inline C++."
+  (let (((acc float64) 0.0))
+    (c-inline "
+      auto c = v_x.contiguous();
+      const float* p = c.data_ptr<float>();
+      const int64_t n = c.numel();
+      for (int64_t i = 0; i < n; ++i) {
+          float v = std::min(std::max(p[i], v_lo), v_hi);
+          v_acc += static_cast<double>(v);
+      }")
+    acc))
+```
+
+**Example C — Multi-statement C++ block returning a new `torch::Tensor` (IIFE lambda):**
+```scheme
+(define-native (cpp-softmax-temp (logits tensor) (temp float32) -> tensor)
+  "Temperature-scaled softmax implemented directly with LibTorch C++ API."
+  (c-inline "[&]() -> torch::Tensor {
+      if (v_temp <= 0.0f) {
+          throw litorch::LispError(\"cpp-softmax-temp: temp must be > 0\");
+      }
+      return torch::softmax(v_logits / v_temp, -1);
+  }()"))
+```
+
+*(See [lib/nnlib/data_mnist.scm](file:///home/yann/Projects/litorch/lib/nnlib/data_mnist.scm) for a real-world example loading binary MNIST IDX files directly into normalized `torch::Tensor`s via `c-inline`.)*
+
 ### Inspecting Generated C++ & Configuration
-- `(c-source fn-name)` — prints the exact generated C++17 source code for `fn-name`.
+- `(c-source fn-name)` — prints the exact generated C++17 source code for `fn-name` (handy for verifying `v_...` variable names and headers).
 - `(c-source-string 'fn-name)` — returns the generated C++17 source as a string (or `#f`).
 - `*native-cache-dir*` — directory storing cached `.cpp` and `.so` artifacts (default `"build/native_cache"`).
-- `*native-verbose*` — set `(setq *native-verbose* #t)` to log each cold compilation.
+- `*native-verbose*` — set `(setq *native-verbose* #t)` to log each cold compilation and `g++` command.

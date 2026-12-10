@@ -35,8 +35,11 @@ public:
             error("unexpected end of input");
         }
         char c = peek();
-        if (c == '(' || c == '[') {
-            return parse_list(c == '(' ? ')' : ']');
+        if (c == '(') {
+            return parse_list(')');
+        }
+        if (c == '[') {
+            return parse_bracket_slice();
         }
         if (c == ')' || c == ']') {
             error(std::string("unexpected closing delimiter '") + c + "'");
@@ -243,11 +246,7 @@ private:
         error("unknown '#' syntax: #" + tok);
     }
 
-    Val parse_atom() {
-        std::string tok;
-        while (!eof() && !is_delimiter(peek())) {
-            tok.push_back(advance());
-        }
+    Val parse_atom_token(const std::string& tok) const {
         if (tok.empty()) error("empty token");
 
         // Try integer
@@ -278,6 +277,152 @@ private:
             }
         }
         return make_symbol(tok);
+    }
+
+    Val parse_atom() {
+        std::string tok;
+        while (!eof() && !is_delimiter(peek())) {
+            tok.push_back(advance());
+        }
+        return parse_atom_token(tok);
+    }
+
+    // Look ahead from current position (inside `[ ... ]`) to detect whether top-level `,`
+    // separators are present (e.g., `[2:6, :]` or `[2 : 6, : : -1]`).
+    bool has_top_level_comma_in_bracket() const {
+        int depth = 0;
+        bool in_str = false;
+        bool esc = false;
+        for (size_t i = pos_; i < src_.size(); ++i) {
+            char c = src_[i];
+            if (in_str) {
+                if (esc) esc = false;
+                else if (c == '\\') esc = true;
+                else if (c == '"') in_str = false;
+                continue;
+            }
+            if (c == '"') {
+                in_str = true;
+            } else if (c == ';') {
+                while (i < src_.size() && src_[i] != '\n') ++i;
+            } else if (c == '(' || c == '[') {
+                ++depth;
+            } else if (c == ')' || c == ']') {
+                if (depth == 0) return false;
+                --depth;
+            } else if (c == ',' && depth == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    Val parse_slice_atom() {
+        if (eof()) error("unexpected end of input inside '[...]'");
+        char c = peek();
+        if (c == '(') return parse_list(')');
+        if (c == '[') return parse_bracket_slice();
+        if (c == '\'' || c == '`' || c == '"' || c == '#') return parse_expr();
+        std::string tok;
+        while (!eof() && !is_delimiter(peek()) && peek() != ':') {
+            tok.push_back(advance());
+        }
+        if (tok.empty()) error(std::string("unexpected character inside '[...]': ") + c);
+        return parse_atom_token(tok);
+    }
+
+    static Val make_quoted(Val inner) {
+        return make_cons(make_symbol("quote"), make_cons(std::move(inner), Val::nil()));
+    }
+
+    // Parse PyTorch / NumPy bracket slice syntax:
+    //   [2:6, :]       -> (list '%slice-spec (list 'slice 2 6 #f) (list 'slice #f #f #f))
+    //   [0, 3]         -> (list '%slice-spec 0 3)
+    //   [i:j:2, -1]    -> (list '%slice-spec (list 'slice i j 2) -1)
+    //   [..., None, :] -> (list '%slice-spec '... 'None (list 'slice #f #f #f))
+    Val parse_bracket_slice() {
+        advance();  // consume '['
+        const bool comma_sep = has_top_level_comma_in_bracket();
+        auto skip_opt_ws = [&]() {
+            if (comma_sep) skip_ws_and_comments();
+        };
+
+        std::vector<Val> items;
+        while (!eof()) {
+            skip_ws_and_comments();
+            if (eof()) error("unterminated slice '[...]'");
+            if (peek() == ']') {
+                advance();
+                break;
+            }
+            if (peek() == ',') {
+                advance();
+                continue;
+            }
+
+            Val p0 = Val::make_bool(false);
+            bool has0 = false;
+            if (peek() != ':' && peek() != ',' && peek() != ']') {
+                p0 = parse_slice_atom();
+                has0 = true;
+            }
+            skip_opt_ws();
+
+            if (!eof() && peek() == ':') {
+                advance();  // 1st ':'
+                skip_opt_ws();
+                Val p1 = Val::make_bool(false);
+                if (!eof() && peek() != ':' && peek() != ',' && peek() != ']' &&
+                    (comma_sep || !std::isspace(static_cast<unsigned char>(peek())))) {
+                    p1 = parse_slice_atom();
+                }
+                skip_opt_ws();
+                Val p2 = Val::make_bool(false);
+                if (!eof() && peek() == ':') {
+                    advance();  // 2nd ':'
+                    skip_opt_ws();
+                    if (!eof() && peek() != ',' && peek() != ']' &&
+                        (comma_sep || !std::isspace(static_cast<unsigned char>(peek())))) {
+                        p2 = parse_slice_atom();
+                    }
+                }
+                // (list 'slice p0 p1 p2)
+                Val slice_expr = make_cons(
+                    make_symbol("list"),
+                    make_cons(make_quoted(make_symbol("slice")),
+                              make_cons(has0 ? std::move(p0) : Val::make_bool(false),
+                                        make_cons(std::move(p1),
+                                                  make_cons(std::move(p2), Val::nil())))));
+                items.push_back(std::move(slice_expr));
+            } else {
+                if (!has0) error("empty slice item inside '[...]'");
+                if (p0.is_symbol()) {
+                    const std::string& nm = p0.as_symbol()->name();
+                    if (nm == "..." || nm == "None" || nm == "none") {
+                        p0 = make_quoted(std::move(p0));
+                    }
+                }
+                items.push_back(std::move(p0));
+            }
+
+            skip_ws_and_comments();
+            if (!eof() && peek() == ',') {
+                advance();
+            } else if (!eof() && peek() == ']') {
+                advance();
+                break;
+            } else if (comma_sep && !eof()) {
+                error("expected ',' or ']' in slice '[...]'");
+            }
+        }
+
+        // (list '%slice-spec item1 item2 ...)
+        Val res = Val::nil();
+        for (auto it = items.rbegin(); it != items.rend(); ++it) {
+            res = make_cons(std::move(*it), std::move(res));
+        }
+        return make_cons(make_symbol("list"),
+                         make_cons(make_quoted(make_symbol("%slice-spec")), std::move(res)));
     }
 
     const std::string& src_;

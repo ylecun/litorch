@@ -8,8 +8,8 @@
   Lexical binding, first-class closures, proper tail-call optimization (TCO),
   macros, quasiquote, vectors, dicts, and try/catch error handling.
   Key forms: define, lambda, let, let*, letrec, set!, setq, if, cond, case,
-             do, begin, quote, quasiquote, define-macro, try.
-  Try: (help define), (help setq), (help letrec), (apropos \"list\")")
+             do, for, for*, while, repeat, begin, quote, quasiquote, define-macro, try.
+  Try: (help define), (help for), (help while), (help setq), (apropos \"list\")")
 
 (set-doc! 'oop
   "LiTorch Object / Class System:
@@ -87,6 +87,33 @@ Search all defined symbols and documentation entries matching pattern (case-inse
 (set-doc! 'disassemble
   "(disassemble proc)
 Print the compiled bytecode disassembly of a VM-compiled procedure.")
+
+(set-doc! 'object-info
+  "(object-info obj)
+Return a reflection `#dict` describing any LiTorch object (kind, type, source AST, params, fields, methods, upvalues, etc.).")
+
+(set-doc! 'break
+  "(break [msg ...])
+Pause execution and enter an interactive debugger REPL (`break[N]>`) inside the
+current lexical context (params, `let` locals, upvalues, and OOP `self` fields).
+Also triggered anytime during execution by pressing Ctrl-C (SIGINT).
+Commands inside break REPL:
+  <expr>            Evaluate Scheme expression in the current frame (`set!`/`setq` write back!)
+  :c / :cont        Resume execution (or press Ctrl-D)
+  (continue [val])  Resume execution, returning `val` from `(break)`
+  :a / :abort       Abort current computation (or `(abort)`)
+  :l / :locals      Show local variables, upvalues, and `self` fields
+  :bt / :where      Show live call stack backtrace
+  :up / :down       Move up/down call stack frames (`:frame N` jumps directly)
+  :help             Show debugger commands")
+
+(set-doc! 'continue
+  "(continue [val])
+Resume execution from an active `(break)` / Ctrl-C debugger REPL, optionally returning `val` from `(break)`.")
+
+(set-doc! 'abort
+  "(abort [msg])
+Abort the current computation from a `(break)` REPL, unwinding past `try`/`catch` back to the top-level REPL.")
 
 (set-doc! 'define
   "(define sym expr [\"docstring\"])
@@ -272,8 +299,17 @@ Load a native C++ extension shared library exporting `extern \"C\" void litorch_
 
 (set-doc! 'c-inline
   "(c-inline \"c++ code\")
-Lush-style inline C++ escape hatch inside `define-native` / `define-native-module`.
-In statement position, emits raw C++ statements; in expression position, emits a raw C++ expression.")
+Lush-style inline C/C++17 escape hatch inside `define-native` / `define-native-module`.
+- Variable naming: Scheme param/local `foo-bar` is bound in C++ as `v_foo_bar`
+  (`-` -> `_`, `?` -> `_p`, `!` -> `_bang`); sibling module fns are `lt_fn_<name>`.
+- Position: statement position emits `<code>;`, expression position emits `(<code>)`,
+  return position emits `return (<code>);` (use `[&]() -> RetType { ... }()` for multi-statement returns).
+- Headers: includes `<cmath>`, `<cstdint>`, `<algorithm>`, `<cstdio>`, `<string>`, `<vector>`,
+  `litorch::LispError`, and full `<torch/torch.h>` whenever `tensor` is used.
+- Inspect generated C++ with `(c-source fn-name)`.
+Example:
+  (define-native (popcount64 (x int64) -> int64)
+    (c-inline \"__builtin_popcountll(static_cast<unsigned long long>(v_x))\"))")
 (set-doc! '*native-cache-dir*
   "Directory where `define-native` stores content-hashed generated `.cpp` and compiled `.so` artifacts (default: \"build/native_cache\").")
 (set-doc! '*native-verbose*
@@ -290,8 +326,13 @@ In statement position, emits raw C++ statements; in expression position, emits a
 (set-doc! 'tensor
   "(tensor data ['dtype dt] ['device dev] ['requires-grad bool])
 Create a PyTorch Tensor from nested lists, vectors, scalars, or another tensor.
-Tensors support both functional calls (tensor-matmul a b) and OOP dispatch (a 'matmul b).
-Call (t 'methods) to list all Tensor methods, or (help tensor matmul) for a specific method.")
+When 'dtype is omitted, infers: all bools -> 'bool, all ints -> 'int64, any float -> 'float32.
+Supported dtypes: 'float32 ('float/'f32), 'float64 ('double/'f64), 'float16 ('half/'f16),
+  'bfloat16 ('bf16), 'int8 ('i8), 'uint8 ('u8/'byte), 'int16 ('i16/'short),
+  'int32 ('i32/'int), 'int64 ('i64/'long), 'bool, 'complex64 ('c64), 'complex128 ('c128).
+Supports functional calls (tensor-matmul a b), OOP dispatch (a 'matmul b), and PyTorch/NumPy
+bracket slicing (a [2:6, :]) / assignment (a [2:6, :] val).
+Call (t 'methods) to list all Tensor methods, or (help tensor to) for a specific method.")
 (set-doc! 'tensor-zeros "(tensor-zeros shape ['dtype dt] ['device dev] ['requires-grad bool]) — All-zero tensor.")
 (set-doc! 'tensor-ones "(tensor-ones shape [opts...]) — All-one tensor.")
 (set-doc! 'tensor-full "(tensor-full shape val [opts...]) — Tensor filled with scalar val.")
@@ -304,9 +345,23 @@ Call (t 'methods) to list all Tensor methods, or (help tensor matmul) for a spec
 (set-doc! 'tensor-from-ptr "(tensor-from-ptr ptr shape dtype) — Build tensor by copying a raw C FFI buffer.")
 (set-doc! 'tensor-data-ptr "(tensor-data-ptr t) / (t 'data-ptr) — Zero-copy raw void* pointer to contiguous tensor data.")
 (set-doc! 'tensor-shape "(tensor-shape t) / (t 'shape) — Return tensor dimensions as a list of integers.")
-(set-doc! 'tensor-item "(tensor-item t) / (t 'item) — Extract Python/Scheme scalar from 1-element tensor.")
+(set-doc! 'tensor-dtype "(tensor-dtype t) / (t 'dtype) — Return tensor dtype symbol (e.g. 'float32, 'int64, 'bool).")
+(set-doc! 'tensor-device "(tensor-device t) / (t 'device) — Return tensor device symbol (e.g. 'cpu, 'xpu:0, 'cuda:0).")
+(set-doc! 'tensor-item "(tensor-item t) / (t 'item) — Extract Scheme scalar from a 1-element tensor.")
 (set-doc! 'tensor->list "(tensor->list t) / (t '->list) — Convert tensor to nested Scheme lists.")
-(set-doc! 'tensor-to "(tensor-to t dtype-or-device [dtype]) / (t 'to ...) — Cast dtype and/or move device.")
+(set-doc! 'tensor-clone "(tensor-clone t) / (t 'clone) — Return an independent deep copy of tensor t.")
+(set-doc! 'tensor-detach "(tensor-detach t) / (t 'detach) — Return a view detached from the autograd graph.")
+(set-doc! 'tensor-contiguous "(tensor-contiguous t) / (t 'contiguous) — Return a contiguous copy if non-contiguous.")
+(set-doc! 'tensor-to
+  "(tensor-to t arg1 [arg2 ...]) / (t 'to arg1 [arg2 ...])
+Cast tensor dtype and/or move to another device ('cpu, 'xpu, 'cuda).
+Accepts any combination of dtype and device symbols/strings:
+  (t 'to 'float64)         ; cast to float64
+  (t 'to 'int32)           ; cast to int32
+  (t 'to 'xpu 'float16)    ; move to Intel Arc XPU and cast to float16
+Supported dtypes: 'float32 ('float/'f32), 'float64 ('double/'f64), 'float16 ('half/'f16),
+  'bfloat16 ('bf16), 'int8 ('i8), 'uint8 ('u8/'byte), 'int16 ('i16/'short),
+  'int32 ('i32/'int), 'int64 ('i64/'long), 'bool, 'complex64 ('c64), 'complex128 ('c128).")
 (set-doc! 'tensor-reshape "(tensor-reshape t shape) / (t 'reshape shape) — Reshape tensor.")
 (set-doc! 'tensor-transpose "(tensor-transpose t d0 d1) / (t 'transpose d0 d1) — Swap two dimensions.")
 (set-doc! 'tensor-matmul "(tensor-matmul a b) / (a 'matmul b) — Matrix multiplication with broadcasting.")
@@ -319,6 +374,7 @@ Call (t 'methods) to list all Tensor methods, or (help tensor matmul) for a spec
   "(autograd-grad outputs inputs [grad-outputs] [retain-graph?] [create-graph?])
 Compute gradients of outputs w.r.t. inputs (supports higher-order derivatives with create-graph? #t).")
 (set-doc! 'with-no-grad "(with-no-grad thunk) — Run thunk inside torch::NoGradGuard (see also macro no-grad).")
+(set-doc! 'with-enable-grad "(with-enable-grad thunk) — Run thunk with PyTorch autograd explicitly enabled (see also macro enable-grad).")
 (set-doc! 'linalg-solve "(linalg-solve A B) — Solve linear system AX = B.")
 (set-doc! 'linalg-svd "(linalg-svd A [full-matrices?]) — Singular value decomposition returning (U S Vh).")
 (set-doc! 'linalg-eigh "(linalg-eigh A) — Symmetric eigendecomposition returning (eigenvalues eigenvectors).")
@@ -344,7 +400,10 @@ Compute gradients of outputs w.r.t. inputs (supports higher-order derivatives wi
   Tokenizers: Tokenizer, CharTokenizer, WordTokenizer
   Models & Train Utils: LeNet5, ResBlock2d, GPT (GPT2), DataLoader, Trainer,
                         CosineLRScheduler, clip-grad-norm!, classification-accuracy, evaluate-classifier
-  Try: (load \"lib/nnlib/nnlib.scm\") then (help Trainer), (help GPT), or (help Conv3D)")
+  Energy-Based Models:  EBM, LatentEBM, JointEmbeddingEBM,
+                        ebm-energy-loss, ebm-perceptron-loss, ebm-hinge-loss,
+                        ebm-log-loss, ebm-contrastive-loss, ebm-nll-loss, ebm-cd-loss
+  Try: (import \"nnlib\") then (help EBM), (help Trainer), (help GPT), or (help Conv3D)")
 (set-doc! 'nn-scaled-dot-product-attention
   "(nn-scaled-dot-product-attention q k v [attn-mask] [is-causal?]) — Transformer SDPA.")
 (set-doc! 'nn-mse-loss "(nn-mse-loss input target) — Mean squared error loss.")
@@ -376,3 +435,48 @@ Compute gradients of outputs w.r.t. inputs (supports higher-order derivatives wi
   ov-device-name, ov-best-device, ov-read-model, ov-save-model, ov-compile-model,
   ov-infer, OVModel, and direct graph builders (ov-param, ov-conv2d, ov-linear,
   ov-max-pool2d, ov-avg-pool2d, ov-relu, ov-tanh, ov-gelu, ov-flatten, ov-build-model).")
+
+;; ==================== Remote Interpreters & Parallel RPC ====================
+
+(set-doc! 'remote
+  "LiTorch Remote Interpreters & Parallel RPC (inspired by Lush's remote-lush):
+  Load OOP library via `(import \"remote\")`.
+  Spawn local child workers (`--worker`), SSH workers (`'host \"user@box\"`), or
+  connect to TCP servers (`litorch --serve 9999` / `'connect \"host\" 9999`).
+  Transfers all Lisp values AND PyTorch Tensors with bit-exact binary fidelity,
+  including tensors embedded directly in quasiquoted expressions!
+  Classes: RemoteLiTorch (alias: remote-litorch), WorkerPool.
+  Builtins: remote-spawn-local, remote-spawn-ssh, remote-connect, remote-serve,
+            remote-send-eval!, remote-send-set!, remote-send-get!, remote-send-call!,
+            remote-send-ping!, remote-ready?, remote-recv!, remote-alive?, remote-label,
+            remote-close!.
+  Try: (import \"remote\") then (help RemoteLiTorch) or (help WorkerPool)")
+
+(set-doc! 'remote-spawn-local
+  "(remote-spawn-local [exe-path] [extra-args]) — Spawn a local `litorch --worker` child process over binary pipes.")
+(set-doc! 'remote-spawn-ssh
+  "(remote-spawn-ssh host [remote-cmd] [ssh-opts]) — Spawn a remote `litorch --worker` over `ssh -T`.")
+(set-doc! 'remote-connect
+  "(remote-connect host port) — Connect to a remote `litorch --serve` TCP server.")
+(set-doc! 'remote-serve
+  "(remote-serve [bind-addr] port [once?]) — Start a binary RPC TCP server in this interpreter.")
+(set-doc! 'remote-alive?
+  "(remote-alive? conn) — Return #t if remote RPC connection is open.")
+(set-doc! 'remote-label
+  "(remote-label conn) — Return human-readable label for a remote RPC connection.")
+(set-doc! 'remote-close!
+  "(remote-close! conn) — Gracefully shut down remote connection and reap child process.")
+(set-doc! 'remote-send-eval!
+  "(remote-send-eval! conn expr-or-str) — Send an async eval request (AST with embedded Tensors or string).")
+(set-doc! 'remote-send-set!
+  "(remote-send-set! conn sym val) — Send an async global binding request.")
+(set-doc! 'remote-send-get!
+  "(remote-send-get! conn sym) — Send an async global variable fetch request.")
+(set-doc! 'remote-send-call!
+  "(remote-send-call! conn fn-sym args-list) — Send an async remote function call request.")
+(set-doc! 'remote-send-ping!
+  "(remote-send-ping! conn) — Send an async ping request.")
+(set-doc! 'remote-ready?
+  "(remote-ready? conn [timeout-ms=0]) — Non-blocking poll check for an incoming RPC reply.")
+(set-doc! 'remote-recv!
+  "(remote-recv! conn) — Receive and decode the next RPC reply (re-throws remote errors locally).")

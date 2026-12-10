@@ -65,6 +65,10 @@ All procedures capture the **lexical environment** where they were defined, not 
 - `(when test body...)`, `(unless test body...)` — one-armed multi-expression conditionals.
 - `(begin e1 e2 ...)` — sequential evaluation; last expression is in tail position.
 - `(do ((var init [step]) ...) (test result...) body...)` — R5RS iteration loop.
+- `(for (var start end [step]) body...)` — Lush-style **inclusive** numerical loop (`var` from `start` through `end` by `step`, default `1`; supports positive/negative integer & float steps; returns the last body expression of the final iteration, or `'()` if 0 iterations).
+- `(for* (var start end [step]) body...)` — Lush-style **exclusive** numerical loop (stops before `end`).
+- `(while cond body...)` — Lush-style loop evaluating `body...` while `cond` is truthy (returns the last body value, or `'()` if 0 iterations).
+- `(repeat n body...)` — Lush-style counted loop evaluating `body...` `n` times (returns the last body value, or `'()` if `n <= 0`).
 
 ### Quoting, Macros & Exceptions
 - `(quote datum)` / `'datum`

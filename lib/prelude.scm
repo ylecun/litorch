@@ -94,10 +94,139 @@
         ((pair? (car lst)) (append (flatten (car lst)) (flatten (cdr lst))))
         (else (cons (car lst) (flatten (cdr lst))))))
 
-;; PyTorch autograd convenience macro: (no-grad body...)
+;; PyTorch autograd convenience macros: (no-grad body...) and (enable-grad body...)
 (define-macro (no-grad . body)
   "Evaluate body... inside a PyTorch NoGradGuard (disabling autograd tracking)."
   `(with-no-grad (lambda () ,@body)))
+
+(define-macro (enable-grad . body)
+  "Evaluate body... with PyTorch autograd explicitly enabled (even inside a no-grad block)."
+  `(with-enable-grad (lambda () ,@body)))
+
+;; ==================== Lush-Style Loop Constructs & Gensym ====================
+
+(define %gensym-counter 0)
+(define (gensym . rest)
+  "Generate a fresh unique symbol with optional string/symbol prefix."
+  (set! %gensym-counter (+ %gensym-counter 1))
+  (let ((pfx (if (null? rest)
+                 "g"
+                 (if (symbol? (car rest)) (symbol->string (car rest)) (car rest)))))
+    (string->symbol (format "__~a_~a__" pfx %gensym-counter))))
+
+(define-macro (while cond-expr . body)
+  "Lush-style while loop: `(while cond body...)`.
+Repeatedly evaluates `body...` while `cond` is truthy (not `#f`).
+Returns the value of the last expression in the final iteration, or `()` if 0 iterations.
+Compiles to a direct zero-allocation VM jump loop inside functions."
+  (let ((loop-sym (gensym "while_loop"))
+        (res-sym  (gensym "while_res"))
+        (tmp-sym  (gensym "while_tmp")))
+    (if (null? body)
+        `(let ,loop-sym ((,res-sym '()))
+           (let ((,tmp-sym ,cond-expr))
+             (if ,tmp-sym
+                 (,loop-sym ,tmp-sym)
+                 ,res-sym)))
+        `(let ,loop-sym ((,res-sym '()))
+           (if ,cond-expr
+               (let ((,tmp-sym ,(cons 'begin body)))
+                 (,loop-sym ,tmp-sym))
+               ,res-sym)))))
+
+(define-macro (for spec . body)
+  "Lush-style inclusive numerical loop: `(for (var start end [step]) body...)`.
+Iterates `var` from `start` through `end` (inclusive) by `step` (default 1;
+supports positive and negative steps, integers and floats).
+Returns the value of the last expression in the final iteration, or `()` if 0 iterations.
+Compiles to a direct zero-allocation VM jump loop inside functions."
+  (when (or (not (list? spec)) (< (length spec) 3) (> (length spec) 4) (not (symbol? (car spec))))
+    (error "for: expects (for (var start end [step]) body...)"))
+  (let ((var       (car spec))
+        (start-e   (cadr spec))
+        (end-e     (caddr spec))
+        (has-step? (= (length spec) 4))
+        (end-sym   (gensym "for_end"))
+        (step-sym  (gensym "for_step"))
+        (loop-sym  (gensym "for_loop"))
+        (res-sym   (gensym "for_res"))
+        (tmp-sym   (gensym "for_tmp"))
+        (body-form (if (null? body) ''() (cons 'begin body))))
+    (if (not has-step?)
+        `(let ((,end-sym ,end-e))
+           (let ,loop-sym ((,var ,start-e) (,res-sym '()))
+             (if (<= ,var ,end-sym)
+                 (let ((,tmp-sym ,body-form))
+                   (,loop-sym (+ ,var 1) ,tmp-sym))
+                 ,res-sym)))
+        `(let ((,end-sym ,end-e)
+               (,step-sym ,(cadddr spec)))
+           (when (= ,step-sym 0)
+             (error "for: step cannot be 0"))
+           (if (> ,step-sym 0)
+               (let ,loop-sym ((,var ,start-e) (,res-sym '()))
+                 (if (<= ,var ,end-sym)
+                     (let ((,tmp-sym ,body-form))
+                       (,loop-sym (+ ,var ,step-sym) ,tmp-sym))
+                     ,res-sym))
+               (let ,loop-sym ((,var ,start-e) (,res-sym '()))
+                 (if (>= ,var ,end-sym)
+                     (let ((,tmp-sym ,body-form))
+                       (,loop-sym (+ ,var ,step-sym) ,tmp-sym))
+                     ,res-sym)))))))
+
+(define-macro (for* spec . body)
+  "Lush-style exclusive numerical loop: `(for* (var start end [step]) body...)`.
+Like `for`, but stops before `end` (`< end` for positive step, `> end` for negative step).
+Returns the value of the last expression in the final iteration, or `()` if 0 iterations."
+  (when (or (not (list? spec)) (< (length spec) 3) (> (length spec) 4) (not (symbol? (car spec))))
+    (error "for*: expects (for* (var start end [step]) body...)"))
+  (let ((var       (car spec))
+        (start-e   (cadr spec))
+        (end-e     (caddr spec))
+        (has-step? (= (length spec) 4))
+        (end-sym   (gensym "forx_end"))
+        (step-sym  (gensym "forx_step"))
+        (loop-sym  (gensym "forx_loop"))
+        (res-sym   (gensym "forx_res"))
+        (tmp-sym   (gensym "forx_tmp"))
+        (body-form (if (null? body) ''() (cons 'begin body))))
+    (if (not has-step?)
+        `(let ((,end-sym ,end-e))
+           (let ,loop-sym ((,var ,start-e) (,res-sym '()))
+             (if (< ,var ,end-sym)
+                 (let ((,tmp-sym ,body-form))
+                   (,loop-sym (+ ,var 1) ,tmp-sym))
+                 ,res-sym)))
+        `(let ((,end-sym ,end-e)
+               (,step-sym ,(cadddr spec)))
+           (when (= ,step-sym 0)
+             (error "for*: step cannot be 0"))
+           (if (> ,step-sym 0)
+               (let ,loop-sym ((,var ,start-e) (,res-sym '()))
+                 (if (< ,var ,end-sym)
+                     (let ((,tmp-sym ,body-form))
+                       (,loop-sym (+ ,var ,step-sym) ,tmp-sym))
+                     ,res-sym))
+               (let ,loop-sym ((,var ,start-e) (,res-sym '()))
+                 (if (> ,var ,end-sym)
+                     (let ((,tmp-sym ,body-form))
+                       (,loop-sym (+ ,var ,step-sym) ,tmp-sym))
+                     ,res-sym)))))))
+
+(define-macro (repeat n . body)
+  "Lush-style counted loop: `(repeat n body...)`.
+Evaluates `body...` `n` times, returning the last value (or `()` if `n <= 0`)."
+  (let ((loop-sym  (gensym "rep_loop"))
+        (i-sym     (gensym "rep_i"))
+        (res-sym   (gensym "rep_res"))
+        (tmp-sym   (gensym "rep_tmp"))
+        (body-form (if (null? body) ''() (cons 'begin body))))
+    `(let ,loop-sym ((,i-sym ,n) (,res-sym '()))
+       (if (> ,i-sym 0)
+           (let ((,tmp-sym ,body-form))
+             (,loop-sym (- ,i-sym 1) ,tmp-sym))
+           ,res-sym))))
 
 ;; Simple assertion helpers
 (define (assert-equal actual expected . msg)

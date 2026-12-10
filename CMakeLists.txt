@@ -17,6 +17,8 @@ add_executable(litorch
     src/builtins.cpp
     src/ffi.cpp
     src/tensor.cpp
+    src/remote.cpp
+    src/debug.cpp
     src/main.cpp
 )
 
@@ -28,7 +30,7 @@ target_include_directories(litorch PRIVATE
 
 target_compile_options(litorch PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_options(litorch PRIVATE -rdynamic)
-target_link_libraries(litorch PRIVATE "${TORCH_LIBRARIES}" ${LIBFFI_LIBRARIES} dl pthread)
+target_link_libraries(litorch PRIVATE "${TORCH_LIBRARIES}" ${LIBFFI_LIBRARIES} readline dl pthread)
 
 add_library(cpp_ext_sample SHARED examples/cpp_ext_sample.cpp)
 target_include_directories(cpp_ext_sample PRIVATE

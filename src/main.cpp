@@ -1,209 +1,34 @@
+#include "debug.hpp"
 #include "eval.hpp"
 #include "gc.hpp"
 #include "reader.hpp"
+#include "remote.hpp"
 
-#include <cerrno>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
-#include <poll.h>
-#include <readline/history.h>
-#include <readline/readline.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
 
 namespace {
 
-litorch::Interpreter* g_repl_interp = nullptr;
-
 void print_usage(const char* prog) {
     std::cout << "Usage: " << prog << " [options] [file.scm [args...]]\n"
               << "Options:\n"
-              << "  -e <expr>       Evaluate Scheme expression and exit\n"
-              << "  --no-prelude    Do not load lib/prelude.scm\n"
-              << "  -h, --help      Show this help message\n";
-}
-
-// Non-blocking getc for GNU Readline that pumps any registered GUI event hook
-// (e.g. Qt 6 QCoreApplication::processEvents) while waiting for keystrokes.
-int litorch_rl_getc(FILE* stream) {
-    int fd = fileno(stream);
-    while (true) {
-        auto hook = litorch::get_repl_event_hook();
-        if (hook) {
-            hook();
-        }
-        struct pollfd pfd {};
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        int timeout_ms = hook ? 10 : -1;
-        int ret = poll(&pfd, 1, timeout_ms);
-        if (ret > 0) {
-            if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
-                unsigned char c = 0;
-                ssize_t n = read(fd, &c, 1);
-                if (n <= 0) return EOF;
-                return static_cast<int>(c);
-            }
-        } else if (ret < 0 && errno != EINTR) {
-            return EOF;
-        }
-    }
-}
-
-char* symbol_generator(const char* text, int state) {
-    static std::vector<std::string> matches;
-    static size_t idx = 0;
-    if (state == 0) {
-        matches.clear();
-        idx = 0;
-        std::string prefix(text);
-
-        static const char* kSpecialForms[] = {
-            "define", "define-class", "define-method", "define-macro",
-            "lambda", "let", "let*", "letrec", "letrec*",
-            "if", "cond", "else", "case", "and", "or", "when", "unless",
-            "begin", "do", "set!", "setq", "quote", "quasiquote",
-            "try", "catch", "fields", "constructor", "method", "self", "super",
-            "help", "doc",
-            nullptr
-        };
-        for (int i = 0; kSpecialForms[i]; ++i) {
-            std::string s(kSpecialForms[i]);
-            if (s.rfind(prefix, 0) == 0) {
-                matches.push_back(std::move(s));
-            }
-        }
-        if (g_repl_interp) {
-            for (const auto& kv : g_repl_interp->global_env()->bindings()) {
-                const std::string& name = kv.first->name();
-                if (name.rfind(prefix, 0) == 0) {
-                    matches.push_back(name);
-                }
-            }
-        }
-    }
-    if (idx < matches.size()) {
-        return strdup(matches[idx++].c_str());
-    }
-    return nullptr;
-}
-
-char** litorch_completion(const char* text, int start, int end) {
-    (void)start;
-    (void)end;
-    rl_attempted_completion_over = 1;
-    return rl_completion_matches(text, symbol_generator);
-}
-
-std::string history_path() {
-    const char* home = std::getenv("HOME");
-    if (!home || !*home) return "";
-    return std::string(home) + "/.litorch_history";
-}
-
-void eval_repl_buffer(litorch::Interpreter& interp, const std::string& buffer) {
-    try {
-        auto forms = litorch::read_all(buffer, "<repl>");
-        for (auto& form : forms) {
-            litorch::Val res = litorch::eval(std::move(form), interp.global_env());
-            if (!res.is_void()) {
-                std::cout << "=> " << res.to_repr() << "\n";
-            }
-        }
-    } catch (const std::exception& e) {
-        std::cerr << "Error: " << e.what() << "\n";
-    }
-}
-
-void run_repl(litorch::Interpreter& interp) {
-    bool interactive_tty = (isatty(STDIN_FILENO) != 0);
-    std::string hist_file;
-
-    if (interactive_tty) {
-        g_repl_interp = &interp;
-        rl_getc_function = litorch_rl_getc;
-        rl_attempted_completion_function = litorch_completion;
-        rl_completer_word_break_characters = const_cast<char*>(" \t\n()[]\"';,`");
-        rl_bind_key('\t', rl_complete);
-        using_history();
-        hist_file = history_path();
-        if (!hist_file.empty()) {
-            read_history(hist_file.c_str());
-        }
-    }
-
-    std::cout << "LiTorch Lisp (Scheme lexical binding + OOP + C/C++ FFI + PyTorch + RefCount GC)\n"
-              << "Type (help) for online docs, :gc for GC stats, or Ctrl-D / :quit to exit.\n";
-
-    std::string buffer;
-    while (true) {
-        const char* prompt = buffer.empty() ? "litorch> " : ".......> ";
-        std::string line;
-
-        if (interactive_tty) {
-            char* raw = readline(prompt);
-            if (!raw) {
-                std::cout << "\n";
-                break;
-            }
-            line = raw;
-            std::free(raw);
-        } else {
-            std::cout << prompt << std::flush;
-            if (!std::getline(std::cin, line)) {
-                std::cout << "\n";
-                break;
-            }
-        }
-
-        if (buffer.empty()) {
-            if (line == ":quit" || line == ":q") break;
-            if (line == ":help" || line == ":h") {
-                eval_repl_buffer(interp, "(help)");
-                continue;
-            }
-            if (line == ":gc") {
-                eval_repl_buffer(interp, "(gc-stats)");
-                continue;
-            }
-            if (line.find_first_not_of(" \t\r\n") == std::string::npos) {
-                continue;
-            }
-        }
-
-        if (!buffer.empty()) buffer += "\n";
-        buffer += line;
-
-        int bal = litorch::check_parens_balance(buffer);
-        if (bal > 0) {
-            continue;  // wait for closing delimiters
-        }
-        if (bal < 0) {
-            std::cerr << "Read error: unexpected closing delimiter\n";
-            buffer.clear();
-            continue;
-        }
-        if (interactive_tty && !buffer.empty()) {
-            add_history(buffer.c_str());
-        }
-        eval_repl_buffer(interp, buffer);
-        buffer.clear();
-    }
-
-    if (interactive_tty) {
-        if (!hist_file.empty()) {
-            write_history(hist_file.c_str());
-        }
-        g_repl_interp = nullptr;
-    }
+              << "  -e <expr>             Evaluate Scheme expression and exit\n"
+              << "  --no-prelude          Do not load lib/prelude.scm\n"
+              << "  --worker              Run as a binary RPC remote worker (stdio)\n"
+              << "  --serve [host:]port   Run as a binary RPC TCP server\n"
+              << "  -h, --help            Show this help message\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     bool load_prelude = true;
+    bool worker_mode = false;
+    std::string serve_spec;
+    int serve_max_clients = 0;
     std::string eval_expr;
     std::string script_path;
     std::vector<litorch::Val> script_args;
@@ -215,6 +40,15 @@ int main(int argc, char** argv) {
             return 0;
         } else if (arg == "--no-prelude") {
             load_prelude = false;
+        } else if (arg == "--worker") {
+            worker_mode = true;
+        } else if (arg == "--serve" || arg == "--serve-once") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: " << arg << " requires a [host:]port argument\n";
+                return 1;
+            }
+            serve_spec = argv[++i];
+            if (arg == "--serve-once") serve_max_clients = 1;
         } else if (arg == "-e") {
             if (i + 1 >= argc) {
                 std::cerr << "Error: -e requires an expression argument\n";
@@ -230,9 +64,35 @@ int main(int argc, char** argv) {
         }
     }
 
+    // In --worker mode, isolate the binary RPC stdout channel BEFORE initializing
+    // the interpreter or libtorch, redirecting any normal stdout prints to stderr.
+    int rpc_in_fd = -1;
+    int rpc_out_fd = -1;
+    if (worker_mode) {
+        rpc_in_fd = ::dup(STDIN_FILENO);
+        rpc_out_fd = ::dup(STDOUT_FILENO);
+        ::dup2(STDERR_FILENO, STDOUT_FILENO);
+    } else if (serve_spec.empty()) {
+        // Enable Ctrl-C (SIGINT) -> interactive break REPL in scripts, -e, and REPL
+        litorch::install_sigint_handler();
+    }
+
     try {
         litorch::Interpreter interp(load_prelude);
         interp.global_env()->define("*args*", litorch::vec_to_list(script_args));
+        bool is_interactive = !worker_mode && serve_spec.empty() && eval_expr.empty() && script_path.empty();
+        interp.global_env()->define("*interactive*", litorch::Val::make_bool(is_interactive));
+
+        if (worker_mode) {
+            int rc = litorch::run_remote_worker(interp, rpc_in_fd, rpc_out_fd);
+            ::close(rpc_in_fd);
+            ::close(rpc_out_fd);
+            return rc;
+        }
+
+        if (!serve_spec.empty()) {
+            return litorch::run_remote_server(interp, serve_spec, serve_max_clients);
+        }
 
         if (!eval_expr.empty()) {
             litorch::Val res = interp.eval_code(eval_expr, "<cli>");
@@ -247,8 +107,11 @@ int main(int argc, char** argv) {
             return 0;
         }
 
-        run_repl(interp);
+        litorch::run_top_repl(interp);
         return 0;
+    } catch (const litorch::BreakAbortError& e) {
+        std::cerr << e.what() << ".\n";
+        return 130;
     } catch (const std::exception& e) {
         std::cerr << "Fatal error: " << e.what() << "\n";
         return 1;

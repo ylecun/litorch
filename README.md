@@ -12,6 +12,8 @@ A C++17 Lisp interpreter and compiler featuring:
   - Single-header C++ native extension API ([include/litorch_ffi.hpp](include/litorch_ffi.hpp)) with automatic type marshaling including `torch::Tensor`
 - **First-class `Tensor` class backed by PyTorch (`libtorch`)** supporting both functional (`tensor-*`, `linalg-*`, `fft-*`, `nn-*`, `optim-*`) and object-oriented message-passing (`(t 'matmul b)`, `(t 'backward!)`, `(send t 'reshape '(3 2))`) styles
 - **Qt 6 OOP GUI Toolkit** ([lib/gui.scm](lib/gui.scm) + `build/liblitorch_qt.so`) with an **Emacs-style GNU Readline REPL** (persistent history + Tab completion) and **non-blocking GUI event multiplexing**, so windows stay live and interactive while you keep typing in the REPL
+- **Remote Interpreters & Parallel RPC** ([lib/remote.scm](lib/remote.scm)): Lush-style `RemoteLiTorch` and `WorkerPool` over local child processes, SSH, or TCP (`--worker`, `--serve`) with bit-exact binary PyTorch `Tensor` transfer and async RPC
+- **DWIM ("Do What I Mean") Code Synthesis** ([lib/dwim.scm](lib/dwim.scm)): `(dwim "...")` and `(define-dwim ...)` call Antigravity (`agy`) at define/compile time to synthesize and cache native-VM-compiled LiTorch Scheme functions from plain English descriptions
 - **Reference-count-based garbage collector** with immediate deterministic O(1) destruction for non-cyclic objects (including PyTorch tensors), an iterative free worklist, and a Bacon-Rajan cycle collector for cyclic closures, instances, and circular lists
 
 ## Documentation
@@ -26,6 +28,7 @@ Complete documentation is available in **[docs/](docs/README.md)**:
 - [Hardware Acceleration Guide (CPU / Intel Arc XPU / OpenVINO NPU)](docs/accelerators.md)
 - [C & C++ Foreign Function Interface (FFI) Guide](docs/ffi.md)
 - [Qt 6 OOP GUI Toolkit & Live REPL Guide](docs/gui.md)
+- [Remote Interpreters & Parallel RPC (`lib/remote.scm`)](docs/remote.md)
 - [Reference-Counted GC & Internals](docs/gc.md)
 
 ## Quick Start
@@ -52,6 +55,8 @@ make test
 ./litorch examples/oop_nn.scm                   # PyTorch nn.Module-style OOP Sequential MLP
 ./litorch examples/lenet_mnist.scm              # Minimalist LeNet-5 on MNIST (terminal loss & error rates)
 ./litorch examples/gpt2_text.scm                # Mini GPT-2 causal Transformer trained on text
+./litorch examples/ebm_demo.scm                 # Energy-Based Models (continuous EBM, JointEmbeddingEBM, LatentEBM)
+./litorch examples/remote_demo.scm              # RemoteLiTorch binary Tensor RPC & 4-worker data-parallel gradients
 ./litorch examples/ffi_demo.scm                 # libm/libc qsort callback + C++ Tensor extension
 ./litorch examples/bench_fib.scm                # Benchmark: LiTorch VM vs define-native C++ (compare with bench_fib.py)
 ./litorch examples/gui_tensor_demo.scm --run    # Live animated PyTorch Tensor visualizer (Qt 6)

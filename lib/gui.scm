@@ -311,8 +311,9 @@
                                     (py (+ pad-t (- ph (* (/ (- (car rest-y) ymin) span) ph)))))
                                 (loop (+ i 1) (cdr rest-y) (cons (list px py) acc)))))))
               (self 'draw-polyline pts color 2.0)
-              (self 'draw-text 4 (+ pad-t 10) (format "~a" ymax) "#9090b0" 8)
-              (self 'draw-text 4 (+ pad-t ph) (format "~a" ymin) "#9090b0" 8))))))
+              (let ((fmt (lambda (v) (/ (round (* v 1000.0)) 1000.0))))
+                (self 'draw-text 4 (+ pad-t 10) (format "~a" (fmt ymax)) "#9090b0" 8)
+                (self 'draw-text 4 (+ pad-t ph) (format "~a" (fmt ymin)) "#9090b0" 8)))))))
     self))
 
 ;; ==================== Timer ====================

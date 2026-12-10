@@ -7,6 +7,8 @@ build/
 # Optional local runtimes & downloaded datasets
 .opt/
 data/
+.litorch_dwim_cache/
+.litorch_native_cache/
 
 # Editor / Python backups
 *~

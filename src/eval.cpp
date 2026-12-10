@@ -1,5 +1,7 @@
 #include "eval.hpp"
+#include "debug.hpp"
 #include "reader.hpp"
+#include "remote.hpp"
 #include "vm.hpp"
 
 #include <algorithm>
@@ -356,7 +358,7 @@ void print_help_overview() {
               << "  (doc symb)               Return docstring as a string (or () if undocumented)\n"
               << "  (set-doc! 'symb \"...\")   Attach documentation to a symbol from any .scm file\n\n"
               << "Topics (try (help <topic>)):\n"
-              << "  language   oop   compiler   tensor   ffi   gui   gc\n\n"
+              << "  language   oop   compiler   tensor   nnlib   ffi   gui   remote   openvino   gc\n\n"
               << "Writing docstrings in .scm files:\n"
               << "  (define (f x) \"Docstring here.\" (* x x))\n"
               << "  (define PI 3.14159 \"Docstring for a variable.\")\n"
@@ -586,6 +588,8 @@ Val eval(Val expr, Rc<EnvObj> env) {
     static SymbolObj* sym_catch = intern_symbol("catch");
 
     while (true) {
+        handle_pending_sigint(env.get(), false);
+
         // Self-evaluating literals
         if (!expr.is_cons()) {
             if (expr.is_symbol()) {
@@ -1429,6 +1433,8 @@ Val eval(Val expr, Rc<EnvObj> env) {
 
                 try {
                     return eval(items[0], env);
+                } catch (const BreakAbortError&) {
+                    throw;
                 } catch (const LispError& e) {
                     Rc<EnvObj> catch_env = make_rc<EnvObj>(env);
                     catch_env->define(err_sym, make_string(e.what()));
@@ -1520,6 +1526,8 @@ Interpreter::Interpreter(bool load_prelude) : global_env_(make_rc<EnvObj>(nullpt
     register_builtins(global_env_.get());
     register_ffi(global_env_.get());
     register_tensor(global_env_.get());
+    register_remote(global_env_.get());
+    register_debug(global_env_.get());
     global_env_->enable_prim_tracking();
 
     if (load_prelude) {
@@ -1550,6 +1558,8 @@ Interpreter::Interpreter(bool load_prelude) : global_env_(make_rc<EnvObj>(nullpt
         try_load_lib("lib/prelude.scm", "../lib/prelude.scm");
         try_load_lib("lib/docs.scm", "../lib/docs.scm");
         try_load_lib("lib/compiler.scm", "../lib/compiler.scm");
+        try_load_lib("lib/dwim.scm", "../lib/dwim.scm");
+        try_load_lib("lib/pretty.scm", "../lib/pretty.scm");
     }
 }
 
