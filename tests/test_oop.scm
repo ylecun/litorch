@@ -193,4 +193,76 @@
 (test-oop-gc)
 (gc-set-auto-cycle! #t)
 
+;; 7. Dot-notation: `(obj.method args...)`, `obj.field`, chaining, `set!`/`setq`,
+;;    callable fields, bound methods, `super.init`, Tensor props & Dict keys!
+(define-class DotVec ()
+  (fields (x 0.0) (y 0.0) (fn #f))
+  (constructor (x0 y0)
+    (setq x x0 y y0
+          fn (lambda (k) (+ (* x k) y))))
+  (method (norm2) (+ (* x x) (* y y)))
+  (method (scale k) (DotVec (* x k) (* y k)))
+  (method (add-x dx) (setq self.x (+ self.x dx)) self.x))
+
+(define-class DotSubVec (DotVec)
+  (fields (tag "sub") (child #f))
+  (constructor (t x0 y0)
+    (super.init x0 y0)
+    (setq self.tag t)))
+
+(let* ((v (DotVec 3.0 4.0))
+       (s (DotSubVec "hello" 1.0 2.0)))
+  ;; Method calls (0-arg and multi-arg)
+  (assert-near (v.norm2) 25.0 1e-6 "dot 0-arg method (v.norm2)")
+  (assert-near ((v.scale 2.0) 'norm2) 100.0 1e-6 "dot 1-arg method (v.scale 2.0)")
+  ;; Field reads
+  (assert-near v.x 3.0 1e-6 "dot field read v.x")
+  (assert-near v.y 4.0 1e-6 "dot field read v.y")
+  (assert-equal s.tag "hello" "dot inherited constructor super.init + self.tag")
+  (assert-near (s.norm2) 5.0 1e-6 "dot inherited method call (s.norm2)")
+  ;; Callable field invocation: `(v.fn 10.0)`
+  (assert-near (v.fn 10.0) 34.0 1e-6 "dot callable field (v.fn 10.0)")
+  ;; Bound method in value position: `(map v.scale '(2.0 3.0))`
+  (let ((scaled (map v.scale '(2.0 3.0))))
+    (assert-near ((car scaled) 'x) 6.0 1e-6 "dot bound method 0")
+    (assert-near ((cadr scaled) 'y) 12.0 1e-6 "dot bound method 1"))
+  ;; Chained field & method access + mutation via `set!` and `setq`
+  (set! s.child v)
+  (assert-near s.child.x 3.0 1e-6 "chained field read s.child.x")
+  (assert-near (s.child.norm2) 25.0 1e-6 "chained method call (s.child.norm2)")
+  (set! s.child.x 6.0)
+  (assert-near v.x 6.0 1e-6 "chained set! s.child.x")
+  (assert-equal (setq s.child.y 8.0 s.tag "world") "world" "chained setq multi-pair")
+  (assert-near (v.norm2) 100.0 1e-6 "mutated fields reflected in (v.norm2)")
+  (assert-equal s.tag "world" "setq updated s.tag")
+  ;; Closure capturing dotted variable inside compiled VM lambda!
+  (let ((inc (lambda (d) (set! v.x (+ v.x d)) v.x)))
+    (assert-near (inc 4.0) 10.0 1e-6 "dot inside VM closure captures root local"))
+  ;; Inside method using `self.x`
+  (assert-near (v.add-x 2.0) 12.0 1e-6 "self.x inside method"))
+
+;; Dot notation on PyTorch Tensors (properties & method calls)
+(let* ((t (tensor '((1.0 2.0 3.0) (4.0 5.0 6.0)) 'dtype 'float32 'requires-grad #t))
+       (loss (t.sum)))
+  (assert-equal t.shape '(2 3) "tensor property t.shape")
+  (assert-equal t.ndim 2 "tensor property t.ndim")
+  (assert-equal t.numel 6 "tensor property t.numel")
+  (assert-equal t.dtype 'float32 "tensor property t.dtype")
+  (assert-equal t.T.shape '(3 2) "chained tensor transpose property t.T.shape")
+  (assert-equal ((t.reshape '(3 2)) 'shape) '(3 2) "tensor method call (t.reshape '(3 2))")
+  (loss.backward!)
+  (assert-equal t.grad.shape '(2 3) "chained tensor grad property t.grad.shape")
+  (assert-near ((t.grad.sum) 'item) 6.0 1e-5 "chained tensor grad method (t.grad.sum)"))
+
+;; Dot notation on Dicts (read, set!, setq)
+(let ((d (make-dict)))
+  (set! d.lr 0.01)
+  (setq d.epochs 10 d.name "demo")
+  (assert-near d.lr 0.01 1e-8 "dict dot read d.lr")
+  (assert-equal d.epochs 10 "dict dot read d.epochs")
+  (assert-equal d.name "demo" "dict dot read d.name"))
+
+;; Quoted symbols with dots remain untouched plain symbols!
+(assert-equal (symbol->string 'foo.bar) "foo.bar" "quoted dotted symbol untouched")
+
 (println "PASS: test_oop.scm")

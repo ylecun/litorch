@@ -57,10 +57,59 @@ QT_INCLUDES := -isystem $(SYS_PREFIX_ABS)/include/qt6 \
                -isystem $(SYS_PREFIX_ABS)/include/qt6/QtWidgets
 QT_LIBS     := -lQt6Widgets -lQt6Gui -lQt6Core
 
+QT_GL_INCLUDES := $(QT_INCLUDES) \
+                  -isystem $(SYS_PREFIX_ABS)/include/qt6/QtOpenGL \
+                  -isystem $(SYS_PREFIX_ABS)/include/qt6/QtOpenGLWidgets
+QT_GL_LIBS     := -lQt6OpenGLWidgets -lQt6OpenGL $(QT_LIBS)
+
 OV_LIBDIR   := $(abspath $(if $(wildcard $(OPENVINO_PREFIX)/lib/libopenvino.so),$(OPENVINO_PREFIX)/lib,$(OPENVINO_PREFIX)/lib/intel64))
 OV_INCLUDES := -isystem $(OPENVINO_PREFIX)/include
 OV_LDFLAGS  := -L$(OV_LIBDIR) -Wl,-rpath,$(OV_LIBDIR)
 OV_LIBS     := -lopenvino
+
+MUJOCO_PREFIX   ?= $(if $(wildcard .opt/mujoco/include/mujoco/mujoco.h),.opt/mujoco,/usr/local)
+MUJOCO_PREFIX_ABS := $(abspath $(MUJOCO_PREFIX))
+MUJOCO_INCLUDES := -isystem $(MUJOCO_PREFIX_ABS)/include
+MUJOCO_LDFLAGS  := -L$(MUJOCO_PREFIX_ABS)/lib -Wl,-rpath,$(MUJOCO_PREFIX_ABS)/lib
+MUJOCO_LIBS     := -lmujoco
+
+RAYLIB_PREFIX   ?= $(if $(wildcard .opt/raylib/include/raylib.h),.opt/raylib,/usr/local)
+RAYLIB_PREFIX_ABS := $(abspath $(RAYLIB_PREFIX))
+RAYLIB_INCLUDES := -isystem $(RAYLIB_PREFIX_ABS)/include
+RAYLIB_LDFLAGS  := -L$(RAYLIB_PREFIX_ABS)/lib -Wl,-rpath,$(RAYLIB_PREFIX_ABS)/lib
+RAYLIB_LIBS     := -lraylib -lm -ldl -lpthread
+
+FAISS_PREFIX    ?= $(if $(wildcard .opt/faiss/include/faiss/Index.h),.opt/faiss,/usr/local)
+FAISS_PREFIX_ABS := $(abspath $(FAISS_PREFIX))
+FAISS_INCLUDES  := -isystem $(FAISS_PREFIX_ABS)/include
+FAISS_LDFLAGS   := -L$(FAISS_PREFIX_ABS)/lib -Wl,-rpath,$(FAISS_PREFIX_ABS)/lib
+FAISS_LIBS      := -lfaiss -fopenmp
+
+OPENCSG_PREFIX    ?= $(if $(wildcard .opt/opencsg/include/opencsg.h),.opt/opencsg,/usr/local)
+OPENCSG_PREFIX_ABS := $(abspath $(OPENCSG_PREFIX))
+OPENCSG_INCLUDES  := -isystem $(OPENCSG_PREFIX_ABS)/include
+OPENCSG_LDFLAGS   := -L$(OPENCSG_PREFIX_ABS)/lib -Wl,-rpath,$(OPENCSG_PREFIX_ABS)/lib
+OPENCSG_LIBS      := -lopencsg -lGL
+
+CGAL_PREFIX       ?= $(if $(wildcard .opt/cgal/include/CGAL/version.h),.opt/cgal,/usr)
+CGAL_PREFIX_ABS   := $(abspath $(CGAL_PREFIX))
+CGAL_INCLUDES     := -isystem $(CGAL_PREFIX_ABS)/include -isystem $(CGAL_PREFIX_ABS)/include/eigen3
+CGAL_LDFLAGS      := -L$(CGAL_PREFIX_ABS)/lib -Wl,-rpath,$(CGAL_PREFIX_ABS)/lib
+CGAL_LIBS         := -lgmp -lmpfr
+
+FFMPEG_PREFIX     ?= $(if $(wildcard .opt/ffmpeg/include/libavformat/avformat.h),.opt/ffmpeg,/usr)
+FFMPEG_PREFIX_ABS := $(abspath $(FFMPEG_PREFIX))
+HAS_FFMPEG        := $(wildcard $(FFMPEG_PREFIX_ABS)/include/libavformat/avformat.h)
+HAS_V4L2          := $(wildcard /usr/include/linux/videodev2.h)
+HAS_LIBJPEG       := $(or $(wildcard $(SYS_PREFIX_ABS)/include/jpeglib.h),$(wildcard /usr/include/jpeglib.h))
+VIDEO_FLAGS       := $(if $(HAS_V4L2),-DLITORCH_WITH_V4L2=1,) $(if $(HAS_LIBJPEG),-DLITORCH_WITH_LIBJPEG=1,) $(if $(HAS_FFMPEG),-DLITORCH_WITH_FFMPEG=1,)
+VIDEO_INCLUDES    := $(if $(HAS_FFMPEG),-isystem $(FFMPEG_PREFIX_ABS)/include,)
+ifneq ($(HAS_FFMPEG),)
+  VIDEO_LDFLAGS   := -L$(FFMPEG_PREFIX_ABS)/lib -Wl,-rpath,$(FFMPEG_PREFIX_ABS)/lib
+else
+  VIDEO_LDFLAGS   :=
+endif
+VIDEO_LIBS        := $(if $(HAS_LIBJPEG),-ljpeg,) $(if $(HAS_FFMPEG),-lavformat -lavcodec -lavutil -lswscale,) -lpthread
 
 CORE_SRCS := src/gc.cpp src/value.cpp src/reader.cpp src/vm.cpp src/eval.cpp src/builtins.cpp src/ffi.cpp src/debug.cpp src/main.cpp
 TORCH_SRCS := src/tensor.cpp src/remote.cpp
@@ -71,11 +120,29 @@ TORCH_OBJS := $(patsubst src/%.cpp,build/%.o,$(TORCH_SRCS))
 TARGET := litorch
 EXT_SO := build/libcpp_ext_sample.so
 GUI_SO := build/liblitorch_qt.so
+GL3D_SO := build/liblitorch_gl3d.so
+MUSIC_SO := build/liblitorch_music.so
 OV_SO  := build/liblitorch_ov.so
+MUJOCO_SO := build/liblitorch_mujoco.so
+RAYLIB_SO := build/liblitorch_raylib.so
+FAISS_SO  := build/liblitorch_faiss.so
+OPENCSG_SO := build/liblitorch_opencsg.so
+CGAL_SO   := build/liblitorch_cgal.so
+VIDEO_SO  := build/liblitorch_video.so
 
-.PHONY: all test ext gui openvino clean
+HAS_ALSA := $(wildcard /usr/include/alsa/asoundlib.h)
+HAS_QT_GL := $(wildcard $(SYS_PREFIX_ABS)/include/qt6/QtOpenGLWidgets/QOpenGLWidget)
+HAS_MUJOCO := $(wildcard $(MUJOCO_PREFIX_ABS)/include/mujoco/mujoco.h)
+HAS_RAYLIB := $(wildcard $(RAYLIB_PREFIX_ABS)/include/raylib.h)
+HAS_FAISS  := $(wildcard $(FAISS_PREFIX_ABS)/include/faiss/Index.h)
+HAS_OPENCSG := $(and $(HAS_QT_GL),$(wildcard $(OPENCSG_PREFIX_ABS)/include/opencsg.h))
+HAS_CGAL   := $(wildcard $(CGAL_PREFIX_ABS)/include/CGAL/version.h)
+HAS_VIDEO  := $(or $(HAS_V4L2),$(HAS_FFMPEG))
+OPTIONAL_SOS := $(if $(HAS_ALSA),$(MUSIC_SO),) $(if $(HAS_QT_GL),$(GL3D_SO),) $(if $(HAS_MUJOCO),$(MUJOCO_SO),) $(if $(HAS_RAYLIB),$(RAYLIB_SO),) $(if $(HAS_FAISS),$(FAISS_SO),) $(if $(HAS_OPENCSG),$(OPENCSG_SO),) $(if $(HAS_CGAL),$(CGAL_SO),) $(if $(HAS_VIDEO),$(VIDEO_SO),)
 
-all: $(TARGET) $(EXT_SO) $(GUI_SO)
+.PHONY: all test ext gui gl3d music mujoco raylib faiss opencsg cgal video openvino clean
+
+all: $(TARGET) $(EXT_SO) $(GUI_SO) $(OPTIONAL_SOS)
 
 build:
 	mkdir -p build
@@ -91,34 +158,88 @@ $(TORCH_OBJS): build/%.o: src/%.cpp $(HEADERS) | build
 $(TARGET): $(CORE_OBJS) $(TORCH_OBJS)
 	$(CXX) $(CORE_OBJS) $(TORCH_OBJS) $(LDFLAGS) $(LIBS) -o $@
 
-$(EXT_SO): examples/cpp_ext_sample.cpp include/litorch_ffi.hpp $(HEADERS) | build
+$(EXT_SO): examples/core/cpp_ext_sample.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) -shared $(INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(TORCH_LIBS) -o $@
 
-$(GUI_SO): src/gui_qt.cpp include/litorch_ffi.hpp $(HEADERS) | build
+$(GUI_SO): src/gui_qt.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) -shared $(INCLUDES) $(QT_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(TORCH_LIBS) $(QT_LIBS) -o $@
+
+$(GL3D_SO): src/gl3d_qt.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -shared $(INCLUDES) $(QT_GL_INCLUDES) $< -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(QT_GL_LIBS) -o $@
+
+$(MUSIC_SO): src/music_linux.cpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -shared $(INCLUDES) $< -lasound -pthread -o $@
 
 $(OV_SO): src/openvino_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) -shared $(INCLUDES) $(OV_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(OV_LDFLAGS) $(TORCH_LIBS) $(OV_LIBS) -o $@
 
+$(MUJOCO_SO): src/mujoco_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -shared $(INCLUDES) $(MUJOCO_INCLUDES) $< $(MUJOCO_LDFLAGS) $(MUJOCO_LIBS) -o $@
+
+$(RAYLIB_SO): src/raylib_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -shared $(INCLUDES) $(RAYLIB_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(RAYLIB_LDFLAGS) $(TORCH_LIBS) $(RAYLIB_LIBS) -o $@
+
+$(FAISS_SO): src/faiss_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -fopenmp -shared $(INCLUDES) $(FAISS_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(FAISS_LDFLAGS) $(TORCH_LIBS) $(FAISS_LIBS) -o $@
+
+$(OPENCSG_SO): src/opencsg_ext.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) -shared $(INCLUDES) $(QT_GL_INCLUDES) $(OPENCSG_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(OPENCSG_LDFLAGS) $(TORCH_LIBS) $(QT_GL_LIBS) $(OPENCSG_LIBS) -o $@
+
+$(CGAL_SO): src/cgal_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(subst -O3,-O2,$(CXXFLAGS)) -shared $(INCLUDES) $(CGAL_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(CGAL_LDFLAGS) $(TORCH_LIBS) $(CGAL_LIBS) -o $@
+
+$(VIDEO_SO): src/video_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) -shared $(INCLUDES) $(VIDEO_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
+
 ext: $(EXT_SO)
 gui: $(GUI_SO)
+gl3d: $(GL3D_SO)
+music: $(MUSIC_SO)
+mujoco: $(MUJOCO_SO)
+raylib: $(RAYLIB_SO)
+faiss: $(FAISS_SO)
+opencsg: $(OPENCSG_SO)
+cgal: $(CGAL_SO)
+video: $(VIDEO_SO)
 openvino: $(OV_SO)
 
 test: all
 	./$(TARGET) tests/test_scheme.scm
 	./$(TARGET) tests/test_oop.scm
+	./$(TARGET) tests/test_pkg.scm
 	./$(TARGET) tests/test_help.scm
 	./$(TARGET) tests/test_gc.scm
 	./$(TARGET) tests/test_ffi.scm
 	./$(TARGET) tests/test_tensor.scm
+	./$(TARGET) tests/test_infix.scm
 	./$(TARGET) tests/test_nnlib.scm
+	./$(TARGET) tests/test_optim.scm
 	./$(TARGET) tests/test_ebm.scm
+	./$(TARGET) tests/test_jepa.scm
+	./$(TARGET) tests/test_memory.scm
+	./$(TARGET) tests/test_hub.scm
 	./$(TARGET) tests/test_native.scm
 	./$(TARGET) tests/test_break.scm
 	./$(TARGET) tests/test_dwim.scm
 	./$(TARGET) tests/test_pretty.scm
 	./$(TARGET) tests/test_remote.scm
 	QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_gui.scm
+	@if [ -f $(GL3D_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_gl3d.scm; fi
+	QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_image.scm
+	./$(TARGET) tests/test_audio.scm
+	./$(TARGET) tests/test_modular.scm
+	QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_eurorack_gui.scm
+	@if [ -f $(MUSIC_SO) ]; then ./$(TARGET) tests/test_music.scm; fi
+	@if [ -f $(MUSIC_SO) ]; then ./$(TARGET) tests/test_analog_synth.scm; fi
+	./$(TARGET) tests/test_neural_synth.scm
+	./$(TARGET) tests/test_jazz_composer.scm
+	@if [ -f $(MUJOCO_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_mujoco.scm; fi
+	@if [ -f $(RAYLIB_SO) ]; then ./$(TARGET) tests/test_raylib.scm; fi
+	@if [ -f $(FAISS_SO) ]; then ./$(TARGET) tests/test_faiss.scm; fi
+	@if [ -f $(OPENCSG_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_opencsg.scm; fi
+	@if [ -f $(CGAL_SO) ]; then ./$(TARGET) tests/test_cgal.scm; fi
+	@if [ -f $(VIDEO_SO) ]; then ./$(TARGET) tests/test_video.scm; fi
+	@if [ -d "$$HOME/Data/imagenet-1k/data" ]; then ./$(TARGET) tests/test_imagenet.scm; fi
 	@if [ -f $(OV_SO) ]; then ./$(TARGET) tests/test_openvino.scm; fi
 
 clean:

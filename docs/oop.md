@@ -123,7 +123,7 @@ Both reading (`x`) and writing (`(setq x val)` or `(set! x val)`) follow this ex
 
 ## 6. Callable Objects & PyTorch `nn.Module` Pattern
 
-Defining a `call` method lets instances behave like functions (see [examples/oop_nn.scm](file:///home/yann/Projects/litorch/examples/oop_nn.scm)):
+Defining a `call` method lets instances behave like functions (see [examples/neural/oop_nn.scm](file:///home/yann/Projects/litorch/examples/neural/oop_nn.scm)):
 
 ```scheme
 (define-class Module ()
@@ -146,7 +146,28 @@ Defining a `call` method lets instances behave like functions (see [examples/oop
 
 ---
 
-## 7. OOP Builtins & Introspection Reference
+## 7. Dot-Notation (`(obj.method args...)`, `obj.field`, Chaining & Mutation)
+
+In addition to message-passing `(obj 'method args...)` and `(field obj 'f)`, LiTorch supports concise **dot notation** across OOP instances, PyTorch `Tensor`s, optimizers, `super`, and `dict`s:
+
+| Syntax | Behavior | Equivalent |
+|---|---|---|
+| `(obj.method arg1 arg2)` | Invoke method `method` (or call a callable field like `(model.fc x)`) | `(obj 'method arg1 arg2)` |
+| `obj.field` | Read instance field (or bound method closure if no field exists) | `(field obj 'field)` |
+| `a.b.c` / `(a.b.m arg)` | Arbitrary chained field & method access (`model.fc.weight`, `(model.fc.weight.to 'xpu)`) | nested `field` / `send` |
+| `(set! obj.field val)` / `(setq obj.field val ...)` | Mutate instance field or dict key in place | `(set-field! obj 'field val)` |
+| `(super.init ...)` / `(self.method ...)` | Superclass and `self` calls via dot syntax | `(super 'init ...)` |
+| `t.shape`, `t.grad`, `t.dtype`, `t.T`, `(t.reshape '(2 3))` | Zero-arg tensor properties & method calls | `(t 'shape)`, `(t 'reshape '(2 3))` |
+| `d.key` / `(set! d.key val)` | Read/write dictionary entries by symbol name | `(dict-ref d 'key)` |
+
+> **Notes:**
+> - Dotted pairs `(a . b)` and variadic args `(define (f x . rest) ...)` are unaffected because they require whitespace around `.`.
+> - Floating-point numbers (`3.14`, `.5`), slice ellipses (`...`), and quoted symbols (`'foo.bar`) are unaffected.
+> - When a class has both a field and a method of the same name, call position `(obj.foo)` calls the method while value position `obj.foo` reads the field.
+
+---
+
+## 8. OOP Builtins & Introspection Reference
 
 | Procedure | Description |
 |---|---|

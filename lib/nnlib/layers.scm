@@ -38,8 +38,8 @@ Usage:
 (define-class Conv1d (Module)
   "1D Convolutional layer over [B, C_in, L] inputs.
 Usage:
-  (Conv1d in-ch out-ch kernel-size [stride=1] [padding=0] ['bias #t] ['device 'cpu])"
-  (fields in-ch out-ch kernel-size (stride 1) (padding 0) (use-bias #t) weight bias)
+  (Conv1d in-ch out-ch kernel-size [stride=1] [padding=0] ['dilation 1] ['groups 1] ['bias #t] ['device 'cpu])"
+  (fields in-ch out-ch kernel-size (stride 1) (padding 0) (dilation 1) (groups 1) (use-bias #t) weight bias)
   (constructor (ic oc ks . rest)
     (setq in-ch ic out-ch oc kernel-size ks)
     (let ((opts rest))
@@ -49,14 +49,17 @@ Usage:
       (when (and (pair? opts) (not (symbol? (car opts))))
         (setq padding (car opts))
         (set! opts (cdr opts)))
-      (let ((cfg (%nn-parse-opts opts '((bias . #t) (device . cpu)))))
+      (let ((cfg (%nn-parse-opts opts '((bias . #t) (dilation . 1) (groups . 1) (device . cpu)))))
         (setq use-bias (dict-ref cfg 'bias #t)
+              dilation (dict-ref cfg 'dilation 1)
+              groups   (dict-ref cfg 'groups 1)
               device   (dict-ref cfg 'device 'cpu))))
     (self 'reset-parameters!))
   (method (reset-parameters!)
-    (let* ((fan-in (* in-ch kernel-size))
+    (let* ((ic-g (quotient in-ch groups))
+           (fan-in (* ic-g kernel-size))
            (std (sqrt (/ 2.0 fan-in))))
-      (setq weight (%nn-leaf-tensor (tensor-mul (tensor-randn (list out-ch in-ch kernel-size)) std) device)
+      (setq weight (%nn-leaf-tensor (tensor-mul (tensor-randn (list out-ch ic-g kernel-size)) std) device)
             bias   (if use-bias (tensor-zeros (list out-ch) 'device device 'requires-grad #t) #f)))
     self)
   (method (move-own-parameters! dev)
@@ -66,7 +69,7 @@ Usage:
   (method (own-parameters)
     (if use-bias (list weight bias) (list weight)))
   (method (forward x)
-    (nn-conv1d x weight (if use-bias bias #f) stride padding)))
+    (nn-conv1d x weight (if use-bias bias #f) stride padding dilation groups)))
 
 (define-class Conv2d (Module)
   "2D Convolutional layer over [B, C_in, H, W] inputs (aliased as `Conv2D`).

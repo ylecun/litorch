@@ -1,5 +1,6 @@
 #include "litorch_ffi.hpp"
 #include "eval.hpp"
+#include "qt_handle.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -27,6 +28,7 @@
 #include <QSlider>
 #include <QTextEdit>
 #include <QTimer>
+#include <QTransform>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -44,33 +46,136 @@ using namespace litorch;
 
 namespace {
 
-// Safe guarded handle around QObject* so destroyed Qt widgets never dangle.
-struct QtHandle {
-    QPointer<QObject> obj;
-    explicit QtHandle(QObject* p) : obj(p) {}
-};
-
-Val wrap_qobj(QObject* p, const char* tag) {
-    auto* h = new QtHandle(p);
-    return Val::adopt(new PointerObj(h, tag, [](void* raw) {
-        delete static_cast<QtHandle*>(raw);
+Val wrap_qimage(QImage img) {
+    auto* heap_img = new QImage(std::move(img));
+    return Val::adopt(new PointerObj(heap_img, "QImage", [](void* raw) {
+        delete static_cast<QImage*>(raw);
     }));
 }
 
-template <typename T>
-T* unwrap_qobj(const Val& v, const char* ctx) {
-    if (!v.is_pointer()) {
-        throw LispError(std::string(ctx) + ": expected Qt handle pointer, got " + v.type_name());
+QImage& unwrap_qimage(const Val& v, const char* ctx) {
+    if (!v.is_pointer() || v.as_pointer()->tag() != "QImage") {
+        throw LispError(std::string(ctx) + ": expected Qt Image handle, got " + v.type_name());
     }
-    auto* h = static_cast<QtHandle*>(v.as_pointer()->ptr());
-    if (!h || h->obj.isNull()) {
-        throw LispError(std::string(ctx) + ": Qt object has been destroyed or is null");
+    auto* img = static_cast<QImage*>(v.as_pointer()->ptr());
+    if (!img) {
+        throw LispError(std::string(ctx) + ": Qt Image handle is null");
     }
-    T* casted = qobject_cast<T*>(h->obj.data());
-    if (!casted) {
-        throw LispError(std::string(ctx) + ": Qt handle type mismatch");
+    return *img;
+}
+
+QColor parse_color(const Val& v, const QColor& fallback = Qt::white);
+
+void draw_line_on_image(QImage& img, const std::vector<Val>& args, size_t off) {
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QColor col = (args.size() > off + 4) ? parse_color(args[off + 4], Qt::white) : Qt::white;
+    double lw = (args.size() > off + 5) ? args[off + 5].as_number() : 1.5;
+    p.setPen(QPen(col, lw));
+    p.drawLine(QPointF(args.at(off).as_number(), args.at(off + 1).as_number()),
+               QPointF(args.at(off + 2).as_number(), args.at(off + 3).as_number()));
+}
+
+void draw_rect_on_image(QImage& img, const std::vector<Val>& args, size_t off) {
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QColor fill = (args.size() > off + 4) ? parse_color(args[off + 4], Qt::transparent) : Qt::transparent;
+    QColor stroke = (args.size() > off + 5) ? parse_color(args[off + 5], Qt::white) : Qt::white;
+    double lw = (args.size() > off + 6) ? args[off + 6].as_number() : 1.5;
+    p.setBrush(fill == Qt::transparent ? QBrush(Qt::NoBrush) : QBrush(fill));
+    p.setPen(stroke == Qt::transparent ? QPen(Qt::NoPen) : QPen(stroke, lw));
+    p.drawRect(QRectF(args.at(off).as_number(), args.at(off + 1).as_number(),
+                      args.at(off + 2).as_number(), args.at(off + 3).as_number()));
+}
+
+void draw_circle_on_image(QImage& img, const std::vector<Val>& args, size_t off) {
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    double cx = args.at(off).as_number();
+    double cy = args.at(off + 1).as_number();
+    double r = args.at(off + 2).as_number();
+    QColor fill = (args.size() > off + 3) ? parse_color(args[off + 3], Qt::transparent) : Qt::transparent;
+    QColor stroke = (args.size() > off + 4) ? parse_color(args[off + 4], Qt::white) : Qt::white;
+    double lw = (args.size() > off + 5) ? args[off + 5].as_number() : 1.5;
+    p.setBrush(fill == Qt::transparent ? QBrush(Qt::NoBrush) : QBrush(fill));
+    p.setPen(stroke == Qt::transparent ? QPen(Qt::NoPen) : QPen(stroke, lw));
+    p.drawEllipse(QPointF(cx, cy), r, r);
+}
+
+void draw_text_on_image(QImage& img, const std::vector<Val>& args, size_t off) {
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    double x = args.at(off).as_number();
+    double y = args.at(off + 1).as_number();
+    QString txt = QString::fromStdString(args.at(off + 2).to_display());
+    QColor col = (args.size() > off + 3) ? parse_color(args[off + 3], Qt::white) : Qt::white;
+    int pt = (args.size() > off + 4) ? static_cast<int>(args[off + 4].as_number()) : 12;
+    QFont f = p.font();
+    f.setPointSize(pt);
+    p.setFont(f);
+    p.setPen(col);
+    p.drawText(QPointF(x, y), txt);
+}
+
+void draw_polygon_on_image(QImage& img, const std::vector<Val>& args, size_t off) {
+    auto pts = list_to_vec(args.at(off), "draw-polygon!");
+    if (pts.size() < 3) return;
+    QPolygonF poly;
+    poly.reserve(static_cast<int>(pts.size()));
+    for (const auto& pt : pts) {
+        auto xy = list_to_vec(pt, "polygon point");
+        if (xy.size() != 2) throw LispError("draw-polygon!: each point must be (x y)");
+        poly << QPointF(xy[0].as_number(), xy[1].as_number());
     }
-    return casted;
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QColor fill = (args.size() > off + 1) ? parse_color(args[off + 1], Qt::transparent) : Qt::transparent;
+    QColor stroke = (args.size() > off + 2) ? parse_color(args[off + 2], Qt::white) : Qt::white;
+    double lw = (args.size() > off + 3) ? args[off + 3].as_number() : 1.5;
+    p.setBrush(fill == Qt::transparent ? QBrush(Qt::NoBrush) : QBrush(fill));
+    p.setPen(stroke == Qt::transparent ? QPen(Qt::NoPen) : QPen(stroke, lw));
+    p.drawPolygon(poly);
+}
+
+void blit_qimage(QImage& dst,
+                 const QImage& src,
+                 const QRectF& src_rect,
+                 const QRectF& dst_rect,
+                 double angle_deg,
+                 double opacity,
+                 bool smooth) {
+    QPainter p(&dst);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
+    p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    if (opacity < 1.0) {
+        p.setOpacity(std::clamp(opacity, 0.0, 1.0));
+    }
+    if (angle_deg != 0.0) {
+        QPointF center = dst_rect.center();
+        p.translate(center);
+        p.rotate(angle_deg);
+        QRectF centered(-dst_rect.width() * 0.5, -dst_rect.height() * 0.5,
+                        dst_rect.width(), dst_rect.height());
+        p.drawImage(centered, src, src_rect);
+    } else {
+        p.drawImage(dst_rect, src, src_rect);
+    }
+}
+
+torch::Tensor qimage_to_tensor(const QImage& input) {
+    QImage rgba = (input.format() == QImage::Format_RGBA8888)
+                      ? input
+                      : input.convertToFormat(QImage::Format_RGBA8888);
+    int h = rgba.height();
+    int w = rgba.width();
+    torch::Tensor t = torch::empty({h, w, 4}, torch::kUInt8);
+    uint8_t* dst = t.data_ptr<uint8_t>();
+    int64_t row_bytes = static_cast<int64_t>(w) * 4;
+    for (int y = 0; y < h; ++y) {
+        std::memcpy(dst + y * row_bytes, rgba.constScanLine(y), static_cast<size_t>(row_bytes));
+    }
+    return t;
 }
 
 struct CallbackSlot {
@@ -112,7 +217,7 @@ QApplication* ensure_app() {
     return g_app;
 }
 
-QColor parse_color(const Val& v, const QColor& fallback = Qt::white) {
+QColor parse_color(const Val& v, const QColor& fallback) {
     if (v.is_nil() || (v.is_bool() && !v.as_bool())) return Qt::transparent;
     if (v.is_string()) return QColor(QString::fromStdString(v.as_string()->value()));
     if (v.is_symbol()) return QColor(QString::fromStdString(v.as_symbol()->name()));
@@ -167,9 +272,17 @@ public:
         : QWidget(parent), image_(w, h, QImage::Format_RGBA8888) {
         image_.fill(QColor(24, 24, 36));
         setMinimumSize(64, 64);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         resize(w, h);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
+    }
+
+    QSize sizeHint() const override { return image_.size(); }
+
+    void set_keep_aspect(bool keep) {
+        keep_aspect_ = keep;
+        update();
     }
 
     QImage& image() { return image_; }
@@ -192,17 +305,33 @@ public:
     void set_on_key_release(std::shared_ptr<CallbackSlot> cb) { on_key_release_ = std::move(cb); }
 
 protected:
+    QRect target_rect() const {
+        if (!keep_aspect_ || image_.isNull() || width() <= 0 || height() <= 0) {
+            return rect();
+        }
+        QSize fitted = image_.size().scaled(size(), Qt::KeepAspectRatio);
+        int x = (width() - fitted.width()) / 2;
+        int y = (height() - fitted.height()) / 2;
+        return QRect(x, y, fitted.width(), fitted.height());
+    }
+
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
-        p.setRenderHint(QPainter::SmoothPixmapTransform, false);
-        p.drawImage(rect(), image_);
+        QRect dst = target_rect();
+        if (keep_aspect_ && dst != rect()) {
+            p.fillRect(rect(), QColor(5, 7, 15));
+        }
+        bool scaled = (dst.size() != image_.size());
+        p.setRenderHint(QPainter::SmoothPixmapTransform, keep_aspect_ && scaled);
+        p.drawImage(dst, image_);
     }
 
     // Map widget coordinates to backing image coordinates.
     std::pair<double, double> map_pos(const QPointF& pos) const {
-        double sx = width() > 0 ? static_cast<double>(image_.width()) / width() : 1.0;
-        double sy = height() > 0 ? static_cast<double>(image_.height()) / height() : 1.0;
-        return {pos.x() * sx, pos.y() * sy};
+        QRect dst = target_rect();
+        double sx = dst.width() > 0 ? static_cast<double>(image_.width()) / dst.width() : 1.0;
+        double sy = dst.height() > 0 ? static_cast<double>(image_.height()) / dst.height() : 1.0;
+        return {(pos.x() - dst.x()) * sx, (pos.y() - dst.y()) * sy};
     }
 
     void mousePressEvent(QMouseEvent* ev) override {
@@ -261,6 +390,7 @@ protected:
 
 private:
     QImage image_;
+    bool keep_aspect_ = false;
     std::shared_ptr<CallbackSlot> on_press_;
     std::shared_ptr<CallbackSlot> on_move_;
     std::shared_ptr<CallbackSlot> on_release_;
@@ -746,6 +876,11 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         int h = (args.size() >= 2) ? static_cast<int>(args[1].as_number()) : 240;
         return wrap_qobj(new LiTorchCanvas(w, h), "LiTorchCanvas");
     });
+    def("qt-canvas-set-keep-aspect!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas-set-keep-aspect!"));
+        c->set_keep_aspect(args.at(1).is_truthy());
+        return Val::make_void();
+    });
     def("qt-canvas-clear!", [](const std::vector<Val>& args, EnvObj*) -> Val {
         auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas-clear!"));
         QColor col = (args.size() >= 2) ? parse_color(args[1], QColor(24, 24, 36)) : QColor(24, 24, 36);
@@ -864,6 +999,181 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
     def("qt-canvas-save!", [](const std::vector<Val>& args, EnvObj*) -> Val {
         auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas-save!"));
         return Val::make_bool(c->image().save(QString::fromStdString(args.at(1).as_string()->value())));
+    });
+    def("qt-canvas->image", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas->image"));
+        return wrap_qimage(c->image().copy());
+    });
+    // (qt-canvas-draw-image! canvas img x y [w h] [angle-deg] [opacity] [smooth?])
+    def("qt-canvas-draw-image!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas-draw-image!"));
+        const QImage& src = unwrap_qimage(args.at(1), "qt-canvas-draw-image!");
+        double x = args.at(2).as_number();
+        double y = args.at(3).as_number();
+        double w = (args.size() >= 5 && args[4].is_number()) ? args[4].as_number() : static_cast<double>(src.width());
+        double h = (args.size() >= 6 && args[5].is_number()) ? args[5].as_number() : static_cast<double>(src.height());
+        double angle = (args.size() >= 7 && args[6].is_number()) ? args[6].as_number() : 0.0;
+        double opacity = (args.size() >= 8 && args[7].is_number()) ? args[7].as_number() : 1.0;
+        bool smooth = (args.size() >= 9) ? args[8].is_truthy() : true;
+        blit_qimage(c->image(), src, QRectF(0, 0, src.width(), src.height()),
+                    QRectF(x, y, w, h), angle, opacity, smooth);
+        c->update();
+        return Val::make_void();
+    });
+    // (qt-canvas-draw-sprite! canvas sheet sx sy sw sh dx dy [dw dh] [angle-deg] [opacity] [smooth?])
+    def("qt-canvas-draw-sprite!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas-draw-sprite!"));
+        const QImage& sheet = unwrap_qimage(args.at(1), "qt-canvas-draw-sprite!");
+        double sx = args.at(2).as_number();
+        double sy = args.at(3).as_number();
+        double sw = args.at(4).as_number();
+        double sh = args.at(5).as_number();
+        double dx = args.at(6).as_number();
+        double dy = args.at(7).as_number();
+        double dw = (args.size() >= 9 && args[8].is_number()) ? args[8].as_number() : sw;
+        double dh = (args.size() >= 10 && args[9].is_number()) ? args[9].as_number() : sh;
+        double angle = (args.size() >= 11 && args[10].is_number()) ? args[10].as_number() : 0.0;
+        double opacity = (args.size() >= 12 && args[11].is_number()) ? args[11].as_number() : 1.0;
+        bool smooth = (args.size() >= 13) ? args[12].is_truthy() : true;
+        blit_qimage(c->image(), sheet, QRectF(sx, sy, sw, sh),
+                    QRectF(dx, dy, dw, dh), angle, opacity, smooth);
+        c->update();
+        return Val::make_void();
+    });
+    // (qt-canvas-draw-tensor! canvas t x y [w h] [auto-scale?] [angle-deg] [opacity] [smooth?])
+    def("qt-canvas-draw-tensor!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas-draw-tensor!"));
+        if (!args.at(1).is_tensor()) throw LispError("qt-canvas-draw-tensor!: expected tensor");
+        bool auto_scale = (args.size() >= 7) ? args[6].is_truthy() : false;
+        QImage src = tensor_to_qimage(args.at(1).as_tensor()->tensor(), auto_scale);
+        double x = args.at(2).as_number();
+        double y = args.at(3).as_number();
+        double w = (args.size() >= 5 && args[4].is_number()) ? args[4].as_number() : static_cast<double>(src.width());
+        double h = (args.size() >= 6 && args[5].is_number()) ? args[5].as_number() : static_cast<double>(src.height());
+        double angle = (args.size() >= 8 && args[7].is_number()) ? args[7].as_number() : 0.0;
+        double opacity = (args.size() >= 9 && args[8].is_number()) ? args[8].as_number() : 1.0;
+        bool smooth = (args.size() >= 10) ? args[9].is_truthy() : true;
+        blit_qimage(c->image(), src, QRectF(0, 0, src.width(), src.height()),
+                    QRectF(x, y, w, h), angle, opacity, smooth);
+        c->update();
+        return Val::make_void();
+    });
+
+    // ==================== Image / Sprite ====================
+    def("qt-image-new", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        int w = static_cast<int>(args.at(0).as_number());
+        int h = static_cast<int>(args.at(1).as_number());
+        if (w <= 0 || h <= 0) throw LispError("qt-image-new: width and height must be positive");
+        QImage img(w, h, QImage::Format_RGBA8888);
+        QColor fill = (args.size() >= 3) ? parse_color(args[2], Qt::transparent) : Qt::transparent;
+        img.fill(fill);
+        return wrap_qimage(std::move(img));
+    });
+    def("qt-image-load", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        std::string path = args.at(0).as_string()->value();
+        QImage img(QString::fromStdString(path));
+        if (img.isNull()) {
+            throw LispError("qt-image-load: failed to load image from '" + path + "'");
+        }
+        return wrap_qimage(img.convertToFormat(QImage::Format_RGBA8888));
+    });
+    def("qt-image-from-tensor", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.at(0).is_tensor()) throw LispError("qt-image-from-tensor: expected tensor");
+        bool auto_scale = (args.size() >= 2) ? args[1].is_truthy() : false;
+        return wrap_qimage(tensor_to_qimage(args.at(0).as_tensor()->tensor(), auto_scale));
+    });
+    def("qt-image->tensor", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        const QImage& img = unwrap_qimage(args.at(0), "qt-image->tensor");
+        return make_tensor(qimage_to_tensor(img));
+    });
+    def("qt-image-save!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        const QImage& img = unwrap_qimage(args.at(0), "qt-image-save!");
+        return Val::make_bool(img.save(QString::fromStdString(args.at(1).as_string()->value())));
+    });
+    def("qt-image-width", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return Val::make_int(unwrap_qimage(args.at(0), "qt-image-width").width());
+    });
+    def("qt-image-height", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        return Val::make_int(unwrap_qimage(args.at(0), "qt-image-height").height());
+    });
+    def("qt-image-crop", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        const QImage& img = unwrap_qimage(args.at(0), "qt-image-crop");
+        int x = static_cast<int>(args.at(1).as_number());
+        int y = static_cast<int>(args.at(2).as_number());
+        int w = static_cast<int>(args.at(3).as_number());
+        int h = static_cast<int>(args.at(4).as_number());
+        return wrap_qimage(img.copy(x, y, w, h).convertToFormat(QImage::Format_RGBA8888));
+    });
+    def("qt-image-scale", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        const QImage& img = unwrap_qimage(args.at(0), "qt-image-scale");
+        int w = static_cast<int>(args.at(1).as_number());
+        int h = static_cast<int>(args.at(2).as_number());
+        bool smooth = (args.size() >= 4) ? args[3].is_truthy() : true;
+        return wrap_qimage(img.scaled(w, h, Qt::IgnoreAspectRatio,
+                                      smooth ? Qt::SmoothTransformation : Qt::FastTransformation)
+                               .convertToFormat(QImage::Format_RGBA8888));
+    });
+    def("qt-image-flip", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        const QImage& img = unwrap_qimage(args.at(0), "qt-image-flip");
+        bool horiz = (args.size() >= 2) ? args[1].is_truthy() : true;
+        bool vert = (args.size() >= 3) ? args[2].is_truthy() : false;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+        Qt::Orientations orient;
+        if (horiz) orient |= Qt::Horizontal;
+        if (vert) orient |= Qt::Vertical;
+        return wrap_qimage(img.flipped(orient).convertToFormat(QImage::Format_RGBA8888));
+#else
+        return wrap_qimage(img.mirrored(horiz, vert).convertToFormat(QImage::Format_RGBA8888));
+#endif
+    });
+    def("qt-image-rotate", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        const QImage& img = unwrap_qimage(args.at(0), "qt-image-rotate");
+        double angle = args.at(1).as_number();
+        bool smooth = (args.size() >= 3) ? args[2].is_truthy() : true;
+        QTransform tf;
+        tf.rotate(angle);
+        return wrap_qimage(img.transformed(tf, smooth ? Qt::SmoothTransformation : Qt::FastTransformation)
+                               .convertToFormat(QImage::Format_RGBA8888));
+    });
+    def("qt-image-clear!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        QImage& img = unwrap_qimage(args.at(0), "qt-image-clear!");
+        QColor fill = (args.size() >= 2) ? parse_color(args[1], Qt::transparent) : Qt::transparent;
+        img.fill(fill);
+        return Val::make_void();
+    });
+    def("qt-image-draw-line!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        draw_line_on_image(unwrap_qimage(args.at(0), "qt-image-draw-line!"), args, 1);
+        return Val::make_void();
+    });
+    def("qt-image-draw-rect!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        draw_rect_on_image(unwrap_qimage(args.at(0), "qt-image-draw-rect!"), args, 1);
+        return Val::make_void();
+    });
+    def("qt-image-draw-circle!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        draw_circle_on_image(unwrap_qimage(args.at(0), "qt-image-draw-circle!"), args, 1);
+        return Val::make_void();
+    });
+    def("qt-image-draw-polygon!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        draw_polygon_on_image(unwrap_qimage(args.at(0), "qt-image-draw-polygon!"), args, 1);
+        return Val::make_void();
+    });
+    def("qt-image-draw-text!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        draw_text_on_image(unwrap_qimage(args.at(0), "qt-image-draw-text!"), args, 1);
+        return Val::make_void();
+    });
+    def("qt-image-draw-image!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        QImage& dst = unwrap_qimage(args.at(0), "qt-image-draw-image!");
+        const QImage& src = unwrap_qimage(args.at(1), "qt-image-draw-image!");
+        double x = args.at(2).as_number();
+        double y = args.at(3).as_number();
+        double w = (args.size() >= 5 && args[4].is_number()) ? args[4].as_number() : static_cast<double>(src.width());
+        double h = (args.size() >= 6 && args[5].is_number()) ? args[5].as_number() : static_cast<double>(src.height());
+        double angle = (args.size() >= 7 && args[6].is_number()) ? args[6].as_number() : 0.0;
+        double opacity = (args.size() >= 8 && args[7].is_number()) ? args[7].as_number() : 1.0;
+        bool smooth = (args.size() >= 9) ? args[8].is_truthy() : true;
+        blit_qimage(dst, src, QRectF(0, 0, src.width(), src.height()),
+                    QRectF(x, y, w, h), angle, opacity, smooth);
+        return Val::make_void();
     });
     def("qt-canvas-on-mouse-press!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
         auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas-on-mouse-press!"));

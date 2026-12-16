@@ -549,6 +549,283 @@ Val super_dispatch(SuperObj* sup, const std::vector<Val>& args, EnvObj* call_env
     return invoke_method_entry(sup->self(), owner, *entry, m_args, call_env);
 }
 
+// ==================== Dot-Notation Support ====================
+// Enables:
+//   - `(obj.method arg1 arg2)`  -> method dispatch (or callable field call)
+//   - `obj.field`               -> field read (or bound method / tensor property / dict key)
+//   - `a.b.c` / `(a.b.m arg)`   -> arbitrary chaining
+//   - `(set! obj.field val)` / `(setq obj.field val ...)` -> field/dict mutation
+
+bool split_dotted_symbol(SymbolObj* sym, std::vector<SymbolObj*>& parts) {
+    parts.clear();
+    if (!sym) return false;
+    const std::string& s = sym->name();
+    size_t dot = s.find('.');
+    if (dot == std::string::npos) return false;
+    if (dot == 0 || s.back() == '.') return false;
+
+    size_t start = 0;
+    while (true) {
+        size_t next = s.find('.', start);
+        if (next == std::string::npos) {
+            if (start >= s.size()) return false;
+            parts.push_back(intern_symbol(s.substr(start)));
+            break;
+        }
+        if (next == start) return false;  // consecutive dots like ".." or "..."
+        parts.push_back(intern_symbol(s.substr(start, next - start)));
+        start = next + 1;
+    }
+    return parts.size() >= 2;
+}
+
+namespace {
+
+bool is_val_callable_0arg(const Val& v) {
+    if (v.is_vm_closure() || v.is_closure() || v.is_builtin() || v.is_ffi_func() || v.is_class()) {
+        return true;
+    }
+    if (v.is_instance()) {
+        static SymbolObj* sym_call = intern_symbol("call");
+        return v.as_instance()->cls()->lookup_method(sym_call) != nullptr;
+    }
+    return false;
+}
+
+bool is_tensor_zero_arg_prop(const std::string& name) {
+    return name == "shape" || name == "ndim" || name == "numel" || name == "dtype" ||
+           name == "device" || name == "strides" || name == "contiguous?" ||
+           name == "requires-grad?" || name == "grad" || name == "grad-fn?" ||
+           name == "is-leaf?" || name == "T";
+}
+
+SymbolObj* normalize_tensor_member(SymbolObj* member) {
+    if (member->name() == "T") {
+        static SymbolObj* sym_t = intern_symbol("t");
+        return sym_t;
+    }
+    return member;
+}
+
+}  // namespace
+
+Val dot_get(const Val& obj, SymbolObj* member, EnvObj* call_env) {
+    static SymbolObj* sym_class = intern_symbol("class");
+
+    if (obj.is_instance()) {
+        InstanceObj* inst = obj.as_instance();
+        if (inst->has_field(member)) {
+            return inst->get_field(member);
+        }
+        if (member == sym_class) {
+            return Val::borrow(inst->cls());
+        }
+        if (inst->cls()->lookup_method(member) != nullptr) {
+            Rc<InstanceObj> bound_inst = Rc<InstanceObj>::borrow(inst);
+            return Val::adopt(new BuiltinObj(
+                inst->cls()->name() + "." + member->name(),
+                [bound_inst, member](const std::vector<Val>& args, EnvObj* env) -> Val {
+                    std::vector<Val> msg;
+                    msg.reserve(args.size() + 1);
+                    msg.push_back(Val::borrow(member));
+                    for (const auto& a : args) msg.push_back(a);
+                    return instance_dispatch(bound_inst.get(), msg, env);
+                }));
+        }
+        throw LispError("instance of " + inst->cls()->name() +
+                        " has no field or method '" + member->name() + "'");
+    }
+
+    if (obj.is_tensor()) {
+        TensorObj* t = obj.as_tensor();
+        SymbolObj* m = normalize_tensor_member(member);
+        if (is_tensor_zero_arg_prop(member->name())) {
+            return tensor_dispatch(t, {Val::borrow(m)});
+        }
+        Val bound_obj = obj;
+        return Val::adopt(new BuiltinObj(
+            "tensor." + member->name(),
+            [bound_obj, m](const std::vector<Val>& args, EnvObj*) -> Val {
+                std::vector<Val> msg;
+                msg.reserve(args.size() + 1);
+                msg.push_back(Val::borrow(m));
+                for (const auto& a : args) msg.push_back(a);
+                return tensor_dispatch(bound_obj.as_tensor(), msg);
+            }));
+    }
+
+    if (obj.is_dict()) {
+        const auto& m = obj.as_dict()->map();
+        auto it = m.find(member->name());
+        if (it != m.end()) return it->second;
+        throw LispError("dict has no key '" + member->name() + "'");
+    }
+
+    if (obj.is_env()) {
+        EnvObj* mod = obj.as_env();
+        if (Val* slot = mod->find_local_slot(member)) {
+            return *slot;
+        }
+        throw LispError("module '" + (mod->is_module() ? mod->module_name() : "env") +
+                        "' has no attribute '" + member->name() + "'");
+    }
+
+    if (obj.is_optimizer()) {
+        OptimizerObj* opt = obj.as_optimizer();
+        if (member->name() == "lr") {
+            return optimizer_dispatch(opt, {Val::borrow(member)});
+        }
+        Val bound_obj = obj;
+        return Val::adopt(new BuiltinObj(
+            "optimizer." + member->name(),
+            [bound_obj, member](const std::vector<Val>& args, EnvObj*) -> Val {
+                std::vector<Val> msg;
+                msg.reserve(args.size() + 1);
+                msg.push_back(Val::borrow(member));
+                for (const auto& a : args) msg.push_back(a);
+                return optimizer_dispatch(bound_obj.as_optimizer(), msg);
+            }));
+    }
+
+    if (obj.is_super()) {
+        Rc<SuperObj> bound_sup = Rc<SuperObj>::borrow(obj.as_super());
+        return Val::adopt(new BuiltinObj(
+            "super." + member->name(),
+            [bound_sup, member](const std::vector<Val>& args, EnvObj* env) -> Val {
+                std::vector<Val> msg;
+                msg.reserve(args.size() + 1);
+                msg.push_back(Val::borrow(member));
+                for (const auto& a : args) msg.push_back(a);
+                return super_dispatch(bound_sup.get(), msg, env);
+            }));
+    }
+
+    (void)call_env;
+    throw LispError("cannot access '." + member->name() + "' on value of type " + obj.type_name());
+}
+
+Val dot_call(const Val& obj, SymbolObj* member, const std::vector<Val>& user_args, EnvObj* call_env) {
+    static SymbolObj* sym_class = intern_symbol("class");
+
+    if (obj.is_instance()) {
+        InstanceObj* inst = obj.as_instance();
+        ClassObj* owner = nullptr;
+        if (const MethodEntry* entry = inst->cls()->lookup_method(member, &owner)) {
+            return invoke_method_entry(inst, owner, *entry, user_args, call_env);
+        }
+        if (inst->has_field(member)) {
+            Val fval = inst->get_field(member);
+            if (!user_args.empty() || is_val_callable_0arg(fval)) {
+                return apply_proc(fval, user_args, call_env);
+            }
+            return fval;
+        }
+        if (user_args.empty() && member == sym_class) {
+            return Val::borrow(inst->cls());
+        }
+        throw LispError("instance of " + inst->cls()->name() +
+                        " has no method or field '" + member->name() + "'");
+    }
+
+    if (obj.is_tensor()) {
+        SymbolObj* m = normalize_tensor_member(member);
+        std::vector<Val> msg;
+        msg.reserve(user_args.size() + 1);
+        msg.push_back(Val::borrow(m));
+        for (const auto& a : user_args) msg.push_back(a);
+        return tensor_dispatch(obj.as_tensor(), msg);
+    }
+
+    if (obj.is_optimizer()) {
+        std::vector<Val> msg;
+        msg.reserve(user_args.size() + 1);
+        msg.push_back(Val::borrow(member));
+        for (const auto& a : user_args) msg.push_back(a);
+        return optimizer_dispatch(obj.as_optimizer(), msg);
+    }
+
+    if (obj.is_super()) {
+        std::vector<Val> msg;
+        msg.reserve(user_args.size() + 1);
+        msg.push_back(Val::borrow(member));
+        for (const auto& a : user_args) msg.push_back(a);
+        return super_dispatch(obj.as_super(), msg, call_env);
+    }
+
+    if (obj.is_dict()) {
+        const auto& m = obj.as_dict()->map();
+        auto it = m.find(member->name());
+        if (it != m.end()) {
+            if (!user_args.empty() || is_val_callable_0arg(it->second)) {
+                return apply_proc(it->second, user_args, call_env);
+            }
+            return it->second;
+        }
+        throw LispError("dict has no key '" + member->name() + "'");
+    }
+
+    if (obj.is_env()) {
+        EnvObj* mod = obj.as_env();
+        if (Val* slot = mod->find_local_slot(member)) {
+            if (!user_args.empty() || is_val_callable_0arg(*slot)) {
+                return apply_proc(*slot, user_args, call_env);
+            }
+            return *slot;
+        }
+        throw LispError("module '" + (mod->is_module() ? mod->module_name() : "env") +
+                        "' has no attribute '" + member->name() + "'");
+    }
+
+    throw LispError("cannot call '." + member->name() + "' on value of type " + obj.type_name());
+}
+
+Val dot_set(const Val& obj, SymbolObj* member, const Val& value) {
+    if (obj.is_instance()) {
+        obj.as_instance()->set_field(member, value);
+        return value;
+    }
+    if (obj.is_dict()) {
+        obj.as_dict()->map()[member->name()] = value;
+        return value;
+    }
+    if (obj.is_env()) {
+        obj.as_env()->define(member, value);
+        return value;
+    }
+    throw LispError("cannot set '." + member->name() + "' on value of type " + obj.type_name());
+}
+
+const Val& dot_get_builtin() {
+    static Val fn = Val::adopt(new BuiltinObj("%dot-get", [](const std::vector<Val>& args, EnvObj* env) -> Val {
+        if (args.size() != 2 || !args[1].is_symbol()) {
+            throw LispError("%dot-get: expects (obj member-symbol)");
+        }
+        return dot_get(args[0], args[1].as_symbol(), env);
+    }));
+    return fn;
+}
+
+const Val& dot_call_builtin() {
+    static Val fn = Val::adopt(new BuiltinObj("%dot-call", [](const std::vector<Val>& args, EnvObj* env) -> Val {
+        if (args.size() < 2 || !args[1].is_symbol()) {
+            throw LispError("%dot-call: expects (obj member-symbol args...)");
+        }
+        std::vector<Val> user_args(args.begin() + 2, args.end());
+        return dot_call(args[0], args[1].as_symbol(), user_args, env);
+    }));
+    return fn;
+}
+
+const Val& dot_set_builtin() {
+    static Val fn = Val::adopt(new BuiltinObj("%dot-set!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 3 || !args[1].is_symbol()) {
+            throw LispError("%dot-set!: expects (obj member-symbol value)");
+        }
+        return dot_set(args[0], args[1].as_symbol(), args[2]);
+    }));
+    return fn;
+}
+
 Val eval(Val expr, Rc<EnvObj> env) {
     static SymbolObj* sym_quote = intern_symbol("quote");
     static SymbolObj* sym_quasiquote = intern_symbol("quasiquote");
@@ -593,7 +870,16 @@ Val eval(Val expr, Rc<EnvObj> env) {
         // Self-evaluating literals
         if (!expr.is_cons()) {
             if (expr.is_symbol()) {
-                return env->get(expr.as_symbol());
+                SymbolObj* sym = expr.as_symbol();
+                std::vector<SymbolObj*> parts;
+                if (split_dotted_symbol(sym, parts)) {
+                    Val cur = env->get(parts[0]);
+                    for (size_t i = 1; i < parts.size(); ++i) {
+                        cur = dot_get(cur, parts[i], env.get());
+                    }
+                    return cur;
+                }
+                return env->get(sym);
             }
             return expr;
         }
@@ -710,8 +996,18 @@ Val eval(Val expr, Rc<EnvObj> env) {
                 if (items.size() != 2 || !items[0].is_symbol()) {
                     throw LispError("set!: expects (set! symbol expr)");
                 }
+                SymbolObj* target_sym = items[0].as_symbol();
                 Val val = eval(items[1], env);
-                env->set(items[0].as_symbol(), val);
+                std::vector<SymbolObj*> parts;
+                if (split_dotted_symbol(target_sym, parts)) {
+                    Val cur = env->get(parts[0]);
+                    for (size_t j = 1; j + 1 < parts.size(); ++j) {
+                        cur = dot_get(cur, parts[j], env.get());
+                    }
+                    (void)dot_set(cur, parts.back(), val);
+                    return Val::make_void();
+                }
+                env->set(target_sym, val);
                 return Val::make_void();
             }
 
@@ -725,8 +1021,18 @@ Val eval(Val expr, Rc<EnvObj> env) {
                     if (!items[i].is_symbol()) {
                         throw LispError("setq: target must be a symbol, got " + items[i].type_name());
                     }
+                    SymbolObj* target_sym = items[i].as_symbol();
                     last = eval(items[i + 1], env);
-                    env->set(items[i].as_symbol(), last);
+                    std::vector<SymbolObj*> parts;
+                    if (split_dotted_symbol(target_sym, parts)) {
+                        Val cur = env->get(parts[0]);
+                        for (size_t j = 1; j + 1 < parts.size(); ++j) {
+                            cur = dot_get(cur, parts[j], env.get());
+                        }
+                        (void)dot_set(cur, parts.back(), last);
+                    } else {
+                        env->set(target_sym, last);
+                    }
                 }
                 return last;
             }
@@ -1255,9 +1561,50 @@ Val eval(Val expr, Rc<EnvObj> env) {
                     bool is_bound = false;
                     if (target_sym) {
                         is_bound = env->lookup(target_sym, bound_val);
+                        if (!is_bound) {
+                            std::vector<SymbolObj*> parts;
+                            if (split_dotted_symbol(target_sym, parts) && env->lookup(parts[0], bound_val)) {
+                                try {
+                                    for (size_t i = 1; i < parts.size(); ++i) {
+                                        bound_val = dot_get(bound_val, parts[i], env.get());
+                                    }
+                                    is_bound = true;
+                                } catch (...) {
+                                    is_bound = false;
+                                }
+                            }
+                        }
                     } else {
                         bound_val = eval(items[0], env);
                         is_bound = true;
+                    }
+
+                    if (is_bound && bound_val.is_env() && bound_val.as_env()->is_module()) {
+                        EnvObj* mod = bound_val.as_env();
+                        std::cout << "Module: " << mod->module_name() << "\n";
+                        if (!mod->module_file().empty()) {
+                            std::cout << "File:   " << mod->module_file() << "\n";
+                        }
+                        if (Val* dv = mod->find_local_slot(intern_symbol("__doc__"))) {
+                            if (dv->is_string() && !dv->as_string()->value().empty()) {
+                                std::cout << "\n" << dv->as_string()->value() << "\n";
+                            }
+                        }
+                        std::vector<std::string> names;
+                        for (const auto& kv : mod->bindings()) {
+                            const std::string& nm = kv.first->name();
+                            if (!nm.empty() && nm[0] != '%' && nm.rfind("__", 0) != 0) {
+                                names.push_back(nm);
+                            }
+                        }
+                        std::sort(names.begin(), names.end());
+                        std::cout << "\nAttributes (" << names.size() << "):";
+                        for (size_t i = 0; i < names.size(); ++i) {
+                            if (i % 5 == 0) std::cout << "\n  ";
+                            std::cout << names[i] << "  ";
+                        }
+                        std::cout << "\n" << std::flush;
+                        return Val::make_void();
                     }
 
                     if (is_bound && bound_val.is_class()) {
@@ -1451,6 +1798,27 @@ Val eval(Val expr, Rc<EnvObj> env) {
             }
         }
 
+        // Dotted call syntax: `(obj.method args...)` or `(a.b.method args...)`
+        if (head.is_symbol()) {
+            std::vector<SymbolObj*> parts;
+            if (split_dotted_symbol(head.as_symbol(), parts)) {
+                Val recv = env->get(parts[0]);
+                for (size_t i = 1; i + 1 < parts.size(); ++i) {
+                    recv = dot_get(recv, parts[i], env.get());
+                }
+                std::vector<Val> args;
+                Val cur = rest;
+                while (cur.is_cons()) {
+                    args.push_back(eval(cur.as_cons()->car(), env));
+                    cur = cur.as_cons()->cdr();
+                }
+                if (!cur.is_nil()) {
+                    throw LispError("procedure call: improper argument list");
+                }
+                return dot_call(recv, parts.back(), args, env.get());
+            }
+        }
+
         // Evaluate operator
         Val op = eval(head, env);
 
@@ -1496,6 +1864,21 @@ Val eval_string(const std::string& code, Rc<EnvObj> env, const std::string& file
         result = eval(std::move(f), env);
     }
     return result;
+}
+
+static thread_local std::vector<EnvObj*> g_load_env_stack;
+
+EnvObj* current_load_env() {
+    return g_load_env_stack.empty() ? nullptr : g_load_env_stack.back();
+}
+
+Val load_file_in_env(const std::string& path, Rc<EnvObj> env) {
+    struct EnvGuard {
+        explicit EnvGuard(EnvObj* e) { g_load_env_stack.push_back(e); }
+        ~EnvGuard() { g_load_env_stack.pop_back(); }
+    };
+    EnvGuard guard(env.get());
+    return load_file(path, std::move(env));
 }
 
 Val load_file(const std::string& path, Rc<EnvObj> env) {
@@ -1560,6 +1943,8 @@ Interpreter::Interpreter(bool load_prelude) : global_env_(make_rc<EnvObj>(nullpt
         try_load_lib("lib/compiler.scm", "../lib/compiler.scm");
         try_load_lib("lib/dwim.scm", "../lib/dwim.scm");
         try_load_lib("lib/pretty.scm", "../lib/pretty.scm");
+        try_load_lib("lib/infix.scm", "../lib/infix.scm");
+        try_load_lib("lib/pkg.scm", "../lib/pkg.scm");
     }
 }
 

@@ -1,4 +1,5 @@
 #include "tensor.hpp"
+#include "builtins.hpp"
 #include "eval.hpp"
 
 #include <ATen/ATen.h>
@@ -12,6 +13,7 @@
 #include <torch/xpu.h>
 
 #include <cstring>
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
 
@@ -1000,6 +1002,11 @@ void register_tensor(EnvObj* env) {
         auto dims = parse_int_list(args[2], "tensor-roll");
         return make_tensor(expect_tensor("tensor-roll", args[0]).roll(shifts, dims));
     });
+    def_method("tensor-unfold", "unfold", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 4) throw LispError("tensor-unfold: expects (t dim size step)");
+        return make_tensor(expect_tensor("tensor-unfold", args[0])
+                               .unfold(args[1].as_int(), args[2].as_int(), args[3].as_int()));
+    });
 
     // ==================== 5. Elementwise Math & In-Place Ops ====================
     def_method("tensor-add", "add", [](const std::vector<Val>& args, EnvObj*) -> Val {
@@ -1460,6 +1467,56 @@ void register_tensor(EnvObj* env) {
         if (args.size() != 1) throw LispError("fft-ifft2: expects 1 tensor");
         return make_tensor(torch::fft::ifft2(expect_tensor("fft-ifft2", args[0])));
     });
+    def("fft-fftshift", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("fft-fftshift: expects (t [dims])");
+        const auto& t = expect_tensor("fft-fftshift", args[0]);
+        if (args.size() == 1) return make_tensor(torch::fft::fftshift(t));
+        auto dims = parse_int_list(args[1], "fft-fftshift");
+        return make_tensor(torch::fft::fftshift(t, dims));
+    });
+    def("fft-ifftshift", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 2) throw LispError("fft-ifftshift: expects (t [dims])");
+        const auto& t = expect_tensor("fft-ifftshift", args[0]);
+        if (args.size() == 1) return make_tensor(torch::fft::ifftshift(t));
+        auto dims = parse_int_list(args[1], "fft-ifftshift");
+        return make_tensor(torch::fft::ifftshift(t, dims));
+    });
+    def_method("tensor-real", "real", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-real: expects 1 tensor");
+        return make_tensor(torch::real(expect_tensor("tensor-real", args[0])));
+    });
+    def_method("tensor-imag", "imag", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-imag: expects 1 tensor");
+        return make_tensor(torch::imag(expect_tensor("tensor-imag", args[0])));
+    });
+    def_method("tensor-angle", "angle", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-angle: expects 1 tensor");
+        return make_tensor(torch::angle(expect_tensor("tensor-angle", args[0])));
+    });
+    def_method("tensor-conj", "conj", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-conj: expects 1 tensor");
+        return make_tensor(torch::conj(expect_tensor("tensor-conj", args[0])).resolve_conj());
+    });
+    def("tensor-complex", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-complex: expects (real imag)");
+        return make_tensor(torch::complex(expect_tensor("tensor-complex", args[0]),
+                                          expect_tensor("tensor-complex", args[1])));
+    });
+    def("tensor-polar", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) throw LispError("tensor-polar: expects (abs angle)");
+        return make_tensor(torch::polar(expect_tensor("tensor-polar", args[0]),
+                                        expect_tensor("tensor-polar", args[1])));
+    });
+    def_method("tensor-histc", "histc", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || args.size() > 4) {
+            throw LispError("tensor-histc: expects (t [bins] [min] [max])");
+        }
+        const auto& t = expect_tensor("tensor-histc", args[0]);
+        int64_t bins = (args.size() >= 2) ? args[1].as_int() : 100;
+        double lo = (args.size() >= 3) ? args[2].as_number() : 0.0;
+        double hi = (args.size() >= 4) ? args[3].as_number() : 0.0;
+        return make_tensor(torch::histc(t, bins, lo, hi));
+    });
 
     // ==================== 10. Neural Network Functional Ops ====================
     namespace F = torch::nn::functional;
@@ -1519,8 +1576,8 @@ void register_tensor(EnvObj* env) {
     });
 
     def("nn-conv1d", [](const std::vector<Val>& args, EnvObj*) -> Val {
-        if (args.size() < 2 || args.size() > 5) {
-            throw LispError("nn-conv1d: expects (input weight [bias] [stride] [padding])");
+        if (args.size() < 2 || args.size() > 7) {
+            throw LispError("nn-conv1d: expects (input weight [bias] [stride] [padding] [dilation] [groups])");
         }
         const auto& inp = expect_tensor("nn-conv1d", args[0]);
         const auto& w = expect_tensor("nn-conv1d", args[1]);
@@ -1528,8 +1585,10 @@ void register_tensor(EnvObj* env) {
             (args.size() >= 3 && args[2].is_tensor()) ? c10::optional<torch::Tensor>(args[2].as_tensor()->tensor())
                                                       : c10::nullopt;
         int64_t stride = (args.size() >= 4) ? args[3].as_int() : 1;
-        int64_t padding = (args.size() == 5) ? args[4].as_int() : 0;
-        return make_tensor(torch::conv1d(inp, w, bias, {stride}, {padding}));
+        int64_t padding = (args.size() >= 5) ? args[4].as_int() : 0;
+        int64_t dilation = (args.size() >= 6) ? args[5].as_int() : 1;
+        int64_t groups = (args.size() == 7) ? args[6].as_int() : 1;
+        return make_tensor(torch::conv1d(inp, w, bias, {stride}, {padding}, {dilation}, groups));
     });
 
     def("nn-conv2d", [](const std::vector<Val>& args, EnvObj*) -> Val {
@@ -1737,10 +1796,101 @@ void register_tensor(EnvObj* env) {
     });
 
     def("nn-pad", [](const std::vector<Val>& args, EnvObj*) -> Val {
-        if (args.size() < 2 || args.size() > 3) throw LispError("nn-pad: expects (input pad-list [value])");
+        if (args.size() < 2 || args.size() > 4) {
+            throw LispError("nn-pad: expects (input pad-list [value | mode [value]])");
+        }
         auto pad = parse_int_list(args[1], "nn-pad");
-        double val = (args.size() == 3) ? args[2].as_number() : 0.0;
-        return make_tensor(torch::constant_pad_nd(expect_tensor("nn-pad", args[0]), pad, val));
+        const auto& x = expect_tensor("nn-pad", args[0]);
+        if (args.size() == 2) {
+            return make_tensor(torch::constant_pad_nd(x, pad, 0.0));
+        }
+        if (args[2].is_number()) {
+            return make_tensor(torch::constant_pad_nd(x, pad, args[2].as_number()));
+        }
+        std::string mode = sym_or_str(args[2], "nn-pad mode");
+        double val = (args.size() == 4) ? args[3].as_number() : 0.0;
+        auto opts = F::PadFuncOptions(pad).value(val);
+        if (mode == "constant") opts = opts.mode(torch::kConstant);
+        else if (mode == "reflect") opts = opts.mode(torch::kReflect);
+        else if (mode == "replicate") opts = opts.mode(torch::kReplicate);
+        else if (mode == "circular") opts = opts.mode(torch::kCircular);
+        else throw LispError("nn-pad: unknown mode '" + mode + "' (expected constant/reflect/replicate/circular)");
+        return make_tensor(F::pad(x, opts));
+    });
+
+    def("nn-interpolate", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 4) {
+            throw LispError("nn-interpolate: expects (input size [mode] [align-corners?])");
+        }
+        const auto& x = expect_tensor("nn-interpolate", args[0]);
+        auto sz = parse_int_list(args[1], "nn-interpolate size");
+        std::string mode = (args.size() >= 3) ? sym_or_str(args[2], "nn-interpolate mode") : "bilinear";
+        auto opts = F::InterpolateFuncOptions().size(sz);
+        if (mode == "nearest") {
+            opts = opts.mode(torch::kNearest);
+        } else if (mode == "area") {
+            opts = opts.mode(torch::kArea);
+        } else if (mode == "bilinear") {
+            bool ac = (args.size() >= 4) ? args[3].is_truthy() : false;
+            opts = opts.mode(torch::kBilinear).align_corners(ac);
+        } else if (mode == "bicubic") {
+            bool ac = (args.size() >= 4) ? args[3].is_truthy() : false;
+            opts = opts.mode(torch::kBicubic).align_corners(ac);
+        } else {
+            throw LispError("nn-interpolate: unknown mode '" + mode + "' (expected nearest/bilinear/bicubic/area)");
+        }
+        return make_tensor(F::interpolate(x, opts));
+    });
+
+    def("nn-affine-grid", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) {
+            throw LispError("nn-affine-grid: expects (theta size [align-corners?])");
+        }
+        const auto& theta = expect_tensor("nn-affine-grid", args[0]);
+        auto sz = parse_int_list(args[1], "nn-affine-grid size");
+        bool ac = (args.size() >= 3) ? args[2].is_truthy() : false;
+        return make_tensor(F::affine_grid(theta, sz, ac));
+    });
+
+    def("nn-grid-sample", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 5) {
+            throw LispError("nn-grid-sample: expects (input grid [mode] [padding-mode] [align-corners?])");
+        }
+        const auto& x = expect_tensor("nn-grid-sample", args[0]);
+        const auto& grid = expect_tensor("nn-grid-sample", args[1]);
+        std::string mode = (args.size() >= 3) ? sym_or_str(args[2], "nn-grid-sample mode") : "bilinear";
+        std::string pmode = (args.size() >= 4) ? sym_or_str(args[3], "nn-grid-sample padding-mode") : "zeros";
+        bool ac = (args.size() >= 5) ? args[4].is_truthy() : false;
+        int64_t mode_i = 0;
+        if (mode == "bilinear") mode_i = 0;
+        else if (mode == "nearest") mode_i = 1;
+        else if (mode == "bicubic") mode_i = 2;
+        else throw LispError("nn-grid-sample: unknown mode '" + mode + "' (expected bilinear/nearest/bicubic)");
+        int64_t pad_i = 0;
+        if (pmode == "zeros") pad_i = 0;
+        else if (pmode == "border") pad_i = 1;
+        else if (pmode == "reflection") pad_i = 2;
+        else throw LispError("nn-grid-sample: unknown padding-mode '" + pmode + "' (expected zeros/border/reflection)");
+        return make_tensor(torch::grid_sampler(x, grid, mode_i, pad_i, ac));
+    });
+
+    def("nn-unfold", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 5) {
+            throw LispError("nn-unfold: expects (input kernel-size [dilation] [padding] [stride])");
+        }
+        const auto& x = expect_tensor("nn-unfold", args[0]);
+        auto to_pair = [](const Val& v, const char* ctx) -> torch::ExpandingArray<2> {
+            if (v.is_int()) return {v.as_int(), v.as_int()};
+            auto xs = parse_int_list(v, ctx);
+            if (xs.size() == 1) return {xs[0], xs[0]};
+            if (xs.size() == 2) return {xs[0], xs[1]};
+            throw LispError(std::string(ctx) + ": expected int or 2-element list");
+        };
+        auto opts = F::UnfoldFuncOptions(to_pair(args[1], "nn-unfold kernel"));
+        if (args.size() >= 3) opts = opts.dilation(to_pair(args[2], "nn-unfold dilation"));
+        if (args.size() >= 4) opts = opts.padding(to_pair(args[3], "nn-unfold padding"));
+        if (args.size() >= 5) opts = opts.stride(to_pair(args[4], "nn-unfold stride"));
+        return make_tensor(F::unfold(x, opts));
     });
 
     // Losses
@@ -1866,6 +2016,216 @@ void register_tensor(EnvObj* env) {
         std::vector<Val> out;
         for (auto& g : grads) out.push_back(g.defined() ? make_tensor(std::move(g)) : Val::nil());
         return vec_to_list(out);
+    });
+
+    // Custom PyTorch autograd.Function bridge for Scheme and define-native kernels:
+    //   (autograd-function forward-fn backward-fn) -> callable procedure
+    //   (autograd-save! ctx t1 t2 ...)             -> saves tensors via PyTorch save_for_backward
+    //   (autograd-saved ctx)                       -> returns list of saved tensors in backward
+    def("autograd-save!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty() || !args[0].is_dict()) {
+            throw LispError("autograd-save!: expects (ctx t1 t2 ...)");
+        }
+        std::vector<Val> ts;
+        ts.reserve(args.size() - 1);
+        for (size_t i = 1; i < args.size(); ++i) {
+            (void)expect_tensor("autograd-save!", args[i]);
+            ts.push_back(args[i]);
+        }
+        args[0].as_dict()->map()["saved-tensors"] = vec_to_list(ts);
+        return Val::make_void();
+    });
+
+    def("autograd-saved", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1 || !args[0].is_dict()) {
+            throw LispError("autograd-saved: expects (ctx)");
+        }
+        const auto& m = args[0].as_dict()->map();
+        auto it = m.find("saved-tensors");
+        if (it != m.end()) return it->second;
+        return Val::nil();
+    });
+
+    def("autograd-function", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) {
+            throw LispError("autograd-function: expects (forward-fn backward-fn)");
+        }
+        Val fwd_fn = args[0];
+        Val bwd_fn = args[1];
+
+        static std::mutex g_autograd_lisp_mutex;
+
+        struct LispAutogradPayload : public torch::CustomClassHolder {
+            Val fwd_fn;
+            Val bwd_fn;
+            Val ctx_dict;
+            std::vector<Val> all_args;
+            std::vector<size_t> tensor_arg_indices;
+            size_t num_all_args = 0;
+            bool multi_output = false;
+            bool has_saved_tensors = false;
+            Rc<EnvObj> call_env;
+
+            ~LispAutogradPayload() override {
+                std::lock_guard<std::mutex> lock(g_autograd_lisp_mutex);
+                fwd_fn = Val::nil();
+                bwd_fn = Val::nil();
+                ctx_dict = Val::nil();
+                all_args.clear();
+                call_env.reset();
+            }
+        };
+
+        struct LispAutogradOp : public torch::autograd::Function<LispAutogradOp> {
+            static torch::autograd::variable_list forward(
+                torch::autograd::AutogradContext* ctx,
+                c10::intrusive_ptr<LispAutogradPayload> payload,
+                const at::TensorList& /*tensor_inputs*/) {
+                std::vector<Val> fwd_args;
+                fwd_args.reserve(1 + payload->all_args.size());
+                fwd_args.push_back(payload->ctx_dict);
+                for (const auto& a : payload->all_args) fwd_args.push_back(a);
+
+                Val res = apply_proc(payload->fwd_fn, fwd_args, payload->call_env.get());
+                // Release forward-only refs immediately
+                payload->fwd_fn = Val::nil();
+                payload->all_args.clear();
+
+                // Transfer any 'saved-tensors list into PyTorch's AutogradContext for version checks
+                auto& dmap = payload->ctx_dict.as_dict()->map();
+                auto sit = dmap.find("saved-tensors");
+                if (sit != dmap.end()) {
+                    auto items = list_to_vec(sit->second, "autograd-function saved-tensors");
+                    torch::autograd::variable_list to_save;
+                    to_save.reserve(items.size());
+                    for (const auto& it : items) {
+                        to_save.push_back(expect_tensor("autograd-function saved-tensors", it));
+                    }
+                    ctx->save_for_backward(std::move(to_save));
+                    dmap.erase(sit);
+                    payload->has_saved_tensors = true;
+                }
+
+                torch::autograd::variable_list outputs;
+                if (res.is_tensor()) {
+                    payload->multi_output = false;
+                    outputs.push_back(res.as_tensor()->tensor());
+                } else if (res.is_cons()) {
+                    payload->multi_output = true;
+                    auto items = list_to_vec(res, "autograd-function forward output");
+                    if (items.empty()) {
+                        throw LispError("autograd-function: forward must return at least one tensor");
+                    }
+                    outputs.reserve(items.size());
+                    for (const auto& it : items) {
+                        outputs.push_back(expect_tensor("autograd-function forward output", it));
+                    }
+                } else {
+                    throw LispError("autograd-function: forward must return a tensor or list of tensors, got " +
+                                    res.type_name());
+                }
+
+                ctx->saved_data["payload"] = at::IValue::make_capsule(payload);
+                return outputs;
+            }
+
+            static torch::autograd::variable_list backward(
+                torch::autograd::AutogradContext* ctx,
+                torch::autograd::variable_list grad_outputs) {
+                std::lock_guard<std::mutex> lock(g_autograd_lisp_mutex);
+                auto payload = c10::static_intrusive_pointer_cast<LispAutogradPayload>(
+                    ctx->saved_data["payload"].toCapsule());
+
+                if (payload->has_saved_tensors) {
+                    auto saved_vars = ctx->get_saved_variables();
+                    std::vector<Val> sv;
+                    sv.reserve(saved_vars.size());
+                    for (auto& v : saved_vars) {
+                        sv.push_back(v.defined() ? make_tensor(std::move(v)) : Val::make_bool(false));
+                    }
+                    payload->ctx_dict.as_dict()->map()["saved-tensors"] = vec_to_list(sv);
+                }
+
+                std::vector<Val> bwd_args;
+                bwd_args.reserve(1 + grad_outputs.size());
+                bwd_args.push_back(payload->ctx_dict);
+                for (auto& g : grad_outputs) {
+                    bwd_args.push_back(g.defined() ? make_tensor(std::move(g)) : Val::make_bool(false));
+                }
+
+                Val gres = apply_proc(payload->bwd_fn, bwd_args, payload->call_env.get());
+
+                const size_t K = payload->tensor_arg_indices.size();
+                torch::autograd::variable_list out_grads(1 + K);  // index 0 = undefined (payload)
+
+                auto to_opt_tensor = [](const Val& v) -> torch::Tensor {
+                    if (v.is_tensor()) return v.as_tensor()->tensor();
+                    if (v.is_nil() || (v.is_bool() && !v.as_bool())) return torch::Tensor();
+                    throw LispError("autograd-function: backward gradient must be tensor, #f, or (), got " +
+                                    v.type_name());
+                };
+
+                if (gres.is_tensor() || gres.is_nil() || (gres.is_bool() && !gres.as_bool())) {
+                    if (K != 1) {
+                        throw LispError("autograd-function: backward returned a single gradient for " +
+                                        std::to_string(K) + " tensor inputs (return a list of gradients)");
+                    }
+                    out_grads[1] = to_opt_tensor(gres);
+                } else if (gres.is_cons()) {
+                    auto glist = list_to_vec(gres, "autograd-function backward output");
+                    if (glist.size() == K) {
+                        for (size_t i = 0; i < K; ++i) {
+                            out_grads[1 + i] = to_opt_tensor(glist[i]);
+                        }
+                    } else if (glist.size() == payload->num_all_args) {
+                        for (size_t i = 0; i < K; ++i) {
+                            out_grads[1 + i] = to_opt_tensor(glist[payload->tensor_arg_indices[i]]);
+                        }
+                    } else {
+                        throw LispError("autograd-function: backward returned " +
+                                        std::to_string(glist.size()) + " gradients, expected " +
+                                        std::to_string(K) + " (tensor inputs) or " +
+                                        std::to_string(payload->num_all_args) + " (all inputs)");
+                    }
+                } else {
+                    throw LispError("autograd-function: backward must return a tensor, #f, or list of gradients, got " +
+                                    gres.type_name());
+                }
+
+                return out_grads;
+            }
+        };
+
+        return make_builtin("autograd-fn", torch_wrap("autograd-function",
+            [fwd_fn, bwd_fn](const std::vector<Val>& call_args, EnvObj* call_env) -> Val {
+                auto payload = c10::make_intrusive<LispAutogradPayload>();
+                payload->fwd_fn = fwd_fn;
+                payload->bwd_fn = bwd_fn;
+                payload->ctx_dict = Val::adopt(new DictObj());
+                payload->all_args = call_args;
+                payload->num_all_args = call_args.size();
+                payload->call_env = Rc<EnvObj>::borrow(call_env);
+
+                std::vector<torch::Tensor> tensor_inputs;
+                for (size_t i = 0; i < call_args.size(); ++i) {
+                    if (call_args[i].is_tensor()) {
+                        payload->tensor_arg_indices.push_back(i);
+                        tensor_inputs.push_back(call_args[i].as_tensor()->tensor());
+                    }
+                }
+                if (tensor_inputs.empty()) {
+                    throw LispError("autograd-function: call requires at least one tensor argument");
+                }
+
+                auto outs = LispAutogradOp::apply(payload, at::TensorList(tensor_inputs));
+                if (payload->multi_output) {
+                    std::vector<Val> out_vals;
+                    out_vals.reserve(outs.size());
+                    for (auto& t : outs) out_vals.push_back(make_tensor(std::move(t)));
+                    return vec_to_list(out_vals);
+                }
+                return make_tensor(std::move(outs[0]));
+            }));
     });
 
     // ==================== 12. Optimizers ====================
@@ -2026,6 +2386,312 @@ void register_tensor(EnvObj* env) {
         torch::set_num_threads(static_cast<int>(args[0].as_int()));
         return Val::make_void();
     });
+}
+
+// ==================== PyTorch-Semantics Overloaded Operators ====================
+namespace {
+
+at::Scalar to_torch_scalar(const Val& v, const char* name) {
+    if (v.is_int()) return at::Scalar(v.as_int());
+    if (v.is_float()) return at::Scalar(v.as_float());
+    if (v.is_bool()) return at::Scalar(v.as_bool());
+    throw LispError(std::string(name) + ": expected number or tensor, got " + v.type_name());
+}
+
+double val_as_double(const Val& v, const char* name) {
+    if (v.is_int()) return static_cast<double>(v.as_int());
+    if (v.is_float()) return v.as_float();
+    if (v.is_bool()) return v.as_bool() ? 1.0 : 0.0;
+    throw LispError(std::string(name) + ": expected number or tensor, got " + v.type_name());
+}
+
+int64_t floor_div_int(int64_t a, int64_t b, const char* name) {
+    if (b == 0) throw LispError(std::string(name) + ": division by zero");
+    int64_t q = a / b;
+    int64_t r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) --q;
+    return q;
+}
+
+Val scalar_binary_step(TensorBinaryOp op, const Val& a, const Val& b, const char* name) {
+    switch (op) {
+        case TensorBinaryOp::Add:
+            if (a.is_int() && b.is_int()) return Val::make_int(a.as_int() + b.as_int());
+            return Val::make_float(val_as_double(a, name) + val_as_double(b, name));
+        case TensorBinaryOp::Sub:
+            if (a.is_int() && b.is_int()) return Val::make_int(a.as_int() - b.as_int());
+            return Val::make_float(val_as_double(a, name) - val_as_double(b, name));
+        case TensorBinaryOp::Mul:
+            if (a.is_int() && b.is_int()) return Val::make_int(a.as_int() * b.as_int());
+            return Val::make_float(val_as_double(a, name) * val_as_double(b, name));
+        case TensorBinaryOp::Div: {
+            double db = val_as_double(b, name);
+            if (db == 0.0) throw LispError(std::string(name) + ": division by zero");
+            if (a.is_int() && b.is_int() && (a.as_int() % b.as_int() == 0)) {
+                return Val::make_int(a.as_int() / b.as_int());
+            }
+            return Val::make_float(val_as_double(a, name) / db);
+        }
+        case TensorBinaryOp::FloorDiv: {
+            if (a.is_int() && b.is_int()) return Val::make_int(floor_div_int(a.as_int(), b.as_int(), name));
+            double db = val_as_double(b, name);
+            if (db == 0.0) throw LispError(std::string(name) + ": division by zero");
+            return Val::make_float(std::floor(val_as_double(a, name) / db));
+        }
+        case TensorBinaryOp::Min: {
+            double da = val_as_double(a, name), db = val_as_double(b, name);
+            if (a.is_int() && b.is_int()) return Val::make_int(std::min(a.as_int(), b.as_int()));
+            return Val::make_float(std::min(da, db));
+        }
+        case TensorBinaryOp::Max: {
+            double da = val_as_double(a, name), db = val_as_double(b, name);
+            if (a.is_int() && b.is_int()) return Val::make_int(std::max(a.as_int(), b.as_int()));
+            return Val::make_float(std::max(da, db));
+        }
+        case TensorBinaryOp::BitwiseAnd:
+            if (a.is_bool() && b.is_bool()) return Val::make_bool(a.as_bool() && b.as_bool());
+            if (a.is_int() && b.is_int()) return Val::make_int(a.as_int() & b.as_int());
+            throw LispError(std::string(name) + ": expected integer, boolean, or tensor");
+        case TensorBinaryOp::BitwiseOr:
+            if (a.is_bool() && b.is_bool()) return Val::make_bool(a.as_bool() || b.as_bool());
+            if (a.is_int() && b.is_int()) return Val::make_int(a.as_int() | b.as_int());
+            throw LispError(std::string(name) + ": expected integer, boolean, or tensor");
+        case TensorBinaryOp::BitwiseXor:
+            if (a.is_bool() && b.is_bool()) return Val::make_bool(a.as_bool() != b.as_bool());
+            if (a.is_int() && b.is_int()) return Val::make_int(a.as_int() ^ b.as_int());
+            throw LispError(std::string(name) + ": expected integer, boolean, or tensor");
+        default:
+            throw LispError(std::string(name) + ": unsupported scalar reduction");
+    }
+}
+
+bool scalar_cmp_step(TensorBinaryOp op, const Val& a, const Val& b, const char* name) {
+    double da = val_as_double(a, name);
+    double db = val_as_double(b, name);
+    switch (op) {
+        case TensorBinaryOp::Eq: return da == db;
+        case TensorBinaryOp::Ne: return da != db;
+        case TensorBinaryOp::Lt: return da < db;
+        case TensorBinaryOp::Le: return da <= db;
+        case TensorBinaryOp::Gt: return da > db;
+        case TensorBinaryOp::Ge: return da >= db;
+        default: throw LispError(std::string(name) + ": invalid comparison op");
+    }
+}
+
+torch::Tensor eval_tensor_binary(TensorBinaryOp op, const Val& a, const Val& b, const char* name) {
+    const bool at_flag = a.is_tensor();
+    const bool bt_flag = b.is_tensor();
+
+    if (op == TensorBinaryOp::Matmul) {
+        if (!at_flag || !bt_flag) {
+            throw LispError(std::string(name) + ": matrix multiplication requires tensors");
+        }
+        return torch::matmul(a.as_tensor()->tensor(), b.as_tensor()->tensor());
+    }
+
+    if (at_flag && bt_flag) {
+        const auto& ta = a.as_tensor()->tensor();
+        const auto& tb = b.as_tensor()->tensor();
+        switch (op) {
+            case TensorBinaryOp::Add:           return torch::add(ta, tb);
+            case TensorBinaryOp::Sub:           return torch::sub(ta, tb);
+            case TensorBinaryOp::Mul:           return torch::mul(ta, tb);
+            case TensorBinaryOp::Div:           return torch::div(ta, tb);
+            case TensorBinaryOp::FloorDiv:      return torch::div(ta, tb, "floor");
+            case TensorBinaryOp::TruncDiv:      return torch::div(ta, tb, "trunc");
+            case TensorBinaryOp::Remainder:     return torch::remainder(ta, tb);
+            case TensorBinaryOp::Fmod:          return torch::fmod(ta, tb);
+            case TensorBinaryOp::Pow:           return torch::pow(ta, tb);
+            case TensorBinaryOp::Min:           return torch::minimum(ta, tb);
+            case TensorBinaryOp::Max:           return torch::maximum(ta, tb);
+            case TensorBinaryOp::Atan2:         return torch::atan2(ta, tb);
+            case TensorBinaryOp::Eq:            return torch::eq(ta, tb);
+            case TensorBinaryOp::Ne:            return torch::ne(ta, tb);
+            case TensorBinaryOp::Lt:            return torch::lt(ta, tb);
+            case TensorBinaryOp::Le:            return torch::le(ta, tb);
+            case TensorBinaryOp::Gt:            return torch::gt(ta, tb);
+            case TensorBinaryOp::Ge:            return torch::ge(ta, tb);
+            case TensorBinaryOp::BitwiseAnd:    return torch::bitwise_and(ta, tb);
+            case TensorBinaryOp::BitwiseOr:     return torch::bitwise_or(ta, tb);
+            case TensorBinaryOp::BitwiseXor:    return torch::bitwise_xor(ta, tb);
+            case TensorBinaryOp::BitwiseLshift: return torch::bitwise_left_shift(ta, tb);
+            case TensorBinaryOp::BitwiseRshift: return torch::bitwise_right_shift(ta, tb);
+            default: break;
+        }
+    } else if (at_flag) {
+        const auto& ta = a.as_tensor()->tensor();
+        at::Scalar sb = to_torch_scalar(b, name);
+        switch (op) {
+            case TensorBinaryOp::Add:           return torch::add(ta, sb);
+            case TensorBinaryOp::Sub:           return torch::sub(ta, sb);
+            case TensorBinaryOp::Mul:           return torch::mul(ta, sb);
+            case TensorBinaryOp::Div:           return torch::div(ta, sb);
+            case TensorBinaryOp::FloorDiv:      return torch::div(ta, sb, "floor");
+            case TensorBinaryOp::TruncDiv:      return torch::div(ta, sb, "trunc");
+            case TensorBinaryOp::Remainder:     return torch::remainder(ta, sb);
+            case TensorBinaryOp::Fmod:          return torch::fmod(ta, sb);
+            case TensorBinaryOp::Pow:           return torch::pow(ta, sb);
+            case TensorBinaryOp::Min:           return torch::minimum(ta, at::native::wrapped_scalar_tensor(sb));
+            case TensorBinaryOp::Max:           return torch::maximum(ta, at::native::wrapped_scalar_tensor(sb));
+            case TensorBinaryOp::Atan2:         return torch::atan2(ta, at::native::wrapped_scalar_tensor(sb));
+            case TensorBinaryOp::Eq:            return torch::eq(ta, sb);
+            case TensorBinaryOp::Ne:            return torch::ne(ta, sb);
+            case TensorBinaryOp::Lt:            return torch::lt(ta, sb);
+            case TensorBinaryOp::Le:            return torch::le(ta, sb);
+            case TensorBinaryOp::Gt:            return torch::gt(ta, sb);
+            case TensorBinaryOp::Ge:            return torch::ge(ta, sb);
+            case TensorBinaryOp::BitwiseAnd:    return torch::bitwise_and(ta, sb);
+            case TensorBinaryOp::BitwiseOr:     return torch::bitwise_or(ta, sb);
+            case TensorBinaryOp::BitwiseXor:    return torch::bitwise_xor(ta, sb);
+            case TensorBinaryOp::BitwiseLshift: return torch::bitwise_left_shift(ta, sb);
+            case TensorBinaryOp::BitwiseRshift: return torch::bitwise_right_shift(ta, sb);
+            default: break;
+        }
+    } else if (bt_flag) {
+        const auto& tb = b.as_tensor()->tensor();
+        at::Scalar sa = to_torch_scalar(a, name);
+        switch (op) {
+            case TensorBinaryOp::Add:           return torch::add(tb, sa);
+            case TensorBinaryOp::Sub:           return torch::rsub(tb, sa);
+            case TensorBinaryOp::Mul:           return torch::mul(tb, sa);
+            case TensorBinaryOp::Div:           return torch::div(at::native::wrapped_scalar_tensor(sa), tb);
+            case TensorBinaryOp::FloorDiv:      return torch::div(at::native::wrapped_scalar_tensor(sa), tb, "floor");
+            case TensorBinaryOp::TruncDiv:      return torch::div(at::native::wrapped_scalar_tensor(sa), tb, "trunc");
+            case TensorBinaryOp::Remainder:     return torch::remainder(sa, tb);
+            case TensorBinaryOp::Fmod:          return torch::fmod(at::native::wrapped_scalar_tensor(sa), tb);
+            case TensorBinaryOp::Pow:           return torch::pow(sa, tb);
+            case TensorBinaryOp::Min:           return torch::minimum(at::native::wrapped_scalar_tensor(sa), tb);
+            case TensorBinaryOp::Max:           return torch::maximum(at::native::wrapped_scalar_tensor(sa), tb);
+            case TensorBinaryOp::Atan2:         return torch::atan2(at::native::wrapped_scalar_tensor(sa), tb);
+            case TensorBinaryOp::Eq:            return torch::eq(tb, sa);
+            case TensorBinaryOp::Ne:            return torch::ne(tb, sa);
+            case TensorBinaryOp::Lt:            return torch::gt(tb, sa);
+            case TensorBinaryOp::Le:            return torch::ge(tb, sa);
+            case TensorBinaryOp::Gt:            return torch::lt(tb, sa);
+            case TensorBinaryOp::Ge:            return torch::le(tb, sa);
+            case TensorBinaryOp::BitwiseAnd:    return torch::bitwise_and(tb, sa);
+            case TensorBinaryOp::BitwiseOr:     return torch::bitwise_or(tb, sa);
+            case TensorBinaryOp::BitwiseXor:    return torch::bitwise_xor(tb, sa);
+            case TensorBinaryOp::BitwiseLshift: return torch::bitwise_left_shift(sa, tb);
+            case TensorBinaryOp::BitwiseRshift: return torch::bitwise_right_shift(sa, tb);
+            default: break;
+        }
+    }
+    throw LispError(std::string(name) + ": expected tensor operand");
+}
+
+}  // namespace
+
+Val tensor_unary_op(TensorUnaryOp op, const Val& a, const char* name) {
+    try {
+        const auto& t = expect_tensor(name, a);
+        switch (op) {
+            case TensorUnaryOp::Neg:        return make_tensor(torch::neg(t));
+            case TensorUnaryOp::Reciprocal: return make_tensor(torch::reciprocal(t));
+            case TensorUnaryOp::Abs:        return make_tensor(torch::abs(t));
+            case TensorUnaryOp::Sqrt:       return make_tensor(torch::sqrt(t));
+            case TensorUnaryOp::Exp:        return make_tensor(torch::exp(t));
+            case TensorUnaryOp::Log:        return make_tensor(torch::log(t));
+            case TensorUnaryOp::Sin:        return make_tensor(torch::sin(t));
+            case TensorUnaryOp::Cos:        return make_tensor(torch::cos(t));
+            case TensorUnaryOp::Tan:        return make_tensor(torch::tan(t));
+            case TensorUnaryOp::Asin:       return make_tensor(torch::asin(t));
+            case TensorUnaryOp::Acos:       return make_tensor(torch::acos(t));
+            case TensorUnaryOp::Atan:       return make_tensor(torch::atan(t));
+            case TensorUnaryOp::Sinh:       return make_tensor(torch::sinh(t));
+            case TensorUnaryOp::Cosh:       return make_tensor(torch::cosh(t));
+            case TensorUnaryOp::Tanh:       return make_tensor(torch::tanh(t));
+            case TensorUnaryOp::Floor:      return make_tensor(torch::floor(t));
+            case TensorUnaryOp::Ceil:       return make_tensor(torch::ceil(t));
+            case TensorUnaryOp::Round:      return make_tensor(torch::round(t));
+            case TensorUnaryOp::Trunc:      return make_tensor(torch::trunc(t));
+            case TensorUnaryOp::BitwiseNot: return make_tensor(torch::bitwise_not(t));
+        }
+        throw LispError(std::string(name) + ": unknown unary tensor op");
+    } catch (const LispError&) {
+        throw;
+    } catch (const c10::Error& e) {
+        throw LispError(std::string(name) + ": PyTorch error: " + e.what_without_backtrace());
+    }
+}
+
+Val tensor_binary_op(TensorBinaryOp op, const Val& a, const Val& b, const char* name) {
+    try {
+        return make_tensor(eval_tensor_binary(op, a, b, name));
+    } catch (const LispError&) {
+        throw;
+    } catch (const c10::Error& e) {
+        throw LispError(std::string(name) + ": PyTorch error: " + e.what_without_backtrace());
+    }
+}
+
+Val tensor_reduce_op(TensorBinaryOp op, const std::vector<Val>& args, const char* name) {
+    try {
+        Val acc = args[0];
+        for (size_t i = 1; i < args.size(); ++i) {
+            if (acc.is_tensor() || args[i].is_tensor()) {
+                acc = make_tensor(eval_tensor_binary(op, acc, args[i], name));
+            } else {
+                acc = scalar_binary_step(op, acc, args[i], name);
+            }
+        }
+        return acc;
+    } catch (const LispError&) {
+        throw;
+    } catch (const c10::Error& e) {
+        throw LispError(std::string(name) + ": PyTorch error: " + e.what_without_backtrace());
+    }
+}
+
+Val tensor_cmp_chain(TensorBinaryOp op, const std::vector<Val>& args, const char* name) {
+    try {
+        bool has_tensor_res = false;
+        bool scalar_all_true = true;
+        torch::Tensor acc;
+        for (size_t i = 0; i + 1 < args.size(); ++i) {
+            if (args[i].is_tensor() || args[i + 1].is_tensor()) {
+                torch::Tensor step = eval_tensor_binary(op, args[i], args[i + 1], name);
+                if (!has_tensor_res) {
+                    acc = std::move(step);
+                    has_tensor_res = true;
+                } else {
+                    acc = torch::logical_and(acc, step);
+                }
+            } else {
+                if (!scalar_cmp_step(op, args[i], args[i + 1], name)) {
+                    scalar_all_true = false;
+                }
+            }
+        }
+        if (!has_tensor_res) return Val::make_bool(scalar_all_true);
+        if (!scalar_all_true) return make_tensor(torch::zeros_like(acc));
+        return make_tensor(std::move(acc));
+    } catch (const LispError&) {
+        throw;
+    } catch (const c10::Error& e) {
+        throw LispError(std::string(name) + ": PyTorch error: " + e.what_without_backtrace());
+    }
+}
+
+Val tensor_global_min(const Val& a, const char* name) {
+    try {
+        return make_tensor(expect_tensor(name, a).min());
+    } catch (const LispError&) {
+        throw;
+    } catch (const c10::Error& e) {
+        throw LispError(std::string(name) + ": PyTorch error: " + e.what_without_backtrace());
+    }
+}
+
+Val tensor_global_max(const Val& a, const char* name) {
+    try {
+        return make_tensor(expect_tensor(name, a).max());
+    } catch (const LispError&) {
+        throw;
+    } catch (const c10::Error& e) {
+        throw LispError(std::string(name) + ": PyTorch error: " + e.what_without_backtrace());
+    }
 }
 
 }  // namespace litorch

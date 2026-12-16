@@ -147,8 +147,14 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda,
                     EnvObj* env, bool macro_as_lambda, VarUsage& u) {
     const auto& S = syms();
     if (expr.is_symbol()) {
-        if (expr.as_symbol() == target && in_lambda) {
+        SymbolObj* s = expr.as_symbol();
+        if (s == target && in_lambda) {
             u.used_in_inner_lambda = true;
+        } else {
+            std::vector<SymbolObj*> parts;
+            if (split_dotted_symbol(s, parts) && parts[0] == target && in_lambda) {
+                u.used_in_inner_lambda = true;
+            }
         }
         return;
     }
@@ -160,9 +166,15 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda,
         SymbolObj* h = head.as_symbol();
         if (h == S.quote) return;
         if (h == S.set && rest.is_cons()) {
-            if (rest.as_cons()->car().is_symbol() && rest.as_cons()->car().as_symbol() == target) {
-                u.mutated = true;
-                if (in_lambda) u.used_in_inner_lambda = true;
+            if (rest.as_cons()->car().is_symbol()) {
+                SymbolObj* ts = rest.as_cons()->car().as_symbol();
+                std::vector<SymbolObj*> parts;
+                if (split_dotted_symbol(ts, parts)) {
+                    if (parts[0] == target && in_lambda) u.used_in_inner_lambda = true;
+                } else if (ts == target) {
+                    u.mutated = true;
+                    if (in_lambda) u.used_in_inner_lambda = true;
+                }
             }
             if (rest.as_cons()->cdr().is_cons()) {
                 scan_var_usage(rest.as_cons()->cdr().as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
@@ -172,9 +184,15 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda,
         if (h == S.setq) {
             Val cur = rest;
             while (cur.is_cons() && cur.as_cons()->cdr().is_cons()) {
-                if (cur.as_cons()->car().is_symbol() && cur.as_cons()->car().as_symbol() == target) {
-                    u.mutated = true;
-                    if (in_lambda) u.used_in_inner_lambda = true;
+                if (cur.as_cons()->car().is_symbol()) {
+                    SymbolObj* ts = cur.as_cons()->car().as_symbol();
+                    std::vector<SymbolObj*> parts;
+                    if (split_dotted_symbol(ts, parts)) {
+                        if (parts[0] == target && in_lambda) u.used_in_inner_lambda = true;
+                    } else if (ts == target) {
+                        u.mutated = true;
+                        if (in_lambda) u.used_in_inner_lambda = true;
+                    }
                 }
                 scan_var_usage(cur.as_cons()->cdr().as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
                 cur = cur.as_cons()->cdr().as_cons()->cdr();
@@ -336,7 +354,11 @@ bool check_tail_only_seq(const Val& seq, SymbolObj* loop_sym, size_t arity, bool
 bool check_tail_only_loop(const Val& expr, SymbolObj* loop_sym, size_t arity, bool in_tail) {
     const auto& S = syms();
     if (expr.is_symbol()) {
-        return expr.as_symbol() != loop_sym;  // bare reference (not a tail call) disqualifies fast loop
+        SymbolObj* s = expr.as_symbol();
+        if (s == loop_sym) return false;
+        std::vector<SymbolObj*> parts;
+        if (split_dotted_symbol(s, parts) && parts[0] == loop_sym) return false;
+        return true;
     }
     if (!expr.is_cons()) return true;
 
@@ -797,12 +819,29 @@ private:
         emit(Op::CONST, add_const(v));
     }
 
+    void compile_dot_chain(const std::vector<SymbolObj*>& parts, size_t count) {
+        if (count == 1) {
+            emit_var_get(parts[0]);
+            return;
+        }
+        emit_literal(dot_get_builtin());
+        compile_dot_chain(parts, count - 1);
+        emit_literal(Val::borrow(parts[count - 1]));
+        emit(Op::CALL, 2);
+    }
+
     void compile_expr(const Val& expr, bool in_tail) {
         const auto& S = syms();
 
         if (!expr.is_cons()) {
             if (expr.is_symbol()) {
-                emit_var_get(expr.as_symbol());
+                SymbolObj* sym = expr.as_symbol();
+                std::vector<SymbolObj*> parts;
+                if (split_dotted_symbol(sym, parts)) {
+                    compile_dot_chain(parts, parts.size());
+                } else {
+                    emit_var_get(sym);
+                }
             } else {
                 emit_literal(expr);
             }
@@ -982,8 +1021,20 @@ private:
                 if (items.size() != 2 || !items[0].is_symbol()) {
                     throw LispError("set!: expects (set! symbol expr)");
                 }
+                SymbolObj* ts = items[0].as_symbol();
+                std::vector<SymbolObj*> parts;
+                if (split_dotted_symbol(ts, parts)) {
+                    emit_literal(dot_set_builtin());
+                    compile_dot_chain(parts, parts.size() - 1);
+                    emit_literal(Val::borrow(parts.back()));
+                    compile_expr(items[1], false);
+                    emit(Op::CALL, 3);
+                    emit(Op::POP);
+                    emit(Op::VOID);
+                    return;
+                }
                 compile_expr(items[1], false);
-                emit_var_set(items[0].as_symbol(), true);
+                emit_var_set(ts, true);
                 emit(Op::VOID);
                 return;
             }
@@ -995,9 +1046,20 @@ private:
                 }
                 for (size_t i = 0; i < items.size(); i += 2) {
                     if (!items[i].is_symbol()) throw LispError("setq: target must be a symbol");
-                    compile_expr(items[i + 1], false);
+                    SymbolObj* ts = items[i].as_symbol();
                     bool is_last = (i + 2 == items.size());
-                    emit_var_set(items[i].as_symbol(), !is_last);
+                    std::vector<SymbolObj*> parts;
+                    if (split_dotted_symbol(ts, parts)) {
+                        emit_literal(dot_set_builtin());
+                        compile_dot_chain(parts, parts.size() - 1);
+                        emit_literal(Val::borrow(parts.back()));
+                        compile_expr(items[i + 1], false);
+                        emit(Op::CALL, 3);
+                        if (!is_last) emit(Op::POP);
+                    } else {
+                        compile_expr(items[i + 1], false);
+                        emit_var_set(ts, !is_last);
+                    }
                 }
                 return;
             }
@@ -1073,6 +1135,22 @@ private:
             // Fast specialized primitive opcodes (only when unshadowed global!)
             if (try_compile_fast_prim(h, rest)) {
                 return;
+            }
+
+            // Dotted method/callable-field call: `(obj.method args...)` or `(a.b.method args...)`
+            {
+                std::vector<SymbolObj*> parts;
+                if (split_dotted_symbol(h, parts)) {
+                    emit_literal(dot_call_builtin());
+                    compile_dot_chain(parts, parts.size() - 1);
+                    emit_literal(Val::borrow(parts.back()));
+                    auto args = list_to_vec(rest, h->name().c_str());
+                    for (const auto& a : args) {
+                        compile_expr(a, false);
+                    }
+                    emit(in_tail ? Op::TAIL_CALL : Op::CALL, static_cast<uint16_t>(2 + args.size()));
+                    return;
+                }
             }
         }
 

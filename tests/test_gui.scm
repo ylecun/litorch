@@ -106,4 +106,46 @@
 (assert (>= timer-ticks 2) "Qt Timer fired Scheme callbacks via process-events")
 (assert-equal (t 'active?) #f "Timer stopped")
 
+;; 5. Offscreen Image / Sprite creation, file I/O, transforms, and Canvas sprite blitting
+(let ((ship (Sprite 48 48)))
+  ;; Draw procedural spacecraft sprite onto transparent offscreen buffer
+  (ship 'draw-polygon '((24 4) (42 40) (24 32) (6 40)) "#44ddff" "#ffffff" 2.0)
+  (ship 'draw-circle 24 22 6 "#ffd166" "#ffffff" 1.2)
+  (assert-equal (ship 'size) '(48 48) "Sprite size")
+  (assert-equal (ship 'save! "/tmp/litorch_test_sprite.png") #t "Sprite save PNG")
+
+  ;; Reload from PNG and verify round-trip to PyTorch RGBA tensor
+  (let* ((loaded (Image "/tmp/litorch_test_sprite.png"))
+         (t-rgba (loaded '->tensor)))
+    (assert-equal (loaded 'size) '(48 48) "Reloaded PNG size")
+    (assert-equal (t-rgba 'shape) '(48 48 4) "Image ->tensor shape")
+    (assert-equal (t-rgba 'dtype) 'uint8 "Image ->tensor dtype")
+    ;; Corner (0,0) should remain transparent (alpha = 0), center (24,22) opaque (alpha = 255)
+    (assert-equal ((t-rgba [0, 0, 3]) 'item) 0 "Transparent corner alpha=0")
+    (assert-equal ((t-rgba [22, 24, 3]) 'item) 255 "Opaque cockpit alpha=255")
+
+    ;; Image transforms: crop, scale, flip, rotate
+    (assert-equal ((loaded 'crop 8 8 20 16) 'size) '(20 16) "Image crop")
+    (assert-equal ((loaded 'scale 96 96 #f) 'size) '(96 96) "Image nearest-neighbor scale")
+    (assert-equal ((loaded 'flip #t #f) 'size) '(48 48) "Image horizontal flip")
+    (assert (> ((loaded 'rotate 45.0) 'width) 48) "Image rotate expands bounding box")
+
+    ;; Build a 2-tile sprite sheet (96x48) and composite onto a Canvas
+    (let ((sheet (Image 96 48))
+          (scene (Canvas 280 160)))
+      (sheet 'draw-image loaded 0 0)
+      (sheet 'draw-image (loaded 'flip #f #t) 48 0)
+      (scene 'clear "#141824")
+      ;; Blit whole sprite with scaling, rotation, and opacity
+      (scene 'draw-image loaded 16 20)
+      (scene 'draw-image loaded 80 20 64 64 30.0 0.85)
+      ;; Blit tile #2 from sprite sheet via draw-sprite
+      (scene 'draw-sprite sheet 48 0 48 48 164 24 48 48 -20.0 1.0)
+      ;; Blit an RGBA PyTorch tensor directly onto a canvas region
+      (let ((patch (Image t-rgba)))
+        (assert-equal (patch 'size) '(48 48) "Image from RGBA tensor")
+        (scene 'draw-tensor t-rgba 220 90 48 48 #f 0.0 0.7))
+      (assert-equal ((scene '->image) 'size) '(280 160) "Canvas ->image snapshot")
+      (assert-equal (scene 'save! "/tmp/litorch_test_sprites_scene.png") #t "Sprite scene save PNG"))))
+
 (println "PASS: test_gui.scm")

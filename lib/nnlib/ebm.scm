@@ -1,26 +1,36 @@
-;; lib/nnlib/ebm.scm — Generic Energy-Based Models (EBM, LatentEBM, JointEmbeddingEBM)
+;; lib/nnlib/ebm.scm — Modular Energy-Based Models, Inference Containers & Loss Modules
 ;;
 ;; Inspired by LeCun et al. (2006), "A Tutorial on Energy-Based Learning".
 ;;
-;; An Energy-Based Model defines a scalar compatibility/energy function F(x, y)
-;; (or more generally F(x1, ..., xk, y) / unconditional F(y)) where lower energy
-;; means higher compatibility between observed input(s) x and target/inferred y.
-;; Inference finds:
-;;   y* = argmin_{y in Y} F(x, y)
-;; via gradient-based minimization (GD / Momentum / Projected GD / Langevin),
-;; discrete minimization over a candidate set Y, or a custom override.
+;; Design Philosophy:
+;;   1. An `EBM` is simply a (possibly trainable) scalar cost `Module`:
+;;        (ebm x ... y) / (ebm 'energy x ... y) -> scalar energy [B] (or [])
+;;      Lower energy means higher compatibility between observed x and inferred y.
+;;   2. Inference procedures are separate container `Module`s (`Inferencer`) that
+;;      hold an `EBM` as a member (`ebm`) and implement y* = argmin_y E(x, y):
+;;        GDInfer, AdamInfer, LangevinInfer, DiscreteInfer, CEMInfer
+;;   3. Latent-variable elimination is itself an `EBM` (`MinEBM`, `FreeEnergyEBM`),
+;;      so latent EBMs compose recursively inside any outer `Inferencer` or `SumEBM`.
+;;   4. Training objectives are separate `EBMLoss` modules wrapping an `EBM`
+;;      (and optional negative-sampling `Inferencer`), plugging directly into `Trainer`.
 ;;
 ;; Provides:
-;;   Energy Loss Functionals:
+;;   Functional Losses:
 ;;     ebm-energy-loss, ebm-perceptron-loss, ebm-hinge-loss (ebm-margin-loss),
 ;;     ebm-log-loss, ebm-contrastive-loss, ebm-nll-loss, ebm-cd-loss
-;;   Classes (all inherit from `Module` and integrate with `Trainer`):
-;;     EBM                — Generic EBM base class (wrap a Module/closure or subclass)
-;;     LatentEBM          — Latent-variable EBM: F(x, y) = min_z E(x, y, z) (or soft free energy)
-;;     JointEmbeddingEBM  — Siamese / JEPA-style architecture: F(x, y) = D(g_x(x), g_y(y))
+;;   Abstract Base & Primitive Cost EBMs (`< EBM < Module`):
+;;     EBM, FunctionalEBM, MSECost, L1Cost, CosineCost, CrossEntropyCost
+;;   Trainable & Composite EBMs (`< EBM`):
+;;     RegressorEBM (FeedforwardEBM), JointEmbeddingEBM, SiameseEBM,
+;;     MLPEBM, BilinearEBM, SumEBM, MinEBM, FreeEnergyEBM
+;;   Inference Containers (`< Inferencer < Module`):
+;;     Inferencer, GDInfer, AdamInfer, LangevinInfer, DiscreteInfer, CEMInfer
+;;   Training Loss Modules (`< EBMLoss < Module`):
+;;     EBMLoss, DirectEnergyLoss, PerceptronLoss, HingeLoss (MarginLoss),
+;;     LogLoss, ContrastiveLoss, GibbsNLLLoss, ContrastiveDivergenceLoss
 
 ;; ============================================================================
-;; Internal Helpers
+;; 1. Internal Tensor & Batch Helpers
 ;; ============================================================================
 
 (define (%ebm-scalar-energy e)
@@ -45,9 +55,8 @@
   (let* ((y1 (cond ((and y-min y-max) (y 'clamp y-min y-max))
                    (y-min (tensor-maximum y (tensor y-min 'device (y 'device) 'dtype (y 'dtype))))
                    (y-max (tensor-minimum y (tensor y-max 'device (y 'device) 'dtype (y 'dtype))))
-                   (else  y)))
-         (y2 (if project-y (project-y y1) y1)))
-    y2))
+                   (else  y))))
+    (if project-y (project-y y1) y1)))
 
 (define (%ebm-first-tensor obs-list)
   (let loop ((xs obs-list))
@@ -57,9 +66,7 @@
 
 (define (%ebm-infer-batch-size obs-list)
   (let ((t (%ebm-first-tensor obs-list)))
-    (if (and t (>= (t 'ndim) 1))
-        (t 'size 0)
-        #f)))
+    (if (and t (>= (t 'ndim) 1)) (t 'size 0) #f)))
 
 (define (%ebm-infer-device obs-list default-dev)
   (let ((t (%ebm-first-tensor obs-list)))
@@ -68,23 +75,20 @@
 (define (%ebm-make-init obs-list init-fn shape-spec init-std default-dev)
   (cond
     (init-fn
-     (if (null? obs-list)
-         (init-fn)
-         (apply init-fn obs-list)))
+     (if (null? obs-list) (init-fn) (apply init-fn obs-list)))
     (shape-spec
-     (let* ((dev   (%ebm-infer-device obs-list default-dev))
-            (bs    (%ebm-infer-batch-size obs-list))
-            (full  (if (and bs (not (null? obs-list)))
-                       (cons bs shape-spec)
-                       shape-spec)))
+     (let* ((dev  (%ebm-infer-device obs-list default-dev))
+            (bs   (%ebm-infer-batch-size obs-list))
+            (full (if (and bs (not (null? obs-list)))
+                      (cons bs shape-spec)
+                      shape-spec)))
        (if (> init-std 0.0)
            ((tensor-randn full 'device dev) 'mul init-std)
            (tensor-zeros full 'device dev))))
     (else
-     (error "EBM.infer: provide 'y-init, 'init-y, or 'y-shape (or 'candidates for discrete inference)"))))
+     (error "Inferencer: provide 'y-init, 'init-y, or 'y-shape"))))
 
 (define (%ebm-broadcast-candidate cand obs-list dev)
-  "Broadcast a single candidate y_k to match the batch size of obs-list when needed."
   (let ((bs (%ebm-infer-batch-size obs-list)))
     (cond
       ((tensor? cand)
@@ -104,19 +108,38 @@
            (tensor cand 'dtype 'float32 'device dev)))
       (else cand))))
 
+(define (%ebm-candidates->list cands)
+  (cond
+    ((list? cands) cands)
+    ((tensor? cands)
+     (let ((k (cands 'size 0)))
+       (let loop ((i 0) (acc '()))
+         (if (>= i k)
+             (reverse acc)
+             (loop (+ i 1) (cons (cands 'select 0 i) acc))))))
+    (else (error "DiscreteInfer: candidates must be a list or Tensor [K, ...], got" cands))))
+
+(define (%ebm-parse-obs-and-opts args)
+  "Split `(x ... 'key val ...)` into `(obs-list . opts-list)` where `#f` means unconditional (no x)."
+  (let loop ((xs args) (obs '()))
+    (cond
+      ((null? xs) (cons (reverse obs) '()))
+      ((symbol? (car xs)) (cons (reverse obs) xs))
+      ((and (null? obs) (eq? (car xs) #f))
+       (cons '() (cdr xs)))
+      (else (loop (cdr xs) (cons (car xs) obs))))))
+
 ;; ============================================================================
-;; Canonical Energy Loss Functionals (LeCun et al., 2006)
+;; 2. Canonical Energy Loss Functionals (LeCun et al., 2006)
 ;; ============================================================================
 
 (define (ebm-energy-loss e-pos . rest)
-  "Direct/architectural energy loss: mean(F(x, y)).
-Optional arg: `[reduction='mean]` ('mean | 'sum | 'none)."
+  "Direct/architectural energy loss: mean(E(x, y)). Optional `[reduction='mean]`."
   (let ((red (if (null? rest) 'mean (car rest))))
     (%ebm-reduce (%ebm-scalar-energy e-pos) red)))
 
 (define (ebm-perceptron-loss e-pos e-neg . rest)
-  "Perceptron EBM loss: mean(F(x, y) - F(x, y_neg)).
-Optional arg: `[reduction='mean]`."
+  "Perceptron EBM loss: mean(E(x, y) - E(x, y_neg)). Optional `[reduction='mean]`."
   (let* ((red (if (null? rest) 'mean (car rest)))
          (ep  (%ebm-scalar-energy e-pos))
          (en  (%ebm-scalar-energy e-neg))
@@ -124,30 +147,26 @@ Optional arg: `[reduction='mean]`."
     (%ebm-reduce (ep2 'sub en) red)))
 
 (define (ebm-hinge-loss e-pos e-neg . rest)
-  "Generalized margin / hinge EBM loss: mean(max(0, margin + F(x, y) - F(x, y_neg))).
-Optional args: `[margin=1.0] [reduction='mean]`.
-Supports single negative [B] or multiple negatives [B, K]."
+  "Generalized margin/hinge loss: mean(max(0, margin + E_pos - E_neg)).
+Optional args: `[margin=1.0] [reduction='mean]`."
   (let* ((margin (if (>= (length rest) 1) (car rest) 1.0))
          (red    (if (>= (length rest) 2) (cadr rest) 'mean))
          (ep     (%ebm-scalar-energy e-pos))
          (en     (%ebm-scalar-energy e-neg))
-         (ep2    (%ebm-align-pos-neg ep en))
-         (diff   ((ep2 'sub en) 'add margin)))
-    (%ebm-reduce (nn-relu diff) red)))
+         (ep2    (%ebm-align-pos-neg ep en)))
+    (%ebm-reduce (nn-relu ((ep2 'sub en) 'add margin)) red)))
 
-(define ebm-margin-loss ebm-hinge-loss
-  "Alias for `ebm-hinge-loss`.")
+(define ebm-margin-loss ebm-hinge-loss "Alias for `ebm-hinge-loss`.")
 
 (define (ebm-log-loss e-pos e-neg . rest)
-  "Smooth log/softplus margin loss: mean((1/beta) * log(1 + exp(beta * (F(x, y) - F(x, y_neg))))).
+  "Smooth log/softplus margin loss: mean((1/beta) * log(1 + exp(beta * (E_pos - E_neg)))).
 Optional args: `[beta=1.0] [reduction='mean]`."
   (let* ((beta (if (>= (length rest) 1) (car rest) 1.0))
          (red  (if (>= (length rest) 2) (cadr rest) 'mean))
          (ep   (%ebm-scalar-energy e-pos))
          (en   (%ebm-scalar-energy e-neg))
-         (ep2  (%ebm-align-pos-neg ep en))
-         (val  ((nn-softplus ((ep2 'sub en) 'mul beta)) 'div beta)))
-    (%ebm-reduce val red)))
+         (ep2  (%ebm-align-pos-neg ep en)))
+    (%ebm-reduce ((nn-softplus ((ep2 'sub en) 'mul beta)) 'div beta) red)))
 
 (define (ebm-contrastive-loss e-pos e-neg . rest)
   "Hadsell-Chopra-LeCun contrastive loss: mean(E_pos + max(0, margin - E_neg)^p).
@@ -164,18 +183,16 @@ Optional args: `[margin=1.0] [squared?=#f] [reduction='mean]`."
 
 (define (ebm-nll-loss energies target-idx . rest)
   "Gibbs/Boltzmann Negative Log-Likelihood over discrete candidates:
-  L(x, y) = F(x, y) + (1/beta) * log sum_{y' in Y} exp(-beta * F(x, y')).
-`energies` has shape [B, K] (energies for all K candidates); `target-idx` is int64 [B].
-Optional arg: `[beta=1.0]`."
-  (let* ((beta (if (null? rest) 1.0 (car rest)))
+  L(x, y) = E(x, y) + (1/beta) * log sum_{y'} exp(-beta * E(x, y')).
+`energies` has shape [B, K]; `target-idx` is int64 [B]. Optional `[beta=1.0]`."
+  (let* ((beta   (if (null? rest) 1.0 (car rest)))
          (logits (energies 'mul (- beta)))
-         (ce (nn-cross-entropy logits target-idx)))
+         (ce     (nn-cross-entropy logits target-idx)))
     (if (= beta 1.0) ce (ce 'div beta))))
 
 (define (ebm-cd-loss e-pos e-neg . rest)
-  "Contrastive Divergence EBM loss with optional L2 energy regularization:
-  L = mean(E_pos - E_neg) + reg * mean(E_pos^2 + E_neg^2).
-Optional arg: `[reg=0.0]`."
+  "Contrastive Divergence loss with optional L2 energy regularization:
+  L = mean(E_pos - E_neg) + reg * mean(E_pos^2 + E_neg^2). Optional `[reg=0.0]`."
   (let* ((reg (if (null? rest) 0.0 (car rest)))
          (ep  (%ebm-scalar-energy e-pos))
          (en  (%ebm-scalar-energy e-neg))
@@ -187,743 +204,862 @@ Optional arg: `[reg=0.0]`."
         cd)))
 
 ;; ============================================================================
-;; Generic EBM Base Class (inherits from Module)
+;; 3. Abstract EBM Base Class (Minimal Trainable Cost Contract)
 ;; ============================================================================
 
 (define-class EBM (Module)
-  "Generic Energy-Based Model class mapping observed input(s) x and candidate output y
-to a scalar energy F(x, y), with generic inference y* = argmin_y F(x, y).
+  "Minimal abstract base class for Energy-Based Models (trainable or stateless scalar costs).
 
-Two ways to use:
-  1. Direct wrapping of any energy Module or closure (lambda (x y) -> [B] or [B 1]):
-       (define ebm (EBM my-net 'steps 50 'step-size 0.1 'y-shape '(2)))
-  2. Subclassing `EBM` and overriding `(energy x y)` (or `(energy x1 x2 ... y)`) and `(submodules)`:
-       (define-class MyEBM (EBM)
-         (fields net)
-         (constructor (...) (super 'init 'steps 40 'step-size 0.05) (setq net ...))
-         (method (submodules) (list net))
-         (method (energy x y) ...))
+An `EBM` satisfies one contract for `Inferencer` containers and `EBMLoss` modules:
+  - `(ebm x ... y)` / `(ebm 'energy x ... y)` -> per-sample scalar energy tensor `[B]` (or `[]`)
+  - `(ebm 'energy-multi obs-list y)` -> multi-input helper evaluating `E(x1, ..., xk, y)`
 
-Key methods:
-  (ebm x y) / (ebm 'energy x y)               ; compute scalar energy F(x, y) (shape [B] or [])
-  (ebm 'energy-multi obs-list y)              ; multi-input F(x1, ..., xk, y) or unconditional F(y)
-  (ebm 'infer x ['y-init ...] ['steps ...])   ; infer y* = argmin_y F(x, y)
-  (ebm 'infer-info x ...)                     ; infer and return dict: y, energy, steps-run, ...
-  (ebm 'infer-multi obs-list ...)             ; inference for 0, 1, or N observed inputs
-  (ebm 'energies-over-candidates x cands)     ; evaluate F(x, y_k) for all discrete candidates
-  (ebm 'gibbs-probs x cands [beta=1.0])       ; Boltzmann probabilities P(y|x) = softmax(-beta*F)
-  (ebm 'free-energy x cands [beta=#f])        ; min_y F(x, y) or soft -(1/beta) log sum exp(-beta*F)
-  (ebm 'loss x y ...)                         ; configurable EBM training loss (compatible with Trainer)
-  (ebm 'configure! 'key val ...)              ; update default inference/loss options"
-  (fields (energy-fn #f)
-          (infer-mode 'gd)       ; 'gd | 'discrete | 'custom
-          (infer-fn #f)          ; optional custom (lambda (ebm obs-list cfg) -> dict or y)
-          (steps 50)
-          (step-size 0.1)
-          (momentum 0.0)
-          (noise-std 0.0)
-          (grad-clip #f)
-          (y-min #f)
-          (y-max #f)
-          (project-y #f)
-          (init-y #f)
-          (y-shape #f)
-          (init-std 0.0)
-          (candidates #f)
-          (tol 1e-6)
-          (loss-type 'cd)        ; 'cd | 'hinge | 'margin | 'log | 'contrastive | 'nll | 'perceptron | 'energy
-          (margin 1.0)
-          (beta 1.0)
-          (energy-reg 0.0)
-          (neg-from-pos? #f)     ; for CD: initialize negative inference near positive y
-          (neg-noise-std 0.1))   ; perturbation std when neg-from-pos? is #t
-
-  (constructor args
-    "Construct `(EBM [energy-net-or-fn] ['key val ...])`."
-    (let* ((has-fn (and (not (null? args)) (not (symbol? (car args)))))
-           (efn    (if has-fn (car args) #f))
-           (opts   (if has-fn (cdr args) args)))
-      (when efn (setq energy-fn efn))
-      (when (not (null? opts))
-        (apply send self 'configure! opts))
-      (when (and (not (eq? infer-mode 'custom)) candidates (not (eq? infer-mode 'gd)))
-        (setq infer-mode 'discrete))))
-
-  (method (configure! . opts)
-    "Update one or more EBM configuration options:
-'energy-fn, 'infer-mode, 'infer-fn, 'steps, 'step-size, 'momentum, 'noise-std,
-'grad-clip, 'y-min, 'y-max, 'project-y, 'init-y, 'y-shape, 'init-std, 'candidates,
-'tol, 'loss-type, 'margin, 'beta, 'energy-reg, 'neg-from-pos?, 'neg-noise-std, 'device."
-    (let loop ((xs opts))
-      (when (not (null? xs))
-        (when (null? (cdr xs))
-          (error "EBM.configure!: option missing value:" (car xs)))
-        (let ((k (car xs)) (v (cadr xs)))
-          (cond ((eq? k 'energy-fn)     (setq energy-fn v))
-                ((eq? k 'infer-mode)    (setq infer-mode v))
-                ((eq? k 'infer-fn)      (setq infer-fn v))
-                ((eq? k 'steps)         (setq steps v))
-                ((eq? k 'step-size)     (setq step-size v))
-                ((eq? k 'momentum)      (setq momentum v))
-                ((eq? k 'noise-std)     (setq noise-std v))
-                ((eq? k 'grad-clip)     (setq grad-clip v))
-                ((eq? k 'y-min)         (setq y-min v))
-                ((eq? k 'y-max)         (setq y-max v))
-                ((eq? k 'project-y)     (setq project-y v))
-                ((eq? k 'init-y)        (setq init-y v))
-                ((eq? k 'y-shape)       (setq y-shape v))
-                ((eq? k 'init-std)      (setq init-std v))
-                ((eq? k 'candidates)    (setq candidates v))
-                ((eq? k 'tol)           (setq tol v))
-                ((eq? k 'loss-type)     (setq loss-type v))
-                ((eq? k 'margin)        (setq margin v))
-                ((eq? k 'beta)          (setq beta v))
-                ((eq? k 'energy-reg)    (setq energy-reg v))
-                ((eq? k 'neg-from-pos?) (setq neg-from-pos? v))
-                ((eq? k 'neg-noise-std) (setq neg-noise-std v))
-                ((eq? k 'device)        (setq device v))
-                (else (error "EBM.configure!: unknown option:" k))))
-        (loop (cddr xs))))
-    self)
-
-  (method (submodules)
-    (if (and energy-fn (is-a? energy-fn Module))
-        (list energy-fn)
-        '()))
-
-  (method (forward . args)
-    "Callable forward pass delegates directly to `(energy ...)`."
-    (apply send self 'energy args))
-
+Subclassing example:
+  (define-class Regressor (EBM)
+    (fields net1 net2 (cost (MSECost)))
+    (constructor (n1 n2) (setq net1 n1 net2 n2))
+    (method (submodules) (list net1 net2 cost))
+    (method (energy x y) (cost (net1 x) (net2 y))))"
   (method (energy . args)
-    "Evaluate scalar energy F(x, y) (or F(x1, ..., xk, y) / F(y)).
-Override in subclasses or pass an `energy-fn` Module/closure to `(EBM energy-fn ...)`."
-    (if energy-fn
-        (%ebm-scalar-energy (apply energy-fn args))
-        (error "EBM.energy: override (method (energy x y) ...) in a subclass or pass an energy-fn to (EBM fn)")))
-
+    "Compute per-sample scalar energy E(x..., y). Override in subclasses."
+    (error "EBM.energy: subclass must implement (method (energy ...) ...)"))
   (method (energy-multi obs-list y)
-    "Evaluate scalar energy F(obs..., y) where `obs-list` is a list of 0, 1, or N observed inputs."
+    "Evaluate energy E(x1, ..., xk, y) for a list of 0, 1, or N observed inputs `obs-list`."
     (%ebm-scalar-energy (apply send self 'energy (append obs-list (list y)))))
+  (method (forward . args)
+    "Calling an EBM directly evaluates its scalar energy."
+    (%ebm-scalar-energy (apply send self 'energy args))))
 
-  ;; ---- Discrete Candidate Utilities ----
+;; ============================================================================
+;; 4. Primitive / Stateless Cost EBMs (Subclasses of `EBM`)
+;; ============================================================================
 
-  (method (energies-over-candidates x . rest)
-    "Evaluate F(x, y_k) for every candidate y_k in `cands` (list of candidates or Tensor [K, ...]).
-Optional args: `[cands=self.candidates] ['per-sample #f]`.
-Returns energy tensor of shape `[B, K]` (or `[K]` if unbatched)."
-    (let* ((cands-arg (if (and (not (null? rest)) (not (symbol? (car rest))))
-                          (car rest)
-                          candidates))
-           (opts      (if (and (not (null? rest)) (not (symbol? (car rest))))
-                          (cdr rest)
-                          rest))
-           (cfg       (%nn-parse-opts opts '((per-sample . #f))))
-           (per-samp? (dict-ref cfg 'per-sample #f))
-           (obs-list  (if (eq? x #f) '() (list x))))
-      (self 'energies-over-candidates-multi obs-list cands-arg per-samp?)))
+(define-class FunctionalEBM (EBM)
+  "Wrap any Scheme procedure or Module `(lambda (x... y) -> energy)` as an `EBM`.
+Usage: (FunctionalEBM fn-or-module)"
+  (fields fn)
+  (constructor (f)
+    (setq fn f)
+    (when (is-a? f Module) (setq device (field f 'device))))
+  (method (submodules)
+    (if (is-a? fn Module) (list fn) '()))
+  (method (energy . args)
+    (%ebm-scalar-energy (apply fn args))))
 
-  (method (energies-over-candidates-multi obs-list cands per-samp?)
-    (when (not cands)
-      (error "EBM.energies-over-candidates: no candidates provided"))
-    (let ((dev (%ebm-infer-device obs-list device)))
+(define-class MSECost (EBM)
+  "Squared Euclidean distance energy: E(a, b) = 0.5 * sum((a - b)^2) (or mean when `'reduction 'mean`).
+Usage: (MSECost ['reduction 'half-sum])  ; 'half-sum (default) | 'sum | 'mean"
+  (fields (reduction 'half-sum))
+  (constructor opts
+    (when (pair? opts)
+      (if (and (= (length opts) 1) (symbol? (car opts)))
+          (setq reduction (car opts))
+          (let ((cfg (%nn-parse-opts opts '((reduction . half-sum)))))
+            (setq reduction (dict-ref cfg 'reduction 'half-sum))))))
+  (method (energy a b)
+    (let* ((diff (a 'sub b))
+           (sq   (diff 'mul diff))
+           (nd   (sq 'ndim)))
       (cond
-        ((and per-samp? (tensor? cands))
-         ;; cands has shape [B, K, ...]
-         (let* ((k (cands 'size 1))
-                (es (let loop ((i 0) (acc '()))
-                      (if (= i k)
-                          (reverse acc)
-                          (let ((yk (cands 'select 1 i)))
-                            (loop (+ i 1)
-                                  (cons (self 'energy-multi obs-list
-                                              (if (eq? (yk 'device) dev) yk (yk 'to dev)))
-                                        acc)))))))
-           (tensor-stack es -1)))
-        ((tensor? cands)
-         ;; Shared candidates tensor [K, ...]
-         (let* ((k (cands 'size 0))
-                (es (let loop ((i 0) (acc '()))
-                      (if (= i k)
-                          (reverse acc)
-                          (let* ((yk-raw (cands 'select 0 i))
-                                 (yk     (%ebm-broadcast-candidate yk-raw obs-list dev)))
-                            (loop (+ i 1)
-                                  (cons (self 'energy-multi obs-list yk) acc)))))))
-           (tensor-stack es -1)))
-        ((list? cands)
-         (let ((es (map (lambda (c)
-                          (self 'energy-multi obs-list (%ebm-broadcast-candidate c obs-list dev)))
-                        cands)))
-           (tensor-stack es -1)))
+        ((<= nd 1)
+         (cond ((eq? reduction 'mean) (sq 'mean))
+               ((eq? reduction 'sum)  (sq 'sum))
+               (else                  ((sq 'sum) 'mul 0.5))))
         (else
-         (error "EBM.energies-over-candidates: candidates must be a list or Tensor")))))
+         (let ((flat (sq 'flatten 1)))
+           (cond ((eq? reduction 'mean) (flat 'mean -1))
+                 ((eq? reduction 'sum)  (flat 'sum -1))
+                 (else                  ((flat 'sum -1) 'mul 0.5)))))))))
+
+(define-class L1Cost (EBM)
+  "L1 (Manhattan) distance energy: E(a, b) = sum(|a - b|) (or mean when `'reduction 'mean`).
+Usage: (L1Cost ['reduction 'sum])  ; 'sum (default) | 'mean"
+  (fields (reduction 'sum))
+  (constructor opts
+    (when (pair? opts)
+      (if (and (= (length opts) 1) (symbol? (car opts)))
+          (setq reduction (car opts))
+          (let ((cfg (%nn-parse-opts opts '((reduction . sum)))))
+            (setq reduction (dict-ref cfg 'reduction 'sum))))))
+  (method (energy a b)
+    (let* ((ad ((a 'sub b) 'abs))
+           (nd (ad 'ndim)))
+      (if (<= nd 1)
+          (if (eq? reduction 'mean) (ad 'mean) (ad 'sum))
+          (let ((flat (ad 'flatten 1)))
+            (if (eq? reduction 'mean) (flat 'mean -1) (flat 'sum -1)))))))
+
+(define-class CosineCost (EBM)
+  "Cosine dissimilarity energy: E(a, b) = 1 - <a, b> / (||a|| * ||b|| + eps).
+Usage: (CosineCost ['eps 1e-8])"
+  (fields (eps 1e-8))
+  (constructor opts
+    (let ((cfg (%nn-parse-opts opts '((eps . 1e-8)))))
+      (setq eps (dict-ref cfg 'eps 1e-8))))
+  (method (energy a b)
+    (let* ((fa  (if (> (a 'ndim) 1) (a 'flatten 1) a))
+           (fb  (if (> (b 'ndim) 1) (b 'flatten 1) b))
+           (dot ((fa 'mul fb) 'sum -1))
+           (na  ((((fa 'mul fa) 'sum -1) 'add eps) 'sqrt))
+           (nb  ((((fb 'mul fb) 'sum -1) 'add eps) 'sqrt))
+           (cos (dot 'div (na 'mul nb))))
+      ((cos 'neg) 'add 1.0))))
+
+(define-class CrossEntropyCost (EBM)
+  "Per-sample Cross-Entropy energy: E(logits, target-idx) = -log softmax(logits)[target-idx].
+Interprets standard multi-class classification logits [B, C] and int64 labels [B] as an EBM.
+Usage: (CrossEntropyCost)"
+  (method (energy logits target)
+    (let* ((logp (nn-log-softmax logits -1))
+           (B    (logits 'size 0))
+           (idx  (if (= (target 'ndim) 1) (target 'unsqueeze 1) target))
+           (picked (logp 'gather 1 idx)))
+      ((picked 'squeeze 1) 'neg))))
+
+;; ============================================================================
+;; 5. Trainable & Composite EBM Architectures (Subclasses of `EBM`)
+;; ============================================================================
+
+(define-class RegressorEBM (EBM)
+  "Feedforward predictor + cost EBM: E(x, y) = (cost (net x) y).
+Aliased as `FeedforwardEBM`.
+Examples:
+  (RegressorEBM (MLP 8 32) (MSECost))
+  (RegressorEBM (ResNet18 'num-classes 10) (CrossEntropyCost))
+Usage: (RegressorEBM net [cost=(MSECost)])"
+  (fields net cost)
+  (constructor (n . rest)
+    (setq net  n
+          cost (if (pair? rest) (car rest) (MSECost)))
+    (when (is-a? n Module) (setq device (field n 'device))))
+  (method (submodules) (list net cost))
+  (method (energy x y)
+    (cost (net x) y)))
+
+(define FeedforwardEBM RegressorEBM "Alias for `RegressorEBM`.")
+
+(define-class JointEmbeddingEBM (EBM)
+  "Asymmetric Joint-Embedding EBM: E(x, y) = (cost (net-x x) (net-y y)).
+Usage: (JointEmbeddingEBM net-x net-y [cost=(MSECost)])"
+  (fields net-x net-y cost)
+  (constructor (nx ny . rest)
+    (setq net-x nx
+          net-y ny
+          cost  (if (pair? rest) (car rest) (MSECost)))
+    (when (is-a? nx Module) (setq device (field nx 'device))))
+  (method (submodules) (list net-x net-y cost))
+  (method (encode-x x) (net-x x))
+  (method (encode-y y) (net-y y))
+  (method (energy x y)
+    (cost (net-x x) (net-y y))))
+
+(define-class SiameseEBM (EBM)
+  "Weight-shared Siamese EBM: E(x, y) = (cost (encoder x) (encoder y)).
+Usage: (SiameseEBM encoder [cost=(MSECost)])"
+  (fields encoder cost)
+  (constructor (enc . rest)
+    (setq encoder enc
+          cost    (if (pair? rest) (car rest) (MSECost)))
+    (when (is-a? enc Module) (setq device (field enc 'device))))
+  (method (submodules) (list encoder cost))
+  (method (encode x) (encoder x))
+  (method (energy x y)
+    (cost (encoder x) (encoder y))))
+
+(define-class MLPEBM (EBM)
+  "Direct neural compatibility EBM concatenating inputs along the last dim:
+  E(x1, ..., xk, y) = net(concat(x1, ..., xk, y)).
+Usage: (MLPEBM net)"
+  (fields net)
+  (constructor (n)
+    (setq net n)
+    (when (is-a? n Module) (setq device (field n 'device))))
+  (method (submodules) (list net))
+  (method (energy . args)
+    (%ebm-scalar-energy
+      (net (if (= (length args) 1) (car args) (tensor-cat args -1))))))
+
+(define-class BilinearEBM (EBM)
+  "Bilinear compatibility EBM: E(x, y) = - <W(x), y>.
+Usage: (BilinearEBM in-dim out-dim ['bias #t] ['device 'cpu])"
+  (fields proj)
+  (constructor (in-dim out-dim . opts)
+    (setq proj (apply Linear in-dim out-dim opts)
+          device (field proj 'device)))
+  (method (submodules) (list proj))
+  (method (energy x y)
+    ((((proj x) 'mul y) 'sum -1) 'neg)))
+
+(define-class SumEBM (EBM)
+  "Additive / weighted composite EBM: E(x..., y) = sum_i w_i * E_i(x..., y).
+Accepts EBM instances or `(weight ebm)` pairs!
+Usage:
+  (SumEBM e1 e2 ...)
+  (SumEBM (list (list 1.0 e1) (list 0.1 e2)))"
+  (fields (terms '()))  ; list of (weight . ebm)
+  (constructor args
+    (let ((items (if (and (= (length args) 1) (list? (car args))
+                          (not (and (pair? (car args)) (number? (caar args)))))
+                     (car args)
+                     args)))
+      (setq terms
+            (map (lambda (it)
+                   (if (and (pair? it) (number? (car it)))
+                       (cons (car it) (cadr it))
+                       (cons 1.0 it)))
+                 items))))
+  (method (submodules)
+    (map cdr terms))
+  (method (energy . args)
+    (let loop ((ts terms) (acc #f))
+      (if (null? ts)
+          acc
+          (let* ((w   (caar ts))
+                 (mod (cdar ts))
+                 (e   (%ebm-scalar-energy (apply send mod 'energy args)))
+                 (we  (if (= w 1.0) e (e 'mul w))))
+            (loop (cdr ts) (if acc (acc 'add we) we)))))))
+
+;; ============================================================================
+;; 6. Inference Containers (`Inferencer < Module`)
+;; ============================================================================
+
+(define-class Inferencer (Module)
+  "Abstract inference container holding an `EBM` member and computing y* = argmin_y E(x, y).
+Subclasses implement `(infer-multi-info obs-list . opts)` returning a dict with `'y` and `'energy`."
+  (fields ebm)
+  (constructor (e)
+    (setq ebm (if (is-a? e EBM) e (FunctionalEBM e)))
+    (when (is-a? ebm Module) (setq device (field ebm 'device))))
+  (method (submodules) (list ebm))
+  (method (energy . args)
+    "Passthrough to the wrapped EBM's energy function."
+    (apply send ebm 'energy args))
+  (method (infer-multi-info obs-list . opts)
+    (error "Inferencer.infer-multi-info: subclass must implement"))
+  (method (infer-multi obs-list . opts)
+    "Infer y* = argmin_y E(x1, ..., xk, y) for 0, 1, or N observed inputs."
+    (dict-ref (apply send self 'infer-multi-info obs-list opts) 'y))
+  (method (infer-info . args)
+    "Infer and return full diagnostic dict `(y, energy, ...)`. Pass `#f` for unconditional E(y)."
+    (let ((parsed (%ebm-parse-obs-and-opts args)))
+      (apply send self 'infer-multi-info (car parsed) (cdr parsed))))
+  (method (infer . args)
+    "Infer y* = argmin_y E(x..., y). Pass `#f` for unconditional E(y)."
+    (dict-ref (apply send self 'infer-info args) 'y))
+  (method (forward . args)
+    "Calling an Inferencer directly runs inference: `(solver x)` -> `y*`."
+    (apply send self 'infer args)))
+
+;; ---- 6a. Gradient Descent / Momentum / Projected GD Inferencer ----
+
+(define-class GDInfer (Inferencer)
+  "Gradient-descent inference container: minimizes E(x, y) over continuous y via GD / Momentum / Projected GD.
+Supports optional differentiable unrolling (`'create-graph? #t`) for bilevel / meta-learning!
+Usage:
+  (GDInfer ebm ['steps 50] ['step-size 0.1] ['momentum 0.0] ['grad-clip #f]
+               ['y-shape #f] ['init-y #f] ['init-std 0.0]
+               ['y-min #f] ['y-max #f] ['project-y #f] ['tol 1e-6])"
+  (fields (steps 50) (step-size 0.1) (momentum 0.0) (grad-clip #f)
+          (y-shape #f) (init-y #f) (init-std 0.0)
+          (y-min #f) (y-max #f) (project-y #f) (tol 1e-6))
+  (constructor (e . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((steps . 50) (step-size . 0.1) (momentum . 0.0)
+                                      (grad-clip . #f) (y-shape . #f) (init-y . #f)
+                                      (init-std . 0.0) (y-min . #f) (y-max . #f)
+                                      (project-y . #f) (tol . 1e-6)))))
+      (setq steps     (dict-ref cfg 'steps 50)
+            step-size (dict-ref cfg 'step-size 0.1)
+            momentum  (dict-ref cfg 'momentum 0.0)
+            grad-clip (dict-ref cfg 'grad-clip #f)
+            y-shape   (dict-ref cfg 'y-shape #f)
+            init-y    (dict-ref cfg 'init-y #f)
+            init-std  (dict-ref cfg 'init-std 0.0)
+            y-min     (dict-ref cfg 'y-min #f)
+            y-max     (dict-ref cfg 'y-max #f)
+            project-y (dict-ref cfg 'project-y #f)
+            tol       (dict-ref cfg 'tol 1e-6))))
+
+  (method (infer-multi-info obs-list . opts)
+    (let* ((cfg     (%nn-parse-opts opts
+                      (list (cons 'steps steps) (cons 'step-size step-size)
+                            (cons 'momentum momentum) (cons 'grad-clip grad-clip)
+                            (cons 'y-shape y-shape) (cons 'init-y init-y)
+                            (cons 'init-std init-std) (cons 'y-init #f)
+                            (cons 'y-min y-min) (cons 'y-max y-max)
+                            (cons 'project-y project-y) (cons 'tol tol)
+                            (cons 'create-graph? #f) (cons 'return-trajectory #f))))
+           (n-steps (dict-ref cfg 'steps steps))
+           (lr      (dict-ref cfg 'step-size step-size))
+           (mom     (dict-ref cfg 'momentum momentum))
+           (gclip   (dict-ref cfg 'grad-clip grad-clip))
+           (ymin    (dict-ref cfg 'y-min y-min))
+           (ymax    (dict-ref cfg 'y-max y-max))
+           (proj    (dict-ref cfg 'project-y project-y))
+           (t-tol   (dict-ref cfg 'tol tol))
+           (cg?     (dict-ref cfg 'create-graph? #f))
+           (ret-tr? (dict-ref cfg 'return-trajectory #f))
+           (y0-raw  (or (dict-ref cfg 'y-init #f)
+                        (%ebm-make-init obs-list (dict-ref cfg 'init-y init-y)
+                                        (dict-ref cfg 'y-shape y-shape)
+                                        (dict-ref cfg 'init-std init-std)
+                                        device)))
+           (obs-det (if cg? obs-list
+                        (map (lambda (o) (if (tensor? o) (o 'detach) o)) obs-list)))
+           (y0      (if cg?
+                        (if (y0-raw 'requires-grad?) y0-raw (tensor-requires-grad! (y0-raw 'clone) #t))
+                        (tensor-requires-grad! ((y0-raw 'detach) 'clone) #t))))
+      (enable-grad
+        (let loop ((k 0) (y y0) (vel #f) (traj '()))
+          (let* ((e-vec (ebm 'energy-multi obs-det y))
+                 (e-sum (e-vec 'sum))
+                 (traj2 (if ret-tr? (cons ((e-vec 'mean) 'detach) traj) traj)))
+            (if (>= k n-steps)
+                (let ((res (make-dict)))
+                  (dict-set! res 'y (if cg? y (y 'detach)))
+                  (dict-set! res 'energy (if cg? e-vec (e-vec 'detach)))
+                  (dict-set! res 'steps-run k)
+                  (when ret-tr? (dict-set! res 'trajectory (reverse traj2)))
+                  res)
+                (let* ((g0   (car (autograd-grad (list e-sum) (list y) '() cg? cg?)))
+                       (gnrm (if (and gclip (> gclip 0.0))
+                                 ((((g0 'mul g0) 'sum) 'sqrt) 'item)
+                                 0.0))
+                       (g    (if (and gclip (> gclip 0.0) (> gnrm gclip))
+                                 (g0 'mul (/ gclip (+ gnrm 1e-8)))
+                                 g0)))
+                  (if (and (not cg?) (> t-tol 0.0) (< (((g 'abs) 'max) 'item) t-tol))
+                      (let ((res (make-dict)))
+                        (dict-set! res 'y (y 'detach))
+                        (dict-set! res 'energy (e-vec 'detach))
+                        (dict-set! res 'steps-run k)
+                        (when ret-tr? (dict-set! res 'trajectory (reverse traj2)))
+                        res)
+                      (let* ((new-vel (if (> mom 0.0)
+                                          (if vel ((vel 'mul mom) 'add g) g)
+                                          g))
+                             (step-t  (new-vel 'mul lr))
+                             (y-next  (%ebm-clamp-and-project (y 'sub step-t) ymin ymax proj))
+                             (y-leaf  (if cg? y-next (tensor-requires-grad! (y-next 'detach) #t)))
+                             (v-keep  (if (and (> mom 0.0) (not cg?)) (new-vel 'detach) new-vel)))
+                        (loop (+ k 1) y-leaf v-keep traj2)))))))))))
+
+;; ---- 6b. Adam Adaptive-Step Inferencer ----
+
+(define-class AdamInfer (Inferencer)
+  "Adam-based continuous inference container for stiff or ill-conditioned energy landscapes.
+Usage:
+  (AdamInfer ebm ['steps 50] ['lr 0.05] ['beta1 0.9] ['beta2 0.999] ['eps 1e-8]
+                 ['y-shape #f] ['init-y #f] ['init-std 0.0] ['y-min #f] ['y-max #f] ['project-y #f])"
+  (fields (steps 50) (lr 0.05) (beta1 0.9) (beta2 0.999) (eps 1e-8)
+          (y-shape #f) (init-y #f) (init-std 0.0)
+          (y-min #f) (y-max #f) (project-y #f))
+  (constructor (e . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((steps . 50) (lr . 0.05) (beta1 . 0.9) (beta2 . 0.999)
+                                      (eps . 1e-8) (y-shape . #f) (init-y . #f) (init-std . 0.0)
+                                      (y-min . #f) (y-max . #f) (project-y . #f)))))
+      (setq steps     (dict-ref cfg 'steps 50)
+            lr        (dict-ref cfg 'lr 0.05)
+            beta1     (dict-ref cfg 'beta1 0.9)
+            beta2     (dict-ref cfg 'beta2 0.999)
+            eps       (dict-ref cfg 'eps 1e-8)
+            y-shape   (dict-ref cfg 'y-shape #f)
+            init-y    (dict-ref cfg 'init-y #f)
+            init-std  (dict-ref cfg 'init-std 0.0)
+            y-min     (dict-ref cfg 'y-min #f)
+            y-max     (dict-ref cfg 'y-max #f)
+            project-y (dict-ref cfg 'project-y #f))))
+
+  (method (infer-multi-info obs-list . opts)
+    (let* ((cfg     (%nn-parse-opts opts
+                      (list (cons 'steps steps) (cons 'lr lr)
+                            (cons 'y-shape y-shape) (cons 'init-y init-y)
+                            (cons 'init-std init-std) (cons 'y-init #f)
+                            (cons 'y-min y-min) (cons 'y-max y-max)
+                            (cons 'project-y project-y))))
+           (n-steps (dict-ref cfg 'steps steps))
+           (alpha   (dict-ref cfg 'lr lr))
+           (ymin    (dict-ref cfg 'y-min y-min))
+           (ymax    (dict-ref cfg 'y-max y-max))
+           (proj    (dict-ref cfg 'project-y project-y))
+           (y0-raw  (or (dict-ref cfg 'y-init #f)
+                        (%ebm-make-init obs-list (dict-ref cfg 'init-y init-y)
+                                        (dict-ref cfg 'y-shape y-shape)
+                                        (dict-ref cfg 'init-std init-std)
+                                        device)))
+           (obs-det (map (lambda (o) (if (tensor? o) (o 'detach) o)) obs-list))
+           (y0      (tensor-requires-grad! ((y0-raw 'detach) 'clone) #t))
+           (m0      (tensor-zeros (y0 'shape) 'device (y0 'device)))
+           (v0      (tensor-zeros (y0 'shape) 'device (y0 'device))))
+      (enable-grad
+        (let loop ((k 0) (y y0) (m m0) (v v0) (b1t 1.0) (b2t 1.0))
+          (let* ((e-vec (ebm 'energy-multi obs-det y))
+                 (e-sum (e-vec 'sum)))
+            (if (>= k n-steps)
+                (let ((res (make-dict)))
+                  (dict-set! res 'y (y 'detach))
+                  (dict-set! res 'energy (e-vec 'detach))
+                  (dict-set! res 'steps-run k)
+                  res)
+                (let* ((g   ((car (autograd-grad (list e-sum) (list y))) 'detach))
+                       (nm  ((m 'mul beta1) 'add (g 'mul (- 1.0 beta1))))
+                       (nv  ((v 'mul beta2) 'add ((g 'mul g) 'mul (- 1.0 beta2))))
+                       (nb1 (* b1t beta1))
+                       (nb2 (* b2t beta2))
+                       (mh  (nm 'div (- 1.0 nb1)))
+                       (vh  (nv 'div (- 1.0 nb2)))
+                       (upd ((mh 'div ((vh 'sqrt) 'add eps)) 'mul alpha))
+                       (yn  (%ebm-clamp-and-project ((y 'detach) 'sub upd) ymin ymax proj)))
+                  (loop (+ k 1) (tensor-requires-grad! yn #t) nm nv nb1 nb2)))))))))
+
+;; ---- 6c. Langevin MCMC (SGLD) Sampler Inferencer ----
+
+(define-class LangevinInfer (Inferencer)
+  "Stochastic Gradient Langevin Dynamics (SGLD) sampler for EBM inference and Contrastive Divergence:
+  y_{t+1} = y_t - step-size * grad_y E(x, y_t) + noise-std * N(0, I).
+Usage:
+  (LangevinInfer ebm ['steps 20] ['step-size 0.1] ['noise-std 0.05] ['grad-clip #f]
+                     ['y-shape #f] ['init-y #f] ['init-std 1.0]
+                     ['y-min #f] ['y-max #f] ['project-y #f])"
+  (fields (steps 20) (step-size 0.1) (noise-std 0.05) (grad-clip #f)
+          (y-shape #f) (init-y #f) (init-std 1.0)
+          (y-min #f) (y-max #f) (project-y #f))
+  (constructor (e . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((steps . 20) (step-size . 0.1) (noise-std . 0.05)
+                                      (grad-clip . #f) (y-shape . #f) (init-y . #f)
+                                      (init-std . 1.0) (y-min . #f) (y-max . #f) (project-y . #f)))))
+      (setq steps     (dict-ref cfg 'steps 20)
+            step-size (dict-ref cfg 'step-size 0.1)
+            noise-std (dict-ref cfg 'noise-std 0.05)
+            grad-clip (dict-ref cfg 'grad-clip #f)
+            y-shape   (dict-ref cfg 'y-shape #f)
+            init-y    (dict-ref cfg 'init-y #f)
+            init-std  (dict-ref cfg 'init-std 1.0)
+            y-min     (dict-ref cfg 'y-min #f)
+            y-max     (dict-ref cfg 'y-max #f)
+            project-y (dict-ref cfg 'project-y #f))))
+
+  (method (infer-multi-info obs-list . opts)
+    (let* ((cfg     (%nn-parse-opts opts
+                      (list (cons 'steps steps) (cons 'step-size step-size)
+                            (cons 'noise-std noise-std) (cons 'grad-clip grad-clip)
+                            (cons 'y-shape y-shape) (cons 'init-y init-y)
+                            (cons 'init-std init-std) (cons 'y-init #f)
+                            (cons 'y-min y-min) (cons 'y-max y-max)
+                            (cons 'project-y project-y))))
+           (n-steps (dict-ref cfg 'steps steps))
+           (lr      (dict-ref cfg 'step-size step-size))
+           (nstd    (dict-ref cfg 'noise-std noise-std))
+           (gclip   (dict-ref cfg 'grad-clip grad-clip))
+           (ymin    (dict-ref cfg 'y-min y-min))
+           (ymax    (dict-ref cfg 'y-max y-max))
+           (proj    (dict-ref cfg 'project-y project-y))
+           (y0-raw  (or (dict-ref cfg 'y-init #f)
+                        (%ebm-make-init obs-list (dict-ref cfg 'init-y init-y)
+                                        (dict-ref cfg 'y-shape y-shape)
+                                        (dict-ref cfg 'init-std init-std)
+                                        device)))
+           (obs-det (map (lambda (o) (if (tensor? o) (o 'detach) o)) obs-list))
+           (y0      (tensor-requires-grad! ((y0-raw 'detach) 'clone) #t)))
+      (enable-grad
+        (let loop ((k 0) (y y0))
+          (let* ((e-vec (ebm 'energy-multi obs-det y))
+                 (e-sum (e-vec 'sum)))
+            (if (>= k n-steps)
+                (let ((res (make-dict)))
+                  (dict-set! res 'y (y 'detach))
+                  (dict-set! res 'energy (e-vec 'detach))
+                  (dict-set! res 'steps-run k)
+                  res)
+                (let* ((g0   ((car (autograd-grad (list e-sum) (list y))) 'detach))
+                       (gnrm (if (and gclip (> gclip 0.0))
+                                 ((((g0 'mul g0) 'sum) 'sqrt) 'item)
+                                 0.0))
+                       (g    (if (and gclip (> gclip 0.0) (> gnrm gclip))
+                                 (g0 'mul (/ gclip (+ gnrm 1e-8)))
+                                 g0))
+                       (step (g 'mul lr))
+                       (y1   ((y 'detach) 'sub step))
+                       (y2   (if (> nstd 0.0)
+                                 (y1 'add ((tensor-randn (y 'shape) 'device (y 'device)) 'mul nstd))
+                                 y1))
+                       (y3   (%ebm-clamp-and-project y2 ymin ymax proj)))
+                  (loop (+ k 1) (tensor-requires-grad! y3 #t))))))))))
+
+;; ---- 6d. Discrete Candidate-Set Inferencer (Argmin, Gibbs Probs, Free Energy) ----
+
+(define-class DiscreteInfer (Inferencer)
+  "Exact inference container over a finite candidate set Y = {y_1, ..., y_K}.
+Provides exact argmin, Boltzmann/Gibbs probabilities, and zero-/finite-temperature free energy.
+Usage:
+  (DiscreteInfer ebm candidates ['beta 1.0])
+Methods:
+  (d 'energies x)            -> [B, K] energy table over all candidates
+  (d 'infer x)               -> best candidate y* for each sample
+  (d 'gibbs-probs x [beta])  -> P(y | x) = softmax(-beta * E(x, y))
+  (d 'free-energy x [beta])  -> min_y E(x, y) (or soft -(1/beta) log sum exp(-beta * E))"
+  (fields candidates (beta 1.0))
+  (constructor (e cands . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((beta . 1.0)))))
+      (setq candidates cands
+            beta       (dict-ref cfg 'beta 1.0))))
+
+  (method (energies-multi obs-list . rest)
+    "Evaluate E(x..., y_k) for all K candidates, returning [B, K] (or [K])."
+    (let* ((cands (if (pair? rest) (car rest) candidates))
+           (clist (%ebm-candidates->list cands))
+           (dev   (%ebm-infer-device obs-list device))
+           (es    (map (lambda (c)
+                         (ebm 'energy-multi obs-list (%ebm-broadcast-candidate c obs-list dev)))
+                       clist)))
+      (tensor-stack es -1)))
+
+  (method (energies . args)
+    (let* ((parsed (%ebm-parse-obs-and-opts args))
+           (obs    (car parsed)))
+      (self 'energies-multi obs candidates)))
 
   (method (gibbs-probs x . rest)
-    "Compute Boltzmann/Gibbs distribution P(y_k | x) = exp(-beta * F(x, y_k)) / Z.
-Usage: `(ebm 'gibbs-probs x [cands] [beta=self.beta])`."
-    (let* ((cands (if (and (>= (length rest) 1) (car rest)) (car rest) candidates))
-           (b     (if (>= (length rest) 2) (cadr rest) beta))
-           (es    (self 'energies-over-candidates x cands)))
-      ((es 'mul (- b)) 'softmax -1)))
+    "Compute Boltzmann distribution P(y | x) = softmax(-beta * E(x, y)) [B, K]."
+    (let* ((b   (if (pair? rest) (car rest) beta))
+           (obs (if (eq? x #f) '() (list x)))
+           (es  (self 'energies-multi obs candidates)))
+      (nn-softmax (es 'mul (- b)) -1)))
 
   (method (free-energy x . rest)
-    "Compute free energy over discrete candidates:
-  beta = #f (zero-temperature): F(x) = min_y F(x, y)
-  beta > 0  (soft free energy): F_beta(x) = -(1/beta) * log sum_y exp(-beta * F(x, y)).
-Usage: `(ebm 'free-energy x [cands] [beta=#f])`."
-    (let* ((cands (if (and (>= (length rest) 1) (car rest)) (car rest) candidates))
-           (b     (if (>= (length rest) 2) (cadr rest) #f))
-           (es    (self 'energies-over-candidates x cands)))
+    "Compute F(x) = min_y E(x, y) (no beta) or soft free energy -(1/beta)*logsumexp(-beta*E)."
+    (let* ((b   (if (pair? rest) (car rest) #f))
+           (obs (if (eq? x #f) '() (list x)))
+           (es  (self 'energies-multi obs candidates)))
       (if (not b)
           (car (es 'min -1))
           (let* ((scaled (es 'mul (- b)))
                  (m      (car (scaled 'max -1 #t)))
-                 (lse    ((m 'squeeze -1) 'add ((((scaled 'sub m) 'exp) 'sum -1) 'log))))
+                 (lse    (((((scaled 'sub m) 'exp) 'sum -1) 'log) 'add (m 'squeeze -1))))
             (lse 'div (- b))))))
 
-  ;; ---- Inference: y* = argmin_y F(x, y) ----
+  (method (infer-multi-info obs-list . opts)
+    (let* ((cfg    (%nn-parse-opts opts (list (cons 'candidates candidates))))
+           (cands  (dict-ref cfg 'candidates candidates))
+           (clist  (%ebm-candidates->list cands))
+           (dev    (%ebm-infer-device obs-list device))
+           (es     (no-grad (self 'energies-multi obs-list clist)))
+           (best-i (es 'argmin -1))
+           (best-e (car (es 'min -1)))
+           (bs     (%ebm-infer-batch-size obs-list))
+           (y-best (cond
+                     ((tensor? cands)
+                      (let ((c-dev (if (eq? (cands 'device) dev) cands (cands 'to dev))))
+                        (c-dev 'index-select 0 best-i)))
+                     ((and (pair? clist) (tensor? (car clist)))
+                      (let ((stacked (tensor-stack (map (lambda (c)
+                                                          (if (eq? (c 'device) dev) c (c 'to dev)))
+                                                        clist)
+                                                   0)))
+                        (stacked 'index-select 0 best-i)))
+                     ((and (pair? clist) (integer? (car clist)))
+                      (let ((ct (tensor clist 'dtype 'int64 'device dev)))
+                        (if bs (ct 'index-select 0 best-i) (ct 'ref (best-i 'item)))))
+                     ((and (pair? clist) (number? (car clist)))
+                      (let ((ct (tensor clist 'dtype 'float32 'device dev)))
+                        (if bs (ct 'index-select 0 best-i) (ct 'ref (best-i 'item)))))
+                     (else
+                      (if bs
+                          (map (lambda (idx) (list-ref clist idx)) (best-i '->list))
+                          (list-ref clist (best-i 'item))))))
+           (res (make-dict)))
+      (dict-set! res 'y y-best)
+      (dict-set! res 'energy best-e)
+      (dict-set! res 'index best-i)
+      (dict-set! res 'energies es)
+      res)))
 
-  (method (infer-discrete-multi obs-list cands per-samp?)
-    (let* ((dev     (%ebm-infer-device obs-list device))
-           (es      (self 'energies-over-candidates-multi obs-list cands per-samp?))
-           (mres    (es 'min -1))
-           (min-e   (car mres))
-           (best-i  (cadr mres))
-           (batched (>= (es 'ndim) 2))
-           (y-star
-            (cond
-              ((and per-samp? (tensor? cands))
-               (let ((b (cands 'size 0)))
-                 (tensor-stack
-                  (let loop ((i 0) (acc '()))
-                    (if (= i b)
-                        (reverse acc)
-                        (let ((idx ((best-i 'select 0 i) 'item)))
-                          (loop (+ i 1)
-                                (cons ((cands 'select 0 i) 'select 0 idx) acc)))))
-                  0)))
-              ((tensor? cands)
-               (let ((ct (if (eq? (cands 'device) dev) cands (cands 'to dev))))
-                 (if batched
-                     (ct 'index-select 0 best-i)
-                     (ct 'select 0 (best-i 'item)))))
-              ((list? cands)
-               (cond
-                 ((null? cands) (error "EBM.infer-discrete: empty candidate list"))
-                 ((tensor? (car cands))
-                  (let ((ct (tensor-stack
-                             (map (lambda (t) (if (eq? (t 'device) dev) t (t 'to dev))) cands)
-                             0)))
-                    (if batched
-                        (ct 'index-select 0 best-i)
-                        (ct 'select 0 (best-i 'item)))))
-                 ((integer? (car cands))
-                  (let ((ct (tensor cands 'dtype 'int64 'device dev)))
-                    (if batched
-                        (ct 'index-select 0 best-i)
-                        ((ct 'select 0 (best-i 'item)) 'item))))
-                 (else
-                  (if batched
-                      (map (lambda (i) (list-ref cands ((best-i 'select 0 i) 'item)))
-                           (iota (es 'size 0)))
-                      (list-ref cands (best-i 'item))))))
-              (else (error "EBM.infer-discrete: invalid candidates")))))
-      (let ((info (make-dict)))
-        (dict-set! info 'y y-star)
-        (dict-set! info 'energy min-e)
-        (dict-set! info 'energies es)
-        (dict-set! info 'index best-i)
-        info)))
+;; ---- 6e. Derivative-Free Cross-Entropy Method (CEM) Inferencer ----
 
-  (method (infer-gd-multi obs-list cfg)
-    (let* ((y0-opt   (dict-ref cfg 'y-init #f))
-           (n-steps  (dict-ref cfg 'steps steps))
-           (lr       (dict-ref cfg 'step-size step-size))
-           (mom      (dict-ref cfg 'momentum momentum))
-           (nstd     (dict-ref cfg 'noise-std noise-std))
-           (gclip    (dict-ref cfg 'grad-clip grad-clip))
-           (ymin     (dict-ref cfg 'y-min y-min))
-           (ymax     (dict-ref cfg 'y-max y-max))
-           (proj     (dict-ref cfg 'project-y project-y))
-           (ifn      (dict-ref cfg 'init-y init-y))
-           (ysh      (dict-ref cfg 'y-shape y-shape))
-           (istd     (dict-ref cfg 'init-std init-std))
-           (stop-tol (dict-ref cfg 'tol tol))
-           (cgraph?  (dict-ref cfg 'create-graph? #f))
-           (rec-tr?  (dict-ref cfg 'return-trajectory #f))
-           (y0       (if y0-opt y0-opt (%ebm-make-init obs-list ifn ysh istd device)))
-           (cur-obs  (if cgraph?
-                         obs-list
-                         (map (lambda (o) (if (tensor? o) (o 'detach) o)) obs-list))))
-      (enable-grad
-        (let* ((y-start (tensor-requires-grad! ((y0 'detach) 'clone) #t))
-               (res
-                (let loop ((t 0) (y y-start) (vel #f) (traj '()))
-                  (if (>= t n-steps)
-                      (list y t (reverse traj))
-                      (let* ((e      (self 'energy-multi cur-obs y))
-                             (e-sum  (if (= (e 'ndim) 0) e (e 'sum)))
-                             (g-raw  (car (autograd-grad e-sum y #f cgraph? cgraph?)))
-                             (g      (if (and gclip (> gclip 0.0))
-                                         (g-raw 'clamp (- gclip) gclip)
-                                         g-raw))
-                             (new-tr (if rec-tr? (cons ((e 'detach) 'mean) traj) traj)))
-                        (if (and (not cgraph?) (= nstd 0.0) stop-tol (> stop-tol 0.0)
-                                 (< (((g 'abs) 'max) 'item) stop-tol))
-                            (list y t (reverse new-tr))
-                            (let* ((next-vel (if (> mom 0.0)
-                                                 (if vel ((vel 'mul mom) 'add g) g)
-                                                 #f))
-                                   (dir      (if next-vel next-vel g))
-                                   (y-step   (y 'sub (dir 'mul lr)))
-                                   (y-noisy  (if (> nstd 0.0)
-                                                 (y-step 'add ((tensor-randn-like y-step)
-                                                               'mul (* nstd (sqrt (* 2.0 lr)))))
-                                                 y-step))
-                                   (y-proj   (%ebm-clamp-and-project y-noisy ymin ymax proj)))
-                              (if cgraph?
-                                  (loop (+ t 1) y-proj next-vel new-tr)
-                                  (loop (+ t 1)
-                                        (tensor-requires-grad! (y-proj 'detach) #t)
-                                        (if next-vel (next-vel 'detach) #f)
-                                        new-tr)))))))))
-          (let* ((y-final (if cgraph? (car res) ((car res) 'detach)))
-                 (t-run   (cadr res))
-                 (traj    (caddr res))
-                 (e-final (if cgraph?
-                              (self 'energy-multi cur-obs y-final)
-                              (no-grad (self 'energy-multi cur-obs y-final))))
-                 (info    (make-dict)))
-            (dict-set! info 'y y-final)
-            (dict-set! info 'energy e-final)
-            (dict-set! info 'steps-run t-run)
-            (when rec-tr? (dict-set! info 'trajectory traj))
-            info)))))
+(define-class CEMInfer (Inferencer)
+  "Derivative-free Cross-Entropy Method (CEM) inference container.
+Works with any continuous EBM — even non-differentiable energies or black-box simulators!
+Usage:
+  (CEMInfer ebm ['steps 8] ['pop-size 64] ['elite-frac 0.15] ['init-std 1.0]
+                ['y-shape '(2)] ['y-min #f] ['y-max #f] ['project-y #f])"
+  (fields (steps 8) (pop-size 64) (elite-frac 0.15) (init-std 1.0)
+          (y-shape #f) (y-min #f) (y-max #f) (project-y #f))
+  (constructor (e . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((steps . 8) (pop-size . 64) (elite-frac . 0.15)
+                                      (init-std . 1.0) (y-shape . #f)
+                                      (y-min . #f) (y-max . #f) (project-y . #f)))))
+      (setq steps      (dict-ref cfg 'steps 8)
+            pop-size   (dict-ref cfg 'pop-size 64)
+            elite-frac (dict-ref cfg 'elite-frac 0.15)
+            init-std   (dict-ref cfg 'init-std 1.0)
+            y-shape    (dict-ref cfg 'y-shape #f)
+            y-min      (dict-ref cfg 'y-min #f)
+            y-max      (dict-ref cfg 'y-max #f)
+            project-y  (dict-ref cfg 'project-y #f))))
 
   (method (infer-multi-info obs-list . opts)
-    "Run inference y* = argmin_y F(obs..., y) and return a diagnostic dict containing
-at least `'y` and `'energy` (plus `'steps-run` / `'trajectory` for GD or `'energies` / `'index` for discrete)."
-    (let* ((cfg   (%nn-parse-opts opts
-                    (list (cons 'mode              #f)
-                          (cons 'y-init            #f)
-                          (cons 'steps             steps)
-                          (cons 'step-size         step-size)
-                          (cons 'momentum          momentum)
-                          (cons 'noise-std         noise-std)
-                          (cons 'grad-clip         grad-clip)
-                          (cons 'y-min             y-min)
-                          (cons 'y-max             y-max)
-                          (cons 'project-y         project-y)
-                          (cons 'init-y            init-y)
-                          (cons 'y-shape           y-shape)
-                          (cons 'init-std          init-std)
-                          (cons 'candidates        candidates)
-                          (cons 'per-sample        #f)
-                          (cons 'tol               tol)
-                          (cons 'create-graph?     #f)
-                          (cons 'return-trajectory #f))))
-           (cands (dict-ref cfg 'candidates #f))
-           (m-opt (dict-ref cfg 'mode #f))
-           (mode  (cond (m-opt m-opt)
-                        ((eq? infer-mode 'custom) 'custom)
-                        ((and cands (not (dict-ref cfg 'y-init #f))) 'discrete)
-                        (else infer-mode))))
-      (cond
-        ((eq? mode 'custom)
-         (when (not infer-fn)
-           (error "EBM.infer: infer-mode is 'custom but no 'infer-fn was provided"))
-         (let ((r (infer-fn self obs-list cfg)))
-           (if (dict? r)
-               r
-               (let ((d (make-dict)))
-                 (dict-set! d 'y r)
-                 (dict-set! d 'energy (self 'energy-multi obs-list r))
-                 d))))
-        ((eq? mode 'discrete)
-         (self 'infer-discrete-multi obs-list cands (dict-ref cfg 'per-sample #f)))
-        (else
-         (self 'infer-gd-multi obs-list cfg)))))
-
-  (method (infer-info x . opts)
-    "Run inference y* = argmin_y F(x, y) and return diagnostic dict (`'y`, `'energy`, ...).
-Pass `x = #f` for unconditional EBMs F(y)."
-    (let ((obs (if (eq? x #f) '() (list x))))
-      (apply send self 'infer-multi-info obs opts)))
-
-  (method (infer x . opts)
-    "Infer y* = argmin_y F(x, y). Pass `x = #f` for unconditional EBMs F(y).
-Options override defaults: 'mode, 'y-init, 'steps, 'step-size, 'momentum, 'noise-std,
-'grad-clip, 'y-min, 'y-max, 'project-y, 'candidates, 'per-sample, 'tol, 'create-graph?."
-    (dict-ref (apply send self 'infer-info x opts) 'y))
-
-  (method (infer-multi obs-list . opts)
-    "Infer y* = argmin_y F(x1, ..., xk, y) for 0, 1, or N observed inputs in `obs-list`."
-    (dict-ref (apply send self 'infer-multi-info obs-list opts) 'y))
-
-  ;; ---- Training Loss (Compatible with `Trainer` 'loss-fn 'model-loss) ----
-
-  (method (sample-negative x y . opts)
-    "Generate a contrastive negative sample y_neg by running inference from y (if `neg-from-pos?`)
-or from default initialization. Returns detached `y_neg`."
-    (if (and neg-from-pos? (tensor? y))
-        (let* ((y0 (if (> neg-noise-std 0.0)
-                       ((y 'detach) 'add ((tensor-randn-like y) 'mul neg-noise-std))
-                       (y 'detach)))
-               (y0c (%ebm-clamp-and-project y0 y-min y-max project-y)))
-          (apply send self 'infer x 'y-init y0c opts))
-        (apply send self 'infer x opts)))
-
-  (method (loss x y . opts)
-    "Compute EBM training loss for observed `x` and ground-truth `y`.
-Controlled by `'loss-type` (or overridden in `opts`):
-  'nll         — Gibbs NLL over `candidates` (`y` is int64 class index tensor [B])
-  'cd          — Contrastive Divergence E(x, y) - E(x, y_neg) + reg*(E_+^2 + E_-^2)
-  'hinge/'margin — Margin loss max(0, margin + E(x, y) - E(x, y_neg))
-  'log         — Smooth log loss (1/beta)*log(1 + exp(beta*(E(x, y) - E(x, y_neg))))
-  'contrastive — Hadsell-Chopra-LeCun loss E_+ + max(0, margin - E_-)
-  'perceptron  — Perceptron loss E(x, y) - E(x, y_neg)
-  'energy      — Direct energy minimization mean(E(x, y))
-Pass `'y-neg <tensor>` in `opts` to supply explicit negatives instead of running inference."
     (let* ((cfg    (%nn-parse-opts opts
-                     (list (cons 'loss-type  loss-type)
-                           (cons 'y-neg      #f)
-                           (cons 'candidates candidates)
-                           (cons 'margin     margin)
-                           (cons 'beta       beta)
-                           (cons 'energy-reg energy-reg))))
-           (ltype  (dict-ref cfg 'loss-type loss-type))
-           (cands  (dict-ref cfg 'candidates candidates))
-           (m      (dict-ref cfg 'margin margin))
-           (b      (dict-ref cfg 'beta beta))
-           (ereg   (dict-ref cfg 'energy-reg energy-reg))
-           (y-neg  (dict-ref cfg 'y-neg #f)))
-      (cond
-        ((eq? ltype 'nll)
-         (let ((es (self 'energies-over-candidates x cands)))
-           (ebm-nll-loss es y b)))
-        ((eq? ltype 'energy)
-         (ebm-energy-loss (self 'energy x y)))
-        (else
-         (let* ((yn    (if y-neg y-neg (self 'sample-negative x y)))
-                (e-pos (self 'energy x y))
-                (e-neg (self 'energy x yn)))
-           (cond ((or (eq? ltype 'hinge) (eq? ltype 'margin))
-                  (ebm-hinge-loss e-pos e-neg m))
-                 ((eq? ltype 'log)
-                  (ebm-log-loss e-pos e-neg b))
-                 ((eq? ltype 'contrastive)
-                  (ebm-contrastive-loss e-pos e-neg m))
-                 ((eq? ltype 'perceptron)
-                  (ebm-perceptron-loss e-pos e-neg))
-                 ((eq? ltype 'cd)
-                  (ebm-cd-loss e-pos e-neg ereg))
-                 ((procedure? ltype)
-                  (ltype e-pos e-neg))
-                 (else
-                  (error "EBM.loss: unknown loss-type:" ltype)))))))))
+                     (list (cons 'steps steps) (cons 'pop-size pop-size)
+                           (cons 'elite-frac elite-frac) (cons 'init-std init-std)
+                           (cons 'y-shape y-shape) (cons 'y-init #f)
+                           (cons 'y-min y-min) (cons 'y-max y-max)
+                           (cons 'project-y project-y))))
+           (n-it   (dict-ref cfg 'steps steps))
+           (P      (dict-ref cfg 'pop-size pop-size))
+           (K      (max 2 (inexact->exact (round (* P (dict-ref cfg 'elite-frac elite-frac))))))
+           (istd   (dict-ref cfg 'init-std init-std))
+           (ymin   (dict-ref cfg 'y-min y-min))
+           (ymax   (dict-ref cfg 'y-max y-max))
+           (proj   (dict-ref cfg 'project-y project-y))
+           (dev    (%ebm-infer-device obs-list device))
+           (bs     (or (%ebm-infer-batch-size obs-list) 1))
+           (y-sh   (or (dict-ref cfg 'y-shape y-shape)
+                       (let ((yi (dict-ref cfg 'y-init #f)))
+                         (if yi (cdr (yi 'shape)) (error "CEMInfer: provide 'y-shape or 'y-init")))))
+           (mu0    (or (dict-ref cfg 'y-init #f)
+                       (tensor-zeros (cons bs y-sh) 'device dev)))
+           (sd0    (tensor-full (cons bs y-sh) istd 'device dev))
+           ;; Repeat observed inputs [B, ...] -> [B*P, ...]
+           (obs-rep
+             (map (lambda (o)
+                    (if (not (tensor? o))
+                        o
+                        (let* ((sh  (o 'shape))
+                               (rem (cdr sh)))
+                          (((o 'unsqueeze 1) 'expand (cons bs (cons P rem)))
+                           'reshape (cons (* bs P) rem)))))
+                  obs-list)))
+      (no-grad
+        (let loop ((it 0) (mu mu0) (sd sd0))
+          (if (>= it n-it)
+              (let* ((e-fin (ebm 'energy-multi obs-list mu))
+                     (res   (make-dict)))
+                (dict-set! res 'y mu)
+                (dict-set! res 'energy e-fin)
+                (dict-set! res 'steps-run it)
+                res)
+              (let* ((noise (tensor-randn (cons bs (cons P y-sh)) 'device dev))
+                     (samps (%ebm-clamp-and-project
+                              ((mu 'unsqueeze 1) 'add (noise 'mul (sd 'unsqueeze 1)))
+                              ymin ymax proj))
+                     (flat-y (samps 'reshape (cons (* bs P) y-sh)))
+                     (e-flat (ebm 'energy-multi obs-rep flat-y))
+                     (e-bp   (e-flat 'reshape (list bs P)))
+                     ;; Select top-K lowest energy elites per batch item
+                     (tk     ((e-bp 'neg) 'topk K 1))
+                     (el-idx (cadr tk)) ; [B, K]
+                     (elites
+                       (tensor-stack
+                         (let bl ((b 0) (acc '()))
+                           (if (>= b bs)
+                               (reverse acc)
+                               (let* ((sb  (samps 'select 0 b))
+                                      (ib  (el-idx 'select 0 b)))
+                                 (bl (+ b 1) (cons (sb 'index-select 0 ib) acc)))))
+                         0))
+                     (n-mu (elites 'mean 1))
+                     (diff (elites 'sub (n-mu 'unsqueeze 1)))
+                     (n-sd ((((diff 'mul diff) 'mean 1) 'add 1e-4) 'sqrt)))
+                (loop (+ it 1) n-mu n-sd))))))))
 
 ;; ============================================================================
-;; LatentEBM — Latent-Variable Energy-Based Model: F(x, y) = min_z E(x, y, z)
+;; 7. Composable Latent-Variable EBMs (Subclasses of `EBM`!)
 ;; ============================================================================
 
-(define-class LatentEBM (EBM)
-  "Latent-Variable Energy-Based Model (LeCun et al., 2006) with energy E(x, y, z).
-Computes the marginal/free energy by minimizing (or soft-marginalizing) over latent z:
-  Zero-temperature (`z-beta = #f`):  F(x, y) = min_{z in Z} E(x, y, z)
-  Soft free energy (`z-beta > 0`):   F_beta(x, y) = -(1/beta) log sum_{z in Z} exp(-beta E(x, y, z))
-
-Because `LatentEBM` inherits from `EBM`, `(ebm 'infer x ...)`, `(ebm 'loss x y)`,
-and `Trainer` all work automatically via the Envelope Theorem (or unrolled `z-create-graph?`).
-
+(define-class MinEBM (EBM)
+  "Latent-variable minimization EBM: F(x, y) = min_z E(x, y, z).
+Wraps an inner 3-arg `EBM` E(x, y, z) and ANY `Inferencer` over z (`GDInfer`, `DiscreteInfer`, `CEMInfer`, ...).
+Because `MinEBM` is itself an `EBM`, it plugs directly into any outer `Inferencer`, `SumEBM`, or `EBMLoss`!
 Usage:
-  (define l-ebm (LatentEBM joint-net 'z-shape '(4) 'z-steps 30 'z-step-size 0.1))
-  ;; or discrete latent variable:
-  (define l-ebm (LatentEBM joint-net 'z-candidates z-cands 'z-beta #f))
-  ;; or subclass and override `(joint-energy x y z)`."
-  (fields (joint-energy-fn #f)
-          (z-infer-mode 'gd)    ; 'gd | 'discrete
-          (z-steps 30)
-          (z-step-size 0.1)
-          (z-momentum 0.0)
-          (z-shape #f)
-          (z-init-std 0.0)
-          (init-z #f)
-          (z-candidates #f)
-          (z-beta #f)           ; #f = min_z (zero-temp), number > 0 = soft free energy over discrete z
-          (z-min #f)
-          (z-max #f)
-          (project-z #f)
-          (z-tol 1e-6)
-          (z-create-graph? #f))
-
-  (constructor args
-    "Construct `(LatentEBM [joint-energy-fn] ['z-shape ...] ['z-steps ...] [EBM opts...])`."
-    (let* ((has-fn (and (not (null? args)) (not (symbol? (car args)))))
-           (jfn    (if has-fn (car args) #f))
-           (opts   (if has-fn (cdr args) args))
-           (ebm-opts '()))
-      (when jfn (setq joint-energy-fn jfn))
-      (let loop ((xs opts))
-        (when (not (null? xs))
-          (when (null? (cdr xs))
-            (error "LatentEBM: option missing value:" (car xs)))
-          (let ((k (car xs)) (v (cadr xs)))
-            (cond ((eq? k 'joint-energy-fn) (setq joint-energy-fn v))
-                  ((eq? k 'z-infer-mode)    (setq z-infer-mode v))
-                  ((eq? k 'z-steps)         (setq z-steps v))
-                  ((eq? k 'z-step-size)     (setq z-step-size v))
-                  ((eq? k 'z-momentum)      (setq z-momentum v))
-                  ((eq? k 'z-shape)         (setq z-shape v))
-                  ((eq? k 'z-init-std)      (setq z-init-std v))
-                  ((eq? k 'init-z)          (setq init-z v))
-                  ((eq? k 'z-candidates)    (setq z-candidates v) (setq z-infer-mode 'discrete))
-                  ((eq? k 'z-beta)          (setq z-beta v))
-                  ((eq? k 'z-min)           (setq z-min v))
-                  ((eq? k 'z-max)           (setq z-max v))
-                  ((eq? k 'project-z)       (setq project-z v))
-                  ((eq? k 'z-tol)           (setq z-tol v))
-                  ((eq? k 'z-create-graph?) (setq z-create-graph? v))
-                  (else (set! ebm-opts (append ebm-opts (list k v))))))
-          (loop (cddr xs))))
-      (when (not (null? ebm-opts))
-        (apply send self 'configure! ebm-opts))))
-
-  (method (submodules)
-    (if (and joint-energy-fn (is-a? joint-energy-fn Module))
-        (list joint-energy-fn)
-        '()))
-
-  (method (joint-energy x y z)
-    "Evaluate joint energy E(x, y, z). Override in subclasses or pass `joint-energy-fn`."
-    (if joint-energy-fn
-        (%ebm-scalar-energy (joint-energy-fn x y z))
-        (error "LatentEBM.joint-energy: override (method (joint-energy x y z) ...) or pass joint-energy-fn")))
-
+  (MinEBM inner-ebm z-infer)"
+  (fields inner-ebm z-infer)
+  (constructor (inner zinf)
+    (setq inner-ebm (if (is-a? inner EBM) inner (FunctionalEBM inner))
+          z-infer   zinf)
+    (when (is-a? inner-ebm Module) (setq device (field inner-ebm 'device))))
+  (method (submodules) (list inner-ebm))
   (method (infer-latent x y . opts)
     "Find optimal latent variable z* = argmin_z E(x, y, z)."
-    (let* ((cfg     (%nn-parse-opts opts
-                      (list (cons 'z-init          #f)
-                            (cons 'z-steps         z-steps)
-                            (cons 'z-step-size     z-step-size)
-                            (cons 'z-momentum      z-momentum)
-                            (cons 'z-candidates    z-candidates)
-                            (cons 'z-tol           z-tol)
-                            (cons 'z-create-graph? z-create-graph?))))
-           (zcands  (dict-ref cfg 'z-candidates z-candidates))
-           (obs-xy  (list x y))
-           (dev     (%ebm-infer-device obs-xy device)))
-      (if (or (eq? z-infer-mode 'discrete) zcands)
-          ;; Discrete latent minimization
-          (let* ((c-list (if (tensor? zcands)
-                             (map (lambda (i) (zcands 'select 0 i)) (iota (zcands 'size 0)))
-                             zcands))
-                 (es     (tensor-stack
-                          (map (lambda (zk)
-                                 (self 'joint-energy x y (%ebm-broadcast-candidate zk obs-xy dev)))
-                               c-list)
-                          -1))
-                 (best-i (cadr (es 'min -1)))
-                 (ct     (if (tensor? zcands)
-                             (if (eq? (zcands 'device) dev) zcands (zcands 'to dev))
-                             (tensor-stack
-                              (map (lambda (t) (if (eq? (t 'device) dev) t (t 'to dev))) c-list)
-                              0))))
-            (if (>= (es 'ndim) 2)
-                (ct 'index-select 0 best-i)
-                (ct 'select 0 (best-i 'item))))
-          ;; Continuous GD latent minimization
-          (let* ((z0-opt  (dict-ref cfg 'z-init #f))
-                 (ns      (dict-ref cfg 'z-steps z-steps))
-                 (lr      (dict-ref cfg 'z-step-size z-step-size))
-                 (mom     (dict-ref cfg 'z-momentum z-momentum))
-                 (ztol    (dict-ref cfg 'z-tol z-tol))
-                 (cgraph? (dict-ref cfg 'z-create-graph? z-create-graph?))
-                 (z0      (if z0-opt z0-opt (%ebm-make-init obs-xy init-z z-shape z-init-std device)))
-                 (xd      (if (and (not cgraph?) (tensor? x)) (x 'detach) x))
-                 (yd      (if (and (not cgraph?) (tensor? y)) (y 'detach) y)))
-            (enable-grad
-              (let ((z-start (tensor-requires-grad! ((z0 'detach) 'clone) #t)))
-                (let loop ((t 0) (z z-start) (vel #f))
-                  (if (>= t ns)
-                      (if cgraph? z (z 'detach))
-                      (let* ((e     (self 'joint-energy xd yd z))
-                             (e-sum (if (= (e 'ndim) 0) e (e 'sum)))
-                             (g     (car (autograd-grad e-sum z #f cgraph? cgraph?))))
-                        (if (and (not cgraph?) ztol (> ztol 0.0)
-                                 (< (((g 'abs) 'max) 'item) ztol))
-                            (z 'detach)
-                            (let* ((nvel (if (> mom 0.0) (if vel ((vel 'mul mom) 'add g) g) #f))
-                                   (dir  (if nvel nvel g))
-                                   (zn   (%ebm-clamp-and-project (z 'sub (dir 'mul lr))
-                                                                 z-min z-max project-z)))
-                              (if cgraph?
-                                  (loop (+ t 1) zn nvel)
-                                  (loop (+ t 1)
-                                        (tensor-requires-grad! (zn 'detach) #t)
-                                        (if nvel (nvel 'detach) #f))))))))))))))
-
+    (let ((obs (if (eq? x #f) (list y) (list x y))))
+      (apply send z-infer 'infer-multi obs opts)))
   (method (energy x y)
-    "Compute free energy F(x, y) = min_z E(x, y, z) (or soft free energy when `z-beta` is set)."
-    (if (and z-beta (or (eq? z-infer-mode 'discrete) z-candidates))
-        ;; Soft log-sum-exp free energy over discrete latent candidates
-        (let* ((obs-xy (list x y))
-               (dev    (%ebm-infer-device obs-xy device))
-               (c-list (if (tensor? z-candidates)
-                           (map (lambda (i) (z-candidates 'select 0 i)) (iota (z-candidates 'size 0)))
-                           z-candidates))
-               (es     (tensor-stack
-                        (map (lambda (zk)
-                               (self 'joint-energy x y (%ebm-broadcast-candidate zk obs-xy dev)))
-                             c-list)
-                        -1))
-               (scaled (es 'mul (- z-beta)))
-               (m      (car (scaled 'max -1 #t)))
-               (lse    ((m 'squeeze -1) 'add ((((scaled 'sub m) 'exp) 'sum -1) 'log))))
-          (lse 'div (- z-beta)))
-        ;; Zero-temperature free energy F(x, y) = E(x, y, z*)
-        (let ((z-star (self 'infer-latent x y)))
-          (self 'joint-energy x y z-star))))
+    "Compute minimized energy F(x, y) = E(x, y, z*) with z* detached (envelope theorem)."
+    (let ((z* (self 'infer-latent x y)))
+      (if (eq? x #f)
+          (inner-ebm 'energy y z*)
+          (inner-ebm 'energy x y z*)))))
 
-  (method (infer-joint x . opts)
-    "Jointly minimize E(x, y, z) simultaneously over continuous (y, z) via gradient descent.
-Returns a dict with `'y`, `'z`, `'energy`, and `'steps-run`."
-    (let* ((cfg     (%nn-parse-opts opts
-                      (list (cons 'y-init      #f)
-                            (cons 'z-init      #f)
-                            (cons 'steps       steps)
-                            (cons 'step-size   step-size)
-                            (cons 'z-step-size z-step-size)
-                            (cons 'tol         tol))))
-           (ns      (dict-ref cfg 'steps steps))
-           (lr-y    (dict-ref cfg 'step-size step-size))
-           (lr-z    (dict-ref cfg 'z-step-size z-step-size))
-           (stop-t  (dict-ref cfg 'tol tol))
-           (obs     (list x))
-           (y0      (let ((yi (dict-ref cfg 'y-init #f)))
-                      (if yi yi (%ebm-make-init obs init-y y-shape init-std device))))
-           (z0      (let ((zi (dict-ref cfg 'z-init #f)))
-                      (if zi zi (%ebm-make-init obs init-z z-shape z-init-std device))))
-           (xd      (if (tensor? x) (x 'detach) x)))
-      (enable-grad
-        (let ((ys (tensor-requires-grad! ((y0 'detach) 'clone) #t))
-              (zs (tensor-requires-grad! ((z0 'detach) 'clone) #t)))
-          (let loop ((t 0) (y ys) (z zs))
-            (if (>= t ns)
-                (let* ((yf (y 'detach))
-                       (zf (z 'detach))
-                       (ef (no-grad (self 'joint-energy xd yf zf)))
-                       (d  (make-dict)))
-                  (dict-set! d 'y yf)
-                  (dict-set! d 'z zf)
-                  (dict-set! d 'energy ef)
-                  (dict-set! d 'steps-run t)
-                  d)
-                (let* ((e     (self 'joint-energy xd y z))
-                       (e-sum (if (= (e 'ndim) 0) e (e 'sum)))
-                       (grads (autograd-grad e-sum (list y z)))
-                       (gy    (car grads))
-                       (gz    (cadr grads)))
-                  (if (and stop-t (> stop-t 0.0)
-                           (< (max (((gy 'abs) 'max) 'item) (((gz 'abs) 'max) 'item)) stop-t))
-                      (loop ns y z)
-                      (let ((yn (%ebm-clamp-and-project (y 'sub (gy 'mul lr-y)) y-min y-max project-y))
-                            (zn (%ebm-clamp-and-project (z 'sub (gz 'mul lr-z)) z-min z-max project-z)))
-                        (loop (+ t 1)
-                              (tensor-requires-grad! (yn 'detach) #t)
-                              (tensor-requires-grad! (zn 'detach) #t))))))))))))
+(define-class FreeEnergyEBM (EBM)
+  "Soft-marginalized latent-variable EBM over discrete latents Z:
+  F_beta(x, y) = -(1 / beta) * log sum_{z in Z} exp(-beta * E(x, y, z)).
+Usage: (FreeEnergyEBM inner-ebm z-candidates ['beta 1.0])"
+  (fields inner-ebm z-infer (beta 1.0))
+  (constructor (inner z-cands . opts)
+    (let ((cfg (%nn-parse-opts opts '((beta . 1.0)))))
+      (setq inner-ebm (if (is-a? inner EBM) inner (FunctionalEBM inner))
+            beta      (dict-ref cfg 'beta 1.0)
+            z-infer   (DiscreteInfer inner-ebm z-cands 'beta beta))
+      (when (is-a? inner-ebm Module) (setq device (field inner-ebm 'device)))))
+  (method (submodules) (list inner-ebm))
+  (method (infer-latent x y)
+    (let ((obs (if (eq? x #f) (list y) (list x y))))
+      (z-infer 'infer-multi obs)))
+  (method (energy x y)
+    (let* ((obs    (if (eq? x #f) (list y) (list x y)))
+           (es     (z-infer 'energies-multi obs))
+           (scaled (es 'mul (- beta)))
+           (m      (car (scaled 'max -1 #t)))
+           (lse    (((((scaled 'sub m) 'exp) 'sum -1) 'log) 'add (m 'squeeze -1))))
+      (lse 'div (- beta)))))
 
 ;; ============================================================================
-;; JointEmbeddingEBM — Siamese / JEPA-Style Compatibility Energy Model
+;; 8. Modular EBM Training Loss Classes (`EBMLoss < Module`)
 ;; ============================================================================
+;; Every `EBMLoss` wraps an `EBM` (tracked in `submodules`), so you can pass an
+;; `EBMLoss` directly to `(Trainer loss-mod 'loss-fn 'model-loss ...)`!
 
-(define (%ebm-embedding-distance u v dist-kind)
-  "Compute pairwise distance/energy between embeddings u and v of shape [B, D...] -> [B] (or [])."
-  (let* ((batched (>= (u 'ndim) 2))
-         (u-flat  (if batched (u 'flatten 1) u))
-         (v-flat  (if batched (v 'flatten 1) v))
-         (rdim    (if batched 1 0)))
-    (cond
-      ((procedure? dist-kind)
-       (%ebm-scalar-energy (dist-kind u v)))
-      ((eq? dist-kind 'l1)
-       (((u-flat 'sub v-flat) 'abs) 'sum rdim))
-      ((eq? dist-kind 'dot)
-       (((u-flat 'mul v-flat) 'sum rdim) 'neg))
-      ((eq? dist-kind 'cosine)
-       (let* ((un (((u-flat 'mul u-flat) 'sum rdim #t) 'add 1e-8))
-              (vn (((v-flat 'mul v-flat) 'sum rdim #t) 'add 1e-8))
-              (u-n (u-flat 'div (un 'sqrt)))
-              (v-n (v-flat 'div (vn 'sqrt)))
-              (cos ((u-n 'mul v-n) 'sum rdim)))
-         ((cos 'neg) 'add 1.0)))
-      (else
-       ;; Default 'l2: 0.5 * ||u - v||_2^2
-       (let ((d (u-flat 'sub v-flat)))
-         (((d 'mul d) 'sum rdim) 'mul 0.5))))))
+(define-class EBMLoss (Module)
+  "Base class for EBM training loss modules. Exposes `ebm` in `submodules` for `Trainer` integration."
+  (fields ebm)
+  (constructor (e)
+    (setq ebm (if (is-a? e EBM) e (FunctionalEBM e)))
+    (when (is-a? ebm Module) (setq device (field ebm 'device))))
+  (method (submodules) (list ebm))
+  (method (loss . args)
+    (error "EBMLoss.loss: subclass must implement"))
+  (method (forward . args)
+    (apply send self 'loss args)))
 
-(define-class JointEmbeddingEBM (EBM)
-  "Joint-Embedding / Siamese / JEPA-style Energy-Based Model:
-  F(x, y) = D(predictor(x-encoder(x)), y-encoder(y))
+(define-class DirectEnergyLoss (EBMLoss)
+  "Direct/architectural energy loss: L(x, y) = mean(E(x, y)).
+Usage: (DirectEnergyLoss ebm)"
+  (method (loss x y)
+    (ebm-energy-loss (ebm 'energy x y))))
 
+(define-class PerceptronLoss (EBMLoss)
+  "Perceptron EBM loss: L = mean(E(x, y_pos) - E(x, y_neg)).
+Pass explicit `(x y-pos y-neg)` or attach a `neg-infer` container to mine `y_neg` automatically!
+Usage: (PerceptronLoss ebm ['neg-infer #f])"
+  (fields (neg-infer #f))
+  (constructor (e . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((neg-infer . #f)))))
+      (setq neg-infer (dict-ref cfg 'neg-infer #f))))
+  (method (loss x y-pos . rest)
+    (let* ((y-neg (if (pair? rest)
+                      (car rest)
+                      (if neg-infer (neg-infer 'infer x)
+                          (error "PerceptronLoss: provide y-neg or attach 'neg-infer"))))
+           (e-pos (ebm 'energy x y-pos))
+           (e-neg (ebm 'energy x (if (tensor? y-neg) (y-neg 'detach) y-neg))))
+      (ebm-perceptron-loss e-pos e-neg))))
+
+(define-class HingeLoss (EBMLoss)
+  "Margin / Hinge EBM loss: L = mean(max(0, margin + E(x, y_pos) - E(x, y_neg))).
+Usage: (HingeLoss ebm ['margin 1.0] ['neg-infer #f])"
+  (fields (margin 1.0) (neg-infer #f))
+  (constructor (e . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((margin . 1.0) (neg-infer . #f)))))
+      (setq margin    (dict-ref cfg 'margin 1.0)
+            neg-infer (dict-ref cfg 'neg-infer #f))))
+  (method (loss x y-pos . rest)
+    (let* ((y-neg (if (pair? rest)
+                      (car rest)
+                      (if neg-infer (neg-infer 'infer x)
+                          (error "HingeLoss: provide y-neg or attach 'neg-infer"))))
+           (e-pos (ebm 'energy x y-pos))
+           (e-neg (ebm 'energy x (if (tensor? y-neg) (y-neg 'detach) y-neg))))
+      (ebm-hinge-loss e-pos e-neg margin))))
+
+(define MarginLoss HingeLoss "Alias for `HingeLoss`.")
+
+(define-class LogLoss (EBMLoss)
+  "Smooth softplus/log margin loss: L = mean((1/beta)*log(1 + exp(beta*(E_pos - E_neg)))).
+Usage: (LogLoss ebm ['beta 1.0] ['neg-infer #f])"
+  (fields (beta 1.0) (neg-infer #f))
+  (constructor (e . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((beta . 1.0) (neg-infer . #f)))))
+      (setq beta      (dict-ref cfg 'beta 1.0)
+            neg-infer (dict-ref cfg 'neg-infer #f))))
+  (method (loss x y-pos . rest)
+    (let* ((y-neg (if (pair? rest)
+                      (car rest)
+                      (if neg-infer (neg-infer 'infer x)
+                          (error "LogLoss: provide y-neg or attach 'neg-infer"))))
+           (e-pos (ebm 'energy x y-pos))
+           (e-neg (ebm 'energy x (if (tensor? y-neg) (y-neg 'detach) y-neg))))
+      (ebm-log-loss e-pos e-neg beta))))
+
+(define-class ContrastiveLoss (EBMLoss)
+  "Hadsell-Chopra-LeCun contrastive loss: L = mean(E_pos + max(0, margin - E_neg)^p).
+Usage: (ContrastiveLoss ebm ['margin 1.0] ['squared? #f] ['neg-infer #f])"
+  (fields (margin 1.0) (squared? #f) (neg-infer #f))
+  (constructor (e . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((margin . 1.0) (squared? . #f) (neg-infer . #f)))))
+      (setq margin    (dict-ref cfg 'margin 1.0)
+            squared?  (dict-ref cfg 'squared? #f)
+            neg-infer (dict-ref cfg 'neg-infer #f))))
+  (method (loss x y-pos . rest)
+    (let* ((y-neg (if (pair? rest)
+                      (car rest)
+                      (if neg-infer (neg-infer 'infer x)
+                          (error "ContrastiveLoss: provide y-neg or attach 'neg-infer"))))
+           (e-pos (ebm 'energy x y-pos))
+           (e-neg (ebm 'energy x (if (tensor? y-neg) (y-neg 'detach) y-neg))))
+      (ebm-contrastive-loss e-pos e-neg margin squared?))))
+
+(define-class GibbsNLLLoss (EBMLoss)
+  "Exact Gibbs/Boltzmann NLL loss over a finite candidate set (wraps a `DiscreteInfer` or `(ebm candidates)`).
 Usage:
-  ;; Separate encoders for x and y:
-  (define ebm (JointEmbeddingEBM enc-x enc-y 'distance 'l2))
-  ;; Siamese (shared encoder when y-encoder is omitted or 'shared):
-  (define ebm (JointEmbeddingEBM shared-enc 'shared 'distance 'cosine))
-  ;; JEPA-style with a predictor mapping s_x -> s_y_hat:
-  (define ebm (JointEmbeddingEBM enc-x enc-y 'predictor pred 'distance 'l2))
+  (GibbsNLLLoss discrete-infer ['beta #f])
+  (GibbsNLLLoss ebm candidates ['beta 1.0])"
+  (fields disc-infer (beta 1.0))
+  (constructor (first . rest)
+    (if (is-a? first DiscreteInfer)
+        (let* ((cfg (%nn-parse-opts rest (list (cons 'beta (field first 'beta))))))
+          (super 'init (field first 'ebm))
+          (setq disc-infer first
+                beta (dict-ref cfg 'beta (field first 'beta))))
+        (let* ((cands (car rest))
+               (cfg   (%nn-parse-opts (cdr rest) '((beta . 1.0)))))
+          (super 'init first)
+          (setq beta       (dict-ref cfg 'beta 1.0)
+                disc-infer (DiscreteInfer ebm cands 'beta beta)))))
+  (method (loss x target-idx)
+    (let ((es (disc-infer 'energies x)))
+      (ebm-nll-loss es target-idx beta))))
 
-Supported `'distance` values: `'l2` (0.5*||u-v||^2), `'l1`, `'cosine` (1 - cos), `'dot` (-u.v),
-or a custom procedure `(lambda (hx hy) -> [B])`."
-  (fields x-encoder y-encoder
-          (predictor #f)
-          (distance 'l2)
-          (shared-encoder? #f))
-
-  (constructor (x-enc . rest)
-    (let* ((has-y  (and (not (null? rest))
-                        (or (eq? (car rest) 'shared)
-                            (eq? (car rest) #f)
-                            (not (symbol? (car rest))))))
-           (y-arg  (if has-y (car rest) 'shared))
-           (opts   (if has-y (cdr rest) rest))
-           (ebm-opts '()))
-      (setq x-encoder x-enc)
-      (cond ((eq? y-arg 'shared)
-             (setq y-encoder x-enc shared-encoder? #t))
-            ((eq? y-arg #f)
-             (setq y-encoder (Identity) shared-encoder? #f))
-            (else
-             (setq y-encoder y-arg shared-encoder? #f)))
-      (let loop ((xs opts))
-        (when (not (null? xs))
-          (when (null? (cdr xs))
-            (error "JointEmbeddingEBM: option missing value:" (car xs)))
-          (let ((k (car xs)) (v (cadr xs)))
-            (cond ((eq? k 'predictor) (setq predictor v))
-                  ((eq? k 'distance)  (setq distance v))
-                  (else (set! ebm-opts (append ebm-opts (list k v))))))
-          (loop (cddr xs))))
-      (when (not (null? ebm-opts))
-        (apply send self 'configure! ebm-opts))))
-
-  (method (submodules)
-    (let ((mods '()))
-      (when (and x-encoder (is-a? x-encoder Module))
-        (set! mods (append mods (list x-encoder))))
-      (when (and (not shared-encoder?) y-encoder (is-a? y-encoder Module))
-        (set! mods (append mods (list y-encoder))))
-      (when (and predictor (is-a? predictor Module))
-        (set! mods (append mods (list predictor))))
-      mods))
-
-  (method (encode-x x)
-    (let ((hx (if x-encoder (x-encoder x) x)))
-      (if predictor (predictor hx) hx)))
-
-  (method (encode-y y)
-    (if y-encoder (y-encoder y) y))
-
-  (method (energy x y)
-    (%ebm-embedding-distance (self 'encode-x x) (self 'encode-y y) distance)))
+(define-class ContrastiveDivergenceLoss (EBMLoss)
+  "Contrastive Divergence loss: samples `y_neg` via `sampler` (e.g. `LangevinInfer` or `GDInfer`),
+optionally initialized near `y_pos + N(0, init-noise^2)`, and computes:
+  L = mean(E(x, y_pos) - E(x, y_neg)) + reg * mean(E_pos^2 + E_neg^2).
+Usage:
+  (ContrastiveDivergenceLoss ebm sampler ['from-pos? #t] ['init-noise 0.5] ['reg 0.01])"
+  (fields sampler (from-pos? #t) (init-noise 0.5) (reg 0.0))
+  (constructor (e samp . opts)
+    (super 'init e)
+    (let ((cfg (%nn-parse-opts opts '((from-pos? . #t) (init-noise . 0.5) (reg . 0.0)))))
+      (setq sampler    samp
+            from-pos?  (dict-ref cfg 'from-pos? #t)
+            init-noise (dict-ref cfg 'init-noise 0.5)
+            reg        (dict-ref cfg 'reg 0.0))))
+  (method (loss x y-pos)
+    (let* ((e-pos  (ebm 'energy x y-pos))
+           (y-neg  (if from-pos?
+                       (let* ((yp-d (y-pos 'detach))
+                              (y0   (if (> init-noise 0.0)
+                                        (yp-d 'add ((tensor-randn (yp-d 'shape) 'device (yp-d 'device))
+                                                    'mul init-noise))
+                                        yp-d)))
+                         (sampler 'infer x 'y-init y0))
+                       (sampler 'infer x)))
+           (e-neg  (ebm 'energy x (y-neg 'detach))))
+      (ebm-cd-loss e-pos e-neg reg))))

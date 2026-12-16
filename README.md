@@ -19,15 +19,30 @@ A C++17 Lisp interpreter and compiler featuring:
 ## Documentation
 
 Complete documentation is available in **[docs/](docs/README.md)**:
+- **[3-Minute Teaser & Showcase](docs/teaser.md)** (or run `./litorch examples/core/teaser.scm`)
+- **[Extensive 16-Chapter Tutorial (Python → PyTorch → LiTorch)](docs/tutorial.md)**
 - [Overview, Building & CLI/REPL Guide](docs/README.md)
 - [Language, Online Help & Standard Library Reference](docs/language.md)
+- [Python-Style Module & Package System (`lib/pkg.scm` & `lipip`)](docs/packages.md)
 - [Object / Class System Guide](docs/oop.md)
 - [Bytecode Compiler, Stack VM & Lush-Style C Transpiler](docs/compiler.md)
 - [PyTorch Tensor & Deep Learning Reference](docs/tensors.md)
 - [`lib/nnlib` Neural Network Module Library](docs/nnlib.md)
+- [Numerical Optimization Library — CG, BFGS, L-BFGS, Newton-CG (`lib/optim.scm`)](docs/optim.md)
+- [Meta FAISS Vector Similarity Search & Clustering (`lib/faiss.scm`)](docs/faiss.md)
 - [Hardware Acceleration Guide (CPU / Intel Arc XPU / OpenVINO NPU)](docs/accelerators.md)
 - [C & C++ Foreign Function Interface (FFI) Guide](docs/ffi.md)
 - [Qt 6 OOP GUI Toolkit & Live REPL Guide](docs/gui.md)
+- [3D Graphics Library — Qt 6 + OpenGL 3.3 Core (`lib/gl3d.scm`)](docs/gl3d.md)
+- [OpenCSG Programmatic 3D Solid Modeling (`lib/opencsg.scm`)](docs/opencsg.md)
+- [CGAL Exact Computational Geometry & 3D Solid Modeling (`lib/cgal.scm`)](docs/cgal.md)
+- [raylib 5.5 Game Engine & PyTorch Tensor Bridge (`lib/raylib.scm`)](docs/raylib.md)
+- [MuJoCo Physics & Robotics Interface (`lib/mujoco.scm`)](docs/mujoco.md)
+- [Tensor Image Processing Library (`lib/image.scm`)](docs/image.md)
+- [V4L2 Live Camera & FFmpeg Video I/O (`lib/video.scm`)](docs/video.md)
+- [Audio & Speech DSP Library (`lib/audio.scm`)](docs/audio.md)
+- [Linux Music Systems Interface — Real-Time Audio & MIDI (`lib/music.scm`)](docs/music.md)
+- [Differentiable Eurorack Modular Synthesizer (`lib/modular.scm`)](docs/modular.md)
 - [Remote Interpreters & Parallel RPC (`lib/remote.scm`)](docs/remote.md)
 - [Reference-Counted GC & Internals](docs/gc.md)
 
@@ -50,22 +65,65 @@ make test
 
 ## Examples
 
+Examples are organized by topic under [`examples/`](examples/README.md):
+
 ```bash
-./litorch examples/mlp_xor.scm                  # 2-layer PyTorch MLP learning XOR
-./litorch examples/oop_nn.scm                   # PyTorch nn.Module-style OOP Sequential MLP
-./litorch examples/lenet_mnist.scm              # Minimalist LeNet-5 on MNIST (terminal loss & error rates)
-./litorch examples/gpt2_text.scm                # Mini GPT-2 causal Transformer trained on text
-./litorch examples/ebm_demo.scm                 # Energy-Based Models (continuous EBM, JointEmbeddingEBM, LatentEBM)
-./litorch examples/remote_demo.scm              # RemoteLiTorch binary Tensor RPC & 4-worker data-parallel gradients
-./litorch examples/ffi_demo.scm                 # libm/libc qsort callback + C++ Tensor extension
-./litorch examples/bench_fib.scm                # Benchmark: LiTorch VM vs define-native C++ (compare with bench_fib.py)
-./litorch examples/gui_tensor_demo.scm --run    # Live animated PyTorch Tensor visualizer (Qt 6)
-./litorch examples/lenet_mnist_gui.scm --run    # LeNet-5 CNN on MNIST with live Qt 6 hyperparameter dashboard
-./litorch examples/lunar_lander.scm --run       # Playable Lunar Lander arcade game (with Autopilot)
+# Core Language, FFI, Compiler & Distributed RPC (examples/core/)
+./litorch examples/core/teaser.scm                       # Live 5-second feature teaser (Tensors, C++17, MLP, L-BFGS, FAISS, HF)
+./litorch examples/core/bench_fib.scm                    # VM vs define-native C++ benchmark (see bench_fib.py)
+./litorch examples/core/ffi_demo.scm                     # libm/libc qsort callback + C++ Tensor extension
+./litorch examples/core/remote_demo.scm                  # RemoteLiTorch binary Tensor RPC & 4-worker gradients
+
+# Neural Networks, EBMs & World Models (examples/neural/)
+./litorch examples/neural/mlp_xor.scm                    # 2-layer PyTorch MLP learning XOR
+./litorch examples/neural/oop_nn.scm                     # PyTorch nn.Module-style OOP Sequential MLP
+./litorch examples/neural/lenet_mnist.scm                # Minimalist LeNet-5 on MNIST (terminal loss & error rates)
+./litorch examples/neural/lenet_mnist_gui.scm --run      # LeNet-5 CNN on MNIST with live Qt 6 hyperparameter dashboard
+./litorch examples/neural/gpt2_text.scm                  # Mini GPT-2 causal Transformer trained on text
+./litorch examples/neural/ebm_demo.scm                   # Energy-Based Models (continuous, JointEmbedding, LatentEBM)
+./litorch examples/neural/ctp_jepa_demo.scm              # Causal Temporal JEPA (CTP-JEPA) & Action-Conditioned MPC
+./litorch examples/neural/associative_memory_demo.scm    # Differentiable Key-Value Associative Memory (FAISS top-m)
+./litorch examples/neural/imagenet_train.scm             # ImageNet-1k ResNet/ConvNeXt/ViT streaming Parquet trainer (XPU/CPU)
+./litorch examples/neural/imagenet_retrieval_demo.scm    # ImageNet-1k FAISS visual search & AssociativeMemory metric learning
+./litorch examples/neural/camera_convnext_demo.scm       # Real-time V4L2 camera / video classifier with ConvNeXt-Tiny (XPU/CPU)
+
+# Control & Robotics (examples/control/)
+./litorch examples/control/mujoco_demo.scm               # MuJoCo 3D Robotics & PyTorch DARE-LQR Control Studio
+./litorch examples/control/truck_backer_upper.scm        # Widrow-Nguyen (1989) Truck Backer-Upper (Emulator + BPTT)
+
+# Numerical Optimization & Vector Search (examples/algorithms/)
+./litorch examples/algorithms/optim_demo.scm             # Optimization benchmark (CG, BFGS, L-BFGS, Newton-CG)
+./litorch examples/algorithms/optim_gui_demo.scm         # Interactive Qt 6 Optimization Trajectory Studio
+./litorch examples/algorithms/faiss_demo.scm             # Meta FAISS vector search (Flat, IVF, SQ8, PQ, HNSW) & K-Means
+
+# Graphics, GUI, 3D & Image Processing (examples/graphics/)
+./litorch examples/graphics/qt_widgets_demo.scm          # Qt 6 widgets, timed drawings, sliders & callbacks showcase
+./litorch examples/graphics/gui_tensor_demo.scm --run    # Live animated PyTorch Tensor visualizer (Qt 6)
+./litorch examples/graphics/gl3d_demo.scm                # Interactive 3D Studio (Qt 6 + OpenGL 3.3 Core)
+./litorch examples/graphics/opencsg_demo.scm             # Interactive OpenCSG Parametric 3D CAD Studio & STL Exporter
+./litorch examples/graphics/cgal_demo.scm                # Interactive CGAL 6.x Exact B-Rep CAD Studio (Minkowski, Hull, Clip, STL/OBJ)
+./litorch examples/graphics/raylib_demo.scm              # raylib 5.5 3D Tensor terrain, live GPU plasma & GLSL shader
+./litorch examples/graphics/image_demo.scm               # Tensor image processing studio (filters, Canny, Harris, FFT)
+./litorch examples/graphics/video_camera_demo.scm        # Live V4L2 Camera & FFmpeg PyTorch Vision Studio (Sobel, Motion, MP4 Rec)
+
+# Audio DSP, Synthesizers & Music (examples/audio/)
+./litorch examples/audio/audio_demo.scm                  # Audio & speech DSP studio (CQT, LPC, Cepstrum, TD-PSOLA)
+./litorch examples/audio/music_synth_demo.scm            # Live Linux Audio (PipeWire/ALSA) & MIDI polyphonic synth
+./litorch examples/audio/poly_analog_synth.scm           # "PolyPutney D" 8-voice Minimoog / EMS VCS3 analog synth
+./litorch examples/audio/modular_demo.scm                # Differentiable Eurorack modular synth & inverse synthesis
+./litorch examples/audio/modular_matrix_gui.scm          # "MatrixRack" VCS3 / Arturia MatrixBrute Pin Matrix GUI
+./litorch examples/audio/eurorack_studio.scm             # Interactive Eurorack Studio (All 26 Module Panels + Dynamic Matrix)
+./litorch examples/audio/neural_synth_demo.scm           # Differentiable neural audio synthesizer (DDSP + MIDI)
+./litorch examples/audio/jazz_composer_demo.scm          # End-to-end Bebop/Hardbop jazz composer + neural synth
+
+# Arcade Games (examples/games/)
+./litorch examples/games/lunar_lander.scm                # Sprite-based Lunar Lander arcade game (with PD Autopilot)
+./litorch examples/games/air_taxi.scm                    # Sprite-based Air Taxi neon skyline passenger cab game
+./litorch examples/games/spacewar.scm                    # Sprite-based Orbital Spacewar! around Jupiter (1P vs AI / 2P)
 ```
 
 Or load any GUI example interactively inside `./litorch` without blocking the prompt:
 ```scheme
-litorch> (load "examples/lunar_lander.scm")
+litorch> (load "examples/games/lunar_lander.scm")
 litorch> (game 'set-autopilot! #t)
 ```

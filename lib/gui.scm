@@ -242,6 +242,65 @@
   (method (set-current-index! i) "Select item by index." (qt-combo-set-current-index! handle i) self)
   (method (on-change cb) "Register (lambda (idx text) ...) callback." (qt-combo-on-change! handle cb) self))
 
+;; ==================== Offscreen Image / Sprite ====================
+
+(define-class Image ()
+  "Offscreen RGBA8888 image / sprite loaded from a file, PyTorch Tensor, or created procedurally."
+  (fields handle)
+  (constructor args
+    "Create an Image / Sprite:
+  (Image \"path.png\")           ; load PNG/JPG/BMP/GIF/WebP with alpha
+  (Image tensor [auto-scale?])  ; create from PyTorch Tensor ([H,W], [H,W,3/4], or [1/3/4,H,W])
+  (Image width height [color])  ; blank offscreen RGBA image (default transparent)
+  (Image 'from-handle raw-ptr)  ; wrap an existing QImage pointer handle"
+    (cond
+      ((and (= (length args) 2) (eq? (car args) 'from-handle))
+       (setq handle (cadr args)))
+      ((and (>= (length args) 1) (string? (car args)))
+       (setq handle (qt-image-load (car args))))
+      ((and (>= (length args) 1) (tensor? (car args)))
+       (setq handle (apply qt-image-from-tensor args)))
+      ((>= (length args) 2)
+       (setq handle (apply qt-image-new args)))
+      (else
+       (error "Image: expects (Image \"path\"), (Image tensor [auto-scale?]), or (Image w h [color])"))))
+
+  (method (width)  "Return image width in pixels."  (qt-image-width handle))
+  (method (height) "Return image height in pixels." (qt-image-height handle))
+  (method (size)   "Return (width height) in pixels." (list (qt-image-width handle) (qt-image-height handle)))
+  (method (save! path) "Save image to PNG/JPG/etc. file path." (qt-image-save! handle path))
+  (method (->tensor) "Convert RGBA image to [H, W, 4] uint8 PyTorch Tensor." (qt-image->tensor handle))
+
+  ;; Non-mutating transforms returning a new Image
+  (method (crop x y w h)
+    "Return a new cropped Image from sub-rectangle (x, y, w, h)."
+    (Image 'from-handle (qt-image-crop handle x y w h)))
+  (method (scale w h . rest)
+    "Return a new Image scaled to (w, h); optional [smooth?] (default #t; #f for crisp pixel art)."
+    (Image 'from-handle (apply qt-image-scale handle w h rest)))
+  (method (flip . rest)
+    "Return a new flipped Image: (img 'flip [horiz?] [vert?]) (default #t #f)."
+    (Image 'from-handle (apply qt-image-flip handle rest)))
+  (method (rotate angle-deg . rest)
+    "Return a new Image rotated by angle-deg degrees; optional [smooth?] (default #t)."
+    (Image 'from-handle (apply qt-image-rotate handle angle-deg rest)))
+
+  ;; Procedural drawing directly onto this offscreen sprite
+  (method (clear . rest) "Fill image with color (default transparent)." (apply qt-image-clear! handle rest) self)
+  (method (draw-line x1 y1 x2 y2 . rest) "Draw line on image." (apply qt-image-draw-line! handle x1 y1 x2 y2 rest) self)
+  (method (draw-rect x y w h . rest) "Draw rectangle on image." (apply qt-image-draw-rect! handle x y w h rest) self)
+  (method (draw-circle cx cy r . rest) "Draw circle on image." (apply qt-image-draw-circle! handle cx cy r rest) self)
+  (method (draw-polygon pts . rest) "Draw polygon on image." (apply qt-image-draw-polygon! handle pts rest) self)
+  (method (draw-text x y txt . rest) "Draw text on image." (apply qt-image-draw-text! handle x y txt rest) self)
+  (method (draw-image img x y . rest)
+    "Composite another Image/Sprite onto this image at (x, y) with optional [w h angle-deg opacity smooth?]."
+    (let ((ih (if (is-a? img Image) (field img 'handle) img)))
+      (apply qt-image-draw-image! handle ih x y rest))
+    self))
+
+(define Sprite Image
+  "Alias for `Image`: offscreen RGBA8888 sprite loaded from file, Tensor, or drawn procedurally.")
+
 ;; ==================== Canvas & PyTorch Tensor Viewer ====================
 
 (define-class Canvas (Widget)
@@ -274,7 +333,26 @@
   (method (set-tensor! t . rest)
     "Render a PyTorch Tensor ([H,W], [H,W,3], or [3,H,W]) onto the canvas; optional [auto-scale?]."
     (apply qt-canvas-set-tensor! handle t rest) self)
+  (method (draw-image img x y . rest)
+    "Paint an Image/Sprite at (x, y) with alpha blending and optional [w h angle-deg opacity smooth?]."
+    (let ((ih (if (is-a? img Image) (field img 'handle) img)))
+      (apply qt-canvas-draw-image! handle ih x y rest))
+    self)
+  (method (draw-sprite sheet sx sy sw sh dx dy . rest)
+    "Blit sub-rectangle (sx, sy, sw, sh) from a sprite sheet Image onto (dx, dy) with optional [dw dh angle-deg opacity smooth?]."
+    (let ((sh-h (if (is-a? sheet Image) (field sheet 'handle) sheet)))
+      (apply qt-canvas-draw-sprite! handle sh-h sx sy sw sh dx dy rest))
+    self)
+  (method (draw-tensor t x y . rest)
+    "Composite a PyTorch Tensor ([H,W], [H,W,3/4], or [1/3/4,H,W]) onto (x, y) with optional [w h auto-scale? angle-deg opacity smooth?]."
+    (apply qt-canvas-draw-tensor! handle t x y rest) self)
+  (method (->image)
+    "Return a snapshot copy of the canvas backing buffer as an Image."
+    (Image 'from-handle (qt-canvas->image handle)))
   (method (save! path) "Save canvas image to PNG/image file path." (qt-canvas-save! handle path))
+  (method (set-keep-aspect! keep?)
+    "Preserve backing buffer aspect ratio (letterboxed) when widget is resized."
+    (qt-canvas-set-keep-aspect! handle keep?) self)
   (method (on-mouse-press cb) "Register (lambda (x y button) ...) mouse press handler." (qt-canvas-on-mouse-press! handle cb) self)
   (method (on-mouse-move cb) "Register (lambda (x y buttons) ...) mouse move handler." (qt-canvas-on-mouse-move! handle cb) self)
   (method (on-mouse-release cb) "Register (lambda (x y button) ...) mouse release handler." (qt-canvas-on-mouse-release! handle cb) self)

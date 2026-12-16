@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# lipip — Standalone pip-like Package Manager CLI for LiTorch
+#
+# Usage:
+#   lipip install <pkg|url|gh:user/repo|path> [--upgrade|-U] [-e|--editable] [--no-deps]
+#   lipip uninstall <pkg>
+#   lipip list
+#   lipip show <pkg>
+#   lipip search [query]
+#   lipip update
+#   lipip init <name> [--dir <dir>]
+
+set -euo pipefail
+
+# Resolve symlinked script directory cleanly
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+LITORCH_BIN="${LITORCH_BIN:-$ROOT_DIR/litorch}"
+if [ ! -x "$LITORCH_BIN" ]; then
+    if command -v litorch >/dev/null 2>&1; then
+        LITORCH_BIN="$(command -v litorch)"
+    else
+        echo "lipip: cannot find executable '$LITORCH_BIN' (run 'make' first)." >&2
+        exit 1
+    fi
+fi
+
+exec "$LITORCH_BIN" "$ROOT_DIR/scripts/lipip_cli.scm" "$@"

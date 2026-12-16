@@ -460,12 +460,31 @@ public:
 
     const std::unordered_map<SymbolObj*, Val>& bindings() const { return bindings_; }
 
+    // First-class Python-style module metadata (a module is an isolated EnvObj).
+    bool is_module() const { return is_module_; }
+    const std::string& module_name() const { return module_name_; }
+    const std::string& module_file() const { return module_file_; }
+    void mark_as_module(std::string name, std::string file) {
+        is_module_ = true;
+        module_name_ = std::move(name);
+        module_file_ = std::move(file);
+    }
+    void set_module_file(std::string file) { module_file_ = std::move(file); }
+
     bool is_cyclic_container() const override { return true; }
     void trace_children(const std::function<void(RcObject*)>& fn) const override;
     void clear_children() override;
 
-    std::string type_name() const override { return "environment"; }
-    std::string to_repr() const override { return "#<environment>"; }
+    std::string type_name() const override { return is_module_ ? "module" : "environment"; }
+    std::string to_repr() const override {
+        if (is_module_) {
+            if (!module_file_.empty()) {
+                return "#<module " + module_name_ + " (" + module_file_ + ")>";
+            }
+            return "#<module " + module_name_ + ">";
+        }
+        return "#<environment>";
+    }
 
 private:
     Rc<EnvObj> parent_;
@@ -473,6 +492,9 @@ private:
     std::unordered_map<SymbolObj*, Val> bindings_;
     bool track_prims_ = false;
     uint64_t prim_epoch_ = 0;
+    bool is_module_ = false;
+    std::string module_name_;
+    std::string module_file_;
 };
 
 // Mutable single-slot box used for captured mutable lexical variables in compiled VM closures.

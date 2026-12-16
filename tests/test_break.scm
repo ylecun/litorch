@@ -81,13 +81,14 @@
         "python3 -c '
 import os, signal, subprocess, time
 p = subprocess.Popen(
-    [\"./litorch\", \"-e\", \"(define (spin n) (let loop ((i 0)) (if (< i n) (loop (+ i 1)) i))) (println (format \\\"SPIN=~a\\\" (spin 200000000)))\"],
+    [\"./litorch\", \"-e\", \"(define (spin n) (let loop ((i 0)) (if (< i n) (loop (+ i 1)) i))) (println \\\"READY\\\") (println (format \\\"SPIN=~a\\\" (spin 200000000)))\"],
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
 )
-time.sleep(0.35)
+line = p.stdout.readline()
+time.sleep(0.05)
 p.send_signal(signal.SIGINT)
 out, _ = p.communicate(\"i\\n(set! i 199999998)\\n:c\\n\", timeout=10)
-print(out, end=\"\")
+print(line + out, end=\"\")
 '"))
   (let ((out (cadr (shell-exec py-cmd))))
     (assert (string-contains? out "[BREAK 1] Interrupted (Ctrl-C) in spin")

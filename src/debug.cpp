@@ -141,7 +141,7 @@ void ensure_readline_init() {
     rl_catch_signals = 0;
     rl_getc_function = litorch_rl_getc;
     rl_attempted_completion_function = litorch_completion;
-    rl_completer_word_break_characters = const_cast<char*>(" \t\n()[]\"';,`");
+    rl_completer_word_break_characters = const_cast<char*>(" \t\n()[]{}\"' ;,`");
     rl_bind_key('\t', rl_complete);
     using_history();
     std::string hf = history_path();

@@ -113,8 +113,33 @@ Methods listed in parentheses can be called directly as `(t 'method ...)`.
 
 ---
 
-## 5. Elementwise Math, In-Place Ops & Comparisons
+## 5. Overloaded Operators, Elementwise Math, In-Place Ops & Comparisons
 
+### PyTorch-Semantics Overloaded Operators
+Standard Lisp/Python operators work directly on `Tensor`s (and mixed `Tensor` / scalar operands in either order) using **exact PyTorch semantics** — broadcasting, PyTorch dtype promotion (e.g. `int64 + int -> int64`, `int64 + float -> float32`, `float32 + float -> float32`, `int64 / int64 -> float32`), device preservation (CPU/XPU/CUDA), and full autograd support:
+
+- **Arithmetic**: `+`, `-` (unary negate & n-ary sub), `*` (elementwise), `/` (unary reciprocal & true division), `@` (matrix multiplication, variadic `(@ A B C)`), `//` (PyTorch floor division), `%` / `modulo` (PyTorch remainder, sign of divisor), `quotient` (truncated division), `remainder` (C/Scheme `fmod`, sign of dividend), `**` / `expt` (power), `abs`, `min` / `max` (unary global reduction; n-ary elementwise `minimum`/`maximum` with broadcasting, e.g. `(max x 0.0)` for ReLU).
+- **Unary & Binary Math**: `sqrt`, `exp`, `log`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan` (1-arg `atan` or 2-arg `atan2`), `sinh`, `cosh`, `tanh`, `floor`, `ceiling`, `round`, `trunc`.
+- **Comparisons** (return a `bool` `Tensor` when any operand is a tensor; support variadic chaining via `logical_and`, e.g. `(< 0 x 1)`):
+  `=`, `!=`, `<`, `<=`, `>`, `>=`. (Use `(equal? a b)` / `(tensor-equal? a b)` for a single `#t`/`#f` exact tensor equality check.)
+- **Bitwise & Boolean Mask Operators**: `&`, `|`, `^`, `~`, `<<`, `>>` (work on both integer tensors and `bool` mask tensors, e.g. `(t [(& (> t 0) (< t 10))])`, `(t [(~ (= t 0))])`).
+
+```scheme
+(define x (tensor '(1.0 2.0 3.0) 'requires-grad #t))
+(define y (tensor-sum (+ (* 2.0 (** x 2)) (* 3.0 x) 1.0)))
+(y 'backward!)
+(x 'grad)                       ;; => tensor([7., 11., 15.])
+
+(define z (@ W x))              ;; matrix multiplication
+(define pos (x [(& (> x 1) (< x 3))]))  ;; boolean mask indexing
+
+;; Or write the same expressions in infix notation (via {...} or (infix "...")):
+(define loss {(2.0*x**2 + 3.0*x + 1.0).sum()})
+(define y    {W @ x + b})
+(define pos  {x[(x > 1) & (x < 3)]})
+```
+
+### Explicit Functional & OOP Tensor Math
 - **Binary Arithmetic** (second arg may be a tensor or scalar):
   `tensor-add` (`add`), `tensor-sub` (`sub`), `tensor-mul` (`mul`), `tensor-div` (`div`), `tensor-floor-div` (`floor-div`), `tensor-remainder` (`remainder`), `tensor-pow` (`pow`), `tensor-clamp` (`clamp` — `min max`), `tensor-atan2`, `tensor-maximum`, `tensor-minimum`.
 - **In-Place Operations** (mutate receiver and return it):
@@ -189,6 +214,10 @@ All accept `(t [dim] [keepdim])` unless noted:
   (define dy (car (autograd-grad y x #f #t #t)))
   (define d2y (car (autograd-grad dy x)))
   ```
+- **Custom Differentiable Functions** (PyTorch `torch.autograd.Function`):
+  - `(autograd-function forward-fn backward-fn)` — returns a differentiable procedure backed by `torch::autograd::Function` where `forward-fn` receives `(ctx arg1 ...)` and `backward-fn` receives `(ctx grad-out1 ...)`. Works with Scheme closures and `define-native` kernels; supports multi-input, mixed tensor/scalar args, and multi-output.
+  - `(autograd-save! ctx t1 t2 ...)` / `(autograd-saved ctx)` — save/retrieve tensors via PyTorch's `save_for_backward` (with in-place version checking); store any other Lisp values directly on `ctx` with `(dict-set! ctx 'key val)` / `(dict-ref ctx 'key)`.
+  - `(define-native-autograd ...)` — compile both forward and backward directly into a zero-overhead C++ `torch::autograd::Function` (see [docs/compiler.md](compiler.md)).
 
 ### Optimizers
 - `(optim-sgd params-list lr [momentum] [weight-decay])`

@@ -635,7 +635,19 @@ void register_ffi(EnvObj* env) {
         while (target_env && target_env->parent()) {
             target_env = target_env->parent();
         }
-        init_fn(target_env);
+        EnvObj* mod_env = current_load_env();
+        if (mod_env && mod_env != target_env) {
+            // Run litorch_init once into a staging env, then mirror bindings into both
+            // the active module namespace and root global env (so re-load guards & dot-access both work).
+            Rc<EnvObj> staging = make_rc<EnvObj>(nullptr);
+            init_fn(staging.get());
+            for (const auto& kv : staging->bindings()) {
+                target_env->define(kv.first, kv.second);
+                mod_env->define(kv.first, kv.second);
+            }
+        } else {
+            init_fn(target_env);
+        }
         return Val::make_bool(true);
     });
 }

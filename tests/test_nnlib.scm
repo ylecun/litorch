@@ -236,4 +236,85 @@
     (assert (= (length losses) 12) "fit-steps! ran 12 steps")
     (assert (< (list-ref losses 11) (car losses)) "GPT loss decreases under Trainer fit-steps!")))
 
+;; 10. Standard Vision & Sequence Model Zoo:
+;;     ResNet18/34/50, ResNeXt50, ConvNeXt/ConvNeXtTiny, ViT/ViTTiny, MobileNetV2, VGG11, UNet, MLPMixer
+(let* ((r18 (ResNet18 'num-classes 1000))
+       (r50 (ResNet50 'num-classes 1000))
+       (rx50 (ResNeXt50 'num-classes 1000))
+       (x64 (tensor-randn '(2 3 64 64))))
+  ;; Exact torchvision parameter counts for ImageNet 1000-class ResNet-18, ResNet-50, ResNeXt-50 32x4d!
+  (assert (= (r18 'num-parameters) 11689512) "ResNet18 exact param count (11,689,512)")
+  (assert (= (r50 'num-parameters) 25557032) "ResNet50 exact param count (25,557,032)")
+  (assert (= (rx50 'num-parameters) 25028904) "ResNeXt50_32x4d exact param count (25,028,904)")
+  (assert (equal? ((r18 x64) 'shape) '(2 1000)) "ResNet18 forward shape")
+  (assert (equal? ((r18 'forward-features x64) 'shape) '(2 512)) "ResNet18 forward-features")
+  (assert (equal? ((r50 x64) 'shape) '(2 1000)) "ResNet50 forward shape")
+  (assert (equal? ((rx50 x64) 'shape) '(2 1000)) "ResNeXt50 forward shape")
+  ;; Small-stem CIFAR-style ResNet + backward pass
+  (let* ((r18c (ResNet18 'in-ch 3 'num-classes 10 'small-stem #t))
+         (xc   (tensor-randn '(2 3 32 32)))
+         (yc   (r18c xc)))
+    (assert (equal? (yc 'shape) '(2 10)) "ResNet18 small-stem 32x32 shape")
+    ((yc 'sum) 'backward!)
+    (assert (not (null? ((car (r18c 'parameters)) 'grad))) "ResNet18 backward grad")))
+
+;; ConvNeXt (compact + ConvNeXtTiny param count verification)
+(let* ((cnx  (ConvNeXt 'in-ch 3 'num-classes 10 'depths '(1 1 2 1) 'dims '(16 32 64 128) 'stem-stride 2))
+       (x    (tensor-randn '(2 3 32 32)))
+       (y    (cnx x))
+       (feat (cnx 'forward-features x)))
+  (assert (equal? (y 'shape) '(2 10)) "ConvNeXt forward shape")
+  (assert (equal? (feat 'shape) '(2 128)) "ConvNeXt forward-features")
+  ((y 'sum) 'backward!)
+  (assert (not (null? ((car (cnx 'parameters)) 'grad))) "ConvNeXt backward grad"))
+
+(let* ((cnxt (ConvNeXtTiny 'num-classes 1000))
+       (np   (cnxt 'num-parameters)))
+  (assert (and (> np 28000000) (< np 29000000)) "ConvNeXtTiny ~28.6M params"))
+
+;; Vision Transformer (ViT — cls & mean pooling + ViTTiny)
+(let* ((vit   (ViT 'img-size 32 'patch-size 8 'in-ch 3 'num-classes 10
+                   'embed-dim 64 'depth 2 'num-heads 4))
+       (vit-m (ViT 'img-size 32 'patch-size 8 'in-ch 3 'num-classes 10
+                   'embed-dim 64 'depth 2 'num-heads 4 'pool 'mean))
+       (x     (tensor-randn '(2 3 32 32)))
+       (y     (vit x)))
+  (assert (equal? (y 'shape) '(2 10)) "ViT cls forward shape")
+  (assert (equal? ((vit 'forward-tokens x) 'shape) '(2 17 64)) "ViT tokens [B, 16+1, 64]")
+  (assert (equal? ((vit-m x) 'shape) '(2 10)) "ViT mean-pool forward shape")
+  ((y 'sum) 'backward!)
+  (assert (not (null? ((field vit 'cls-token) 'grad))) "ViT cls-token receives gradient")
+  (assert (not (null? ((field vit 'pos-embed) 'grad))) "ViT pos-embed receives gradient"))
+
+(let* ((vt (ViTTiny 'img-size 224 'patch-size 16 'num-classes 1000))
+       (np (vt 'num-parameters)))
+  (assert (and (> np 5500000) (< np 6000000)) "ViTTiny ~5.7M params"))
+
+;; MobileNetV2, VGG11, UNet, MLPMixer
+(let* ((mn (MobileNetV2 'in-ch 3 'num-classes 10 'width-mult 0.5))
+       (x  (tensor-randn '(2 3 64 64)))
+       (y  (mn x)))
+  (assert (equal? (y 'shape) '(2 10)) "MobileNetV2 forward shape")
+  ((y 'sum) 'backward!)
+  (assert (not (null? ((car (mn 'parameters)) 'grad))) "MobileNetV2 backward grad"))
+
+(let* ((vgg (VGG11 'in-ch 3 'num-classes 10 'hidden 128))
+       (y   (vgg (tensor-randn '(2 3 32 32)))))
+  (assert (equal? (y 'shape) '(2 10)) "VGG11 forward shape"))
+
+(let* ((unet (UNet 'in-ch 3 'out-ch 2 'channels '(8 16 32)))
+       (x    (tensor-randn '(2 3 32 32)))
+       (y    (unet x)))
+  (assert (equal? (y 'shape) '(2 2 32 32)) "UNet preserves spatial HxW with out-ch")
+  ((y 'sum) 'backward!)
+  (assert (not (null? ((car (unet 'parameters)) 'grad))) "UNet backward grad"))
+
+(let* ((mx (MLPMixer 'img-size 32 'patch-size 8 'in-ch 3 'num-classes 10
+                     'embed-dim 48 'depth 2))
+       (x  (tensor-randn '(2 3 32 32)))
+       (y  (mx x)))
+  (assert (equal? (y 'shape) '(2 10)) "MLPMixer forward shape")
+  ((y 'sum) 'backward!)
+  (assert (not (null? ((car (mx 'parameters)) 'grad))) "MLPMixer backward grad"))
+
 (println "PASS: test_nnlib.scm")

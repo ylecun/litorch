@@ -67,16 +67,27 @@ void def_builtin(EnvObj* env, const std::string& name, BuiltinFn fn) {
     env->define(name, make_builtin(name, std::move(fn)));
 }
 
+bool any_tensor(const std::vector<Val>& args) {
+    for (const auto& a : args) {
+        if (a.is_tensor()) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 void register_builtins(EnvObj* env) {
-    // ---------------- Arithmetic ----------------
+    // ---------------- Arithmetic (Scalars + PyTorch Tensors) ----------------
     def_builtin(env, "+", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (any_tensor(args)) {
+            if (args.size() == 1) return args[0];
+            return tensor_reduce_op(TensorBinaryOp::Add, args, "+");
+        }
         bool is_f = false;
         int64_t isum = 0;
         double fsum = 0.0;
         for (const auto& a : args) {
-            if (!a.is_number()) throw LispError("+: expected number, got " + a.type_name());
+            if (!a.is_number()) throw LispError("+: expected number or tensor, got " + a.type_name());
             if (a.is_float()) {
                 if (!is_f) { fsum = static_cast<double>(isum); is_f = true; }
                 fsum += a.as_float();
@@ -90,11 +101,15 @@ void register_builtins(EnvObj* env) {
     });
 
     def_builtin(env, "*", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (any_tensor(args)) {
+            if (args.size() == 1) return args[0];
+            return tensor_reduce_op(TensorBinaryOp::Mul, args, "*");
+        }
         bool is_f = false;
         int64_t iprod = 1;
         double fprod = 1.0;
         for (const auto& a : args) {
-            if (!a.is_number()) throw LispError("*: expected number, got " + a.type_name());
+            if (!a.is_number()) throw LispError("*: expected number or tensor, got " + a.type_name());
             if (a.is_float()) {
                 if (!is_f) { fprod = static_cast<double>(iprod); is_f = true; }
                 fprod *= a.as_float();
@@ -109,16 +124,20 @@ void register_builtins(EnvObj* env) {
 
     def_builtin(env, "-", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_min_arity("-", args, 1);
+        if (any_tensor(args)) {
+            if (args.size() == 1) return tensor_unary_op(TensorUnaryOp::Neg, args[0], "-");
+            return tensor_reduce_op(TensorBinaryOp::Sub, args, "-");
+        }
         if (args.size() == 1) {
             if (args[0].is_int()) return Val::make_int(-args[0].as_int());
             if (args[0].is_float()) return Val::make_float(-args[0].as_float());
-            throw LispError("-: expected number");
+            throw LispError("-: expected number or tensor");
         }
         bool is_f = args[0].is_float();
         int64_t iacc = is_f ? 0 : expect_int("-", args[0]);
         double facc = is_f ? args[0].as_float() : 0.0;
         for (size_t i = 1; i < args.size(); ++i) {
-            if (!args[i].is_number()) throw LispError("-: expected number");
+            if (!args[i].is_number()) throw LispError("-: expected number or tensor");
             if (args[i].is_float()) {
                 if (!is_f) { facc = static_cast<double>(iacc); is_f = true; }
                 facc -= args[i].as_float();
@@ -133,6 +152,10 @@ void register_builtins(EnvObj* env) {
 
     def_builtin(env, "/", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_min_arity("/", args, 1);
+        if (any_tensor(args)) {
+            if (args.size() == 1) return tensor_unary_op(TensorUnaryOp::Reciprocal, args[0], "/");
+            return tensor_reduce_op(TensorBinaryOp::Div, args, "/");
+        }
         if (args.size() == 1) {
             double d = expect_num("/", args[0]);
             if (d == 0.0) throw LispError("/: division by zero");
@@ -154,8 +177,68 @@ void register_builtins(EnvObj* env) {
         return all_int ? Val::make_int(iacc) : Val::make_float(acc);
     });
 
+    // PyTorch matrix multiplication operator: (@ A B ...)
+    def_builtin(env, "@", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("@", args, 2);
+        return tensor_reduce_op(TensorBinaryOp::Matmul, args, "@");
+    });
+
+    // PyTorch floor division operator: (// a b ...)
+    def_builtin(env, "//", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("//", args, 2);
+        if (any_tensor(args)) {
+            return tensor_reduce_op(TensorBinaryOp::FloorDiv, args, "//");
+        }
+        bool is_f = args[0].is_float();
+        int64_t iacc = is_f ? 0 : expect_int("//", args[0]);
+        double facc = is_f ? args[0].as_float() : static_cast<double>(iacc);
+        for (size_t i = 1; i < args.size(); ++i) {
+            if (!args[i].is_number()) throw LispError("//: expected number or tensor");
+            if (!is_f && args[i].is_int()) {
+                int64_t b = args[i].as_int();
+                if (b == 0) throw LispError("//: division by zero");
+                int64_t q = iacc / b;
+                int64_t r = iacc % b;
+                if (r != 0 && ((r < 0) != (b < 0))) --q;
+                iacc = q;
+                facc = static_cast<double>(iacc);
+            } else {
+                is_f = true;
+                double b = args[i].as_number();
+                if (b == 0.0) throw LispError("//: division by zero");
+                facc = std::floor(facc / b);
+            }
+        }
+        return is_f ? Val::make_float(facc) : Val::make_int(iacc);
+    });
+
+    // PyTorch modulo operator (%): sign matches divisor (same as Python % / torch.remainder)
+    def_builtin(env, "%", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("%", args, 2);
+        if (any_tensor(args)) {
+            return tensor_binary_op(TensorBinaryOp::Remainder, args[0], args[1], "%");
+        }
+        if (args[0].is_int() && args[1].is_int()) {
+            int64_t a = args[0].as_int();
+            int64_t b = args[1].as_int();
+            if (b == 0) throw LispError("%: division by zero");
+            int64_t r = a % b;
+            if ((r < 0 && b > 0) || (r > 0 && b < 0)) r += b;
+            return Val::make_int(r);
+        }
+        double a = expect_num("%", args[0]);
+        double b = expect_num("%", args[1]);
+        if (b == 0.0) throw LispError("%: division by zero");
+        double r = std::fmod(a, b);
+        if ((r < 0.0 && b > 0.0) || (r > 0.0 && b < 0.0)) r += b;
+        return Val::make_float(r);
+    });
+
     def_builtin(env, "quotient", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("quotient", args, 2);
+        if (any_tensor(args)) {
+            return tensor_binary_op(TensorBinaryOp::TruncDiv, args[0], args[1], "quotient");
+        }
         int64_t a = expect_int("quotient", args[0]);
         int64_t b = expect_int("quotient", args[1]);
         if (b == 0) throw LispError("quotient: division by zero");
@@ -164,6 +247,9 @@ void register_builtins(EnvObj* env) {
 
     def_builtin(env, "remainder", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("remainder", args, 2);
+        if (any_tensor(args)) {
+            return tensor_binary_op(TensorBinaryOp::Fmod, args[0], args[1], "remainder");
+        }
         int64_t a = expect_int("remainder", args[0]);
         int64_t b = expect_int("remainder", args[1]);
         if (b == 0) throw LispError("remainder: division by zero");
@@ -172,6 +258,9 @@ void register_builtins(EnvObj* env) {
 
     def_builtin(env, "modulo", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("modulo", args, 2);
+        if (any_tensor(args)) {
+            return tensor_binary_op(TensorBinaryOp::Remainder, args[0], args[1], "modulo");
+        }
         int64_t a = expect_int("modulo", args[0]);
         int64_t b = expect_int("modulo", args[1]);
         if (b == 0) throw LispError("modulo: division by zero");
@@ -182,12 +271,17 @@ void register_builtins(EnvObj* env) {
 
     def_builtin(env, "abs", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("abs", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Abs, args[0], "abs");
         if (args[0].is_int()) return Val::make_int(std::llabs(args[0].as_int()));
         return Val::make_float(std::fabs(expect_num("abs", args[0])));
     });
 
     def_builtin(env, "min", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_min_arity("min", args, 1);
+        if (any_tensor(args)) {
+            if (args.size() == 1) return tensor_global_min(args[0], "min");
+            return tensor_reduce_op(TensorBinaryOp::Min, args, "min");
+        }
         Val best = args[0];
         double best_v = expect_num("min", best);
         bool any_f = best.is_float();
@@ -201,6 +295,10 @@ void register_builtins(EnvObj* env) {
 
     def_builtin(env, "max", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_min_arity("max", args, 1);
+        if (any_tensor(args)) {
+            if (args.size() == 1) return tensor_global_max(args[0], "max");
+            return tensor_reduce_op(TensorBinaryOp::Max, args, "max");
+        }
         Val best = args[0];
         double best_v = expect_num("max", best);
         bool any_f = best.is_float();
@@ -212,60 +310,116 @@ void register_builtins(EnvObj* env) {
         return any_f ? Val::make_float(best_v) : best;
     });
 
-    def_builtin(env, "expt", [](const std::vector<Val>& args, EnvObj*) -> Val {
-        check_arity("expt", args, 2);
-        if (args[0].is_int() && args[1].is_int() && args[1].as_int() >= 0) {
-            int64_t base = args[0].as_int();
-            int64_t exp = args[1].as_int();
-            int64_t res = 1;
-            while (exp > 0) {
-                if (exp & 1) res *= base;
-                base *= base;
-                exp >>= 1;
+    auto pow_impl = [](const char* name) {
+        return [name](const std::vector<Val>& args, EnvObj*) -> Val {
+            check_arity(name, args, 2);
+            if (any_tensor(args)) {
+                return tensor_binary_op(TensorBinaryOp::Pow, args[0], args[1], name);
             }
-            return Val::make_int(res);
-        }
-        return Val::make_float(std::pow(expect_num("expt", args[0]), expect_num("expt", args[1])));
-    });
+            if (args[0].is_int() && args[1].is_int() && args[1].as_int() >= 0) {
+                int64_t base = args[0].as_int();
+                int64_t exp = args[1].as_int();
+                int64_t res = 1;
+                while (exp > 0) {
+                    if (exp & 1) res *= base;
+                    base *= base;
+                    exp >>= 1;
+                }
+                return Val::make_int(res);
+            }
+            return Val::make_float(std::pow(expect_num(name, args[0]), expect_num(name, args[1])));
+        };
+    };
+    def_builtin(env, "expt", pow_impl("expt"));
+    def_builtin(env, "**", pow_impl("**"));
 
     def_builtin(env, "sqrt", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("sqrt", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Sqrt, args[0], "sqrt");
         return Val::make_float(std::sqrt(expect_num("sqrt", args[0])));
     });
     def_builtin(env, "exp", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("exp", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Exp, args[0], "exp");
         return Val::make_float(std::exp(expect_num("exp", args[0])));
     });
     def_builtin(env, "log", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("log", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Log, args[0], "log");
         return Val::make_float(std::log(expect_num("log", args[0])));
     });
     def_builtin(env, "sin", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("sin", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Sin, args[0], "sin");
         return Val::make_float(std::sin(expect_num("sin", args[0])));
     });
     def_builtin(env, "cos", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("cos", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Cos, args[0], "cos");
         return Val::make_float(std::cos(expect_num("cos", args[0])));
     });
     def_builtin(env, "tan", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("tan", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Tan, args[0], "tan");
         return Val::make_float(std::tan(expect_num("tan", args[0])));
+    });
+    def_builtin(env, "asin", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("asin", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Asin, args[0], "asin");
+        return Val::make_float(std::asin(expect_num("asin", args[0])));
+    });
+    def_builtin(env, "acos", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("acos", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Acos, args[0], "acos");
+        return Val::make_float(std::acos(expect_num("acos", args[0])));
+    });
+    def_builtin(env, "atan", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity_range("atan", args, 1, 2);
+        if (args.size() == 1) {
+            if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Atan, args[0], "atan");
+            return Val::make_float(std::atan(expect_num("atan", args[0])));
+        }
+        if (any_tensor(args)) return tensor_binary_op(TensorBinaryOp::Atan2, args[0], args[1], "atan");
+        return Val::make_float(std::atan2(expect_num("atan", args[0]), expect_num("atan", args[1])));
+    });
+    def_builtin(env, "sinh", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("sinh", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Sinh, args[0], "sinh");
+        return Val::make_float(std::sinh(expect_num("sinh", args[0])));
+    });
+    def_builtin(env, "cosh", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("cosh", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Cosh, args[0], "cosh");
+        return Val::make_float(std::cosh(expect_num("cosh", args[0])));
+    });
+    def_builtin(env, "tanh", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("tanh", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Tanh, args[0], "tanh");
+        return Val::make_float(std::tanh(expect_num("tanh", args[0])));
     });
     def_builtin(env, "floor", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("floor", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Floor, args[0], "floor");
         if (args[0].is_int()) return args[0];
         return Val::make_int(static_cast<int64_t>(std::floor(expect_num("floor", args[0]))));
     });
     def_builtin(env, "ceiling", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("ceiling", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Ceil, args[0], "ceiling");
         if (args[0].is_int()) return args[0];
         return Val::make_int(static_cast<int64_t>(std::ceil(expect_num("ceiling", args[0]))));
     });
     def_builtin(env, "round", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("round", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Round, args[0], "round");
         if (args[0].is_int()) return args[0];
         return Val::make_int(static_cast<int64_t>(std::llround(expect_num("round", args[0]))));
+    });
+    def_builtin(env, "trunc", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("trunc", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Trunc, args[0], "trunc");
+        if (args[0].is_int()) return args[0];
+        return Val::make_int(static_cast<int64_t>(std::trunc(expect_num("trunc", args[0]))));
     });
     def_builtin(env, "exact->inexact", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("exact->inexact", args, 1);
@@ -276,10 +430,13 @@ void register_builtins(EnvObj* env) {
         return Val::make_int(static_cast<int64_t>(expect_num("inexact->exact", args[0])));
     });
 
-    // Numeric comparisons (variadic chain, per R5RS)
-    auto make_cmp = [](const char* name, auto pred) {
-        return [name, pred](const std::vector<Val>& args, EnvObj*) -> Val {
+    // Numeric & Tensor comparisons (variadic chain, per R5RS; elementwise Bool Tensor for Tensors)
+    auto make_cmp = [](const char* name, TensorBinaryOp top, auto pred) {
+        return [name, top, pred](const std::vector<Val>& args, EnvObj*) -> Val {
             check_min_arity(name, args, 2);
+            if (any_tensor(args)) {
+                return tensor_cmp_chain(top, args, name);
+            }
             for (size_t i = 0; i + 1 < args.size(); ++i) {
                 double a = expect_num(name, args[i]);
                 double b = expect_num(name, args[i + 1]);
@@ -288,11 +445,75 @@ void register_builtins(EnvObj* env) {
             return Val::make_bool(true);
         };
     };
-    def_builtin(env, "=", make_cmp("=", [](double a, double b) { return a == b; }));
-    def_builtin(env, "<", make_cmp("<", [](double a, double b) { return a < b; }));
-    def_builtin(env, ">", make_cmp(">", [](double a, double b) { return a > b; }));
-    def_builtin(env, "<=", make_cmp("<=", [](double a, double b) { return a <= b; }));
-    def_builtin(env, ">=", make_cmp(">=", [](double a, double b) { return a >= b; }));
+    def_builtin(env, "=",  make_cmp("=",  TensorBinaryOp::Eq, [](double a, double b) { return a == b; }));
+    def_builtin(env, "!=", make_cmp("!=", TensorBinaryOp::Ne, [](double a, double b) { return a != b; }));
+    def_builtin(env, "<",  make_cmp("<",  TensorBinaryOp::Lt, [](double a, double b) { return a < b; }));
+    def_builtin(env, ">",  make_cmp(">",  TensorBinaryOp::Gt, [](double a, double b) { return a > b; }));
+    def_builtin(env, "<=", make_cmp("<=", TensorBinaryOp::Le, [](double a, double b) { return a <= b; }));
+    def_builtin(env, ">=", make_cmp(">=", TensorBinaryOp::Ge, [](double a, double b) { return a >= b; }));
+
+    // Bitwise & elementwise boolean-mask operators (matching PyTorch &, |, ^, ~, <<, >>)
+    def_builtin(env, "&", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("&", args, 2);
+        if (any_tensor(args)) return tensor_reduce_op(TensorBinaryOp::BitwiseAnd, args, "&");
+        if (args[0].is_bool()) {
+            bool acc = args[0].as_bool();
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (!args[i].is_bool()) throw LispError("&: expected boolean, integer, or tensor");
+                acc = acc && args[i].as_bool();
+            }
+            return Val::make_bool(acc);
+        }
+        int64_t acc = expect_int("&", args[0]);
+        for (size_t i = 1; i < args.size(); ++i) acc &= expect_int("&", args[i]);
+        return Val::make_int(acc);
+    });
+    def_builtin(env, "|", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("|", args, 2);
+        if (any_tensor(args)) return tensor_reduce_op(TensorBinaryOp::BitwiseOr, args, "|");
+        if (args[0].is_bool()) {
+            bool acc = args[0].as_bool();
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (!args[i].is_bool()) throw LispError("|: expected boolean, integer, or tensor");
+                acc = acc || args[i].as_bool();
+            }
+            return Val::make_bool(acc);
+        }
+        int64_t acc = expect_int("|", args[0]);
+        for (size_t i = 1; i < args.size(); ++i) acc |= expect_int("|", args[i]);
+        return Val::make_int(acc);
+    });
+    def_builtin(env, "^", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_min_arity("^", args, 2);
+        if (any_tensor(args)) return tensor_reduce_op(TensorBinaryOp::BitwiseXor, args, "^");
+        if (args[0].is_bool()) {
+            bool acc = args[0].as_bool();
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (!args[i].is_bool()) throw LispError("^: expected boolean, integer, or tensor");
+                acc = (acc != args[i].as_bool());
+            }
+            return Val::make_bool(acc);
+        }
+        int64_t acc = expect_int("^", args[0]);
+        for (size_t i = 1; i < args.size(); ++i) acc ^= expect_int("^", args[i]);
+        return Val::make_int(acc);
+    });
+    def_builtin(env, "~", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("~", args, 1);
+        if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::BitwiseNot, args[0], "~");
+        if (args[0].is_bool()) return Val::make_bool(!args[0].as_bool());
+        return Val::make_int(~expect_int("~", args[0]));
+    });
+    def_builtin(env, "<<", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("<<", args, 2);
+        if (any_tensor(args)) return tensor_binary_op(TensorBinaryOp::BitwiseLshift, args[0], args[1], "<<");
+        return Val::make_int(expect_int("<<", args[0]) << expect_int("<<", args[1]));
+    });
+    def_builtin(env, ">>", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity(">>", args, 2);
+        if (any_tensor(args)) return tensor_binary_op(TensorBinaryOp::BitwiseRshift, args[0], args[1], ">>");
+        return Val::make_int(expect_int(">>", args[0]) >> expect_int(">>", args[1]));
+    });
 
     def_builtin(env, "zero?", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("zero?", args, 1);
@@ -808,8 +1029,11 @@ void register_builtins(EnvObj* env) {
     });
     def_builtin(env, "load", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
         check_arity("load", args, 1);
-        // Always evaluate loaded files into the top-level global environment so
-        // Scheme wrappers (like the search-path `load` in lib/prelude.scm) bind globals cleanly.
+        // When inside a module load (`%load-in-module`), evaluate nested `(load ...)`
+        // calls into that active module environment; otherwise evaluate into root global env.
+        if (EnvObj* active = current_load_env()) {
+            return load_file(args[0].as_string()->value(), Rc<EnvObj>::borrow(active));
+        }
         EnvObj* root = call_env ? call_env : env;
         while (root && root->parent()) root = root->parent();
         return load_file(args[0].as_string()->value(), Rc<EnvObj>::borrow(root));
@@ -1312,6 +1536,169 @@ void register_builtins(EnvObj* env) {
             out += items[i].to_display();
         }
         return make_string(std::move(out));
+    });
+
+    // ---------------- Module & Package System Builtins ----------------
+
+    def_builtin(env, "%make-module", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        if (args.empty() || args.size() > 2) {
+            throw LispError("%make-module: expects (name [file])");
+        }
+        std::string name = args[0].is_symbol() ? args[0].as_symbol()->name() : args[0].as_string()->value();
+        std::string file = (args.size() >= 2 && args[1].is_string()) ? args[1].as_string()->value() : "";
+        EnvObj* root = call_env ? call_env : env;
+        while (root && root->parent()) root = root->parent();
+        Rc<EnvObj> mod = make_rc<EnvObj>(Rc<EnvObj>::borrow(root));
+        mod->mark_as_module(name, file);
+        mod->define("__name__", make_string(name));
+        mod->define("__file__", make_string(file));
+        return Val::borrow(mod.get());
+    });
+
+    def_builtin(env, "%load-in-module", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("%load-in-module", args, 2);
+        if (!args[0].is_string() || !args[1].is_env()) {
+            throw LispError("%load-in-module: expects (path module)");
+        }
+        std::string path = args[0].as_string()->value();
+        EnvObj* mod = args[1].as_env();
+        if (mod->is_module() && mod->module_file().empty()) {
+            mod->set_module_file(path);
+            mod->define("__file__", make_string(path));
+        }
+        return load_file_in_env(path, Rc<EnvObj>::borrow(mod));
+    });
+
+    def_builtin(env, "current-module", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("current-module", args, 0);
+        EnvObj* active = current_load_env();
+        if (active && active->is_module()) {
+            return Val::borrow(active);
+        }
+        return Val::make_bool(false);
+    });
+
+    def_builtin(env, "module?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("module?", args, 1);
+        return Val::make_bool(args[0].is_env() && args[0].as_env()->is_module());
+    });
+
+    def_builtin(env, "module-name", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("module-name", args, 1);
+        if (!args[0].is_env() || !args[0].as_env()->is_module()) {
+            throw LispError("module-name: expected module");
+        }
+        return make_string(args[0].as_env()->module_name());
+    });
+
+    def_builtin(env, "module-file", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("module-file", args, 1);
+        if (!args[0].is_env() || !args[0].as_env()->is_module()) {
+            throw LispError("module-file: expected module");
+        }
+        return make_string(args[0].as_env()->module_file());
+    });
+
+    def_builtin(env, "module-has?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("module-has?", args, 2);
+        if (!args[0].is_env()) throw LispError("module-has?: expected module");
+        SymbolObj* sym = args[1].is_symbol() ? args[1].as_symbol()
+                                             : intern_symbol(args[1].as_string()->value());
+        return Val::make_bool(args[0].as_env()->find_local_slot(sym) != nullptr);
+    });
+
+    def_builtin(env, "module-ref", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) {
+            throw LispError("module-ref: expects (module sym [default])");
+        }
+        if (!args[0].is_env()) throw LispError("module-ref: expected module");
+        SymbolObj* sym = args[1].is_symbol() ? args[1].as_symbol()
+                                             : intern_symbol(args[1].as_string()->value());
+        if (Val* slot = args[0].as_env()->find_local_slot(sym)) {
+            return *slot;
+        }
+        if (args.size() == 3) return args[2];
+        throw LispError("module '" + args[0].as_env()->module_name() +
+                        "' has no attribute '" + sym->name() + "'");
+    });
+
+    def_builtin(env, "module-set!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("module-set!", args, 3);
+        if (!args[0].is_env()) throw LispError("module-set!: expected module");
+        SymbolObj* sym = args[1].is_symbol() ? args[1].as_symbol()
+                                             : intern_symbol(args[1].as_string()->value());
+        args[0].as_env()->define(sym, args[2]);
+        return args[2];
+    });
+
+    def_builtin(env, "module-bindings", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("module-bindings", args, 1);
+        if (!args[0].is_env()) throw LispError("module-bindings: expected module");
+        std::vector<SymbolObj*> syms;
+        for (const auto& kv : args[0].as_env()->bindings()) {
+            syms.push_back(kv.first);
+        }
+        std::sort(syms.begin(), syms.end(), [](SymbolObj* a, SymbolObj* b) {
+            return a->name() < b->name();
+        });
+        std::vector<Val> out;
+        out.reserve(syms.size());
+        for (SymbolObj* s : syms) out.push_back(Val::borrow(s));
+        return vec_to_list(out);
+    });
+
+    def_builtin(env, "%import-all-into-env!", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("%import-all-into-env!", args, 2);
+        if (!args[0].is_env()) throw LispError("%import-all-into-env!: expected module");
+        EnvObj* mod = args[0].as_env();
+        EnvObj* target = current_load_env();
+        if (!target) {
+            target = call_env ? call_env : env;
+            while (target && target->parent()) target = target->parent();
+        }
+        auto syms = list_to_vec(args[1], "%import-all-into-env!");
+        for (const auto& sv : syms) {
+            SymbolObj* s = sv.is_symbol() ? sv.as_symbol() : intern_symbol(sv.as_string()->value());
+            if (Val* slot = mod->find_local_slot(s)) {
+                target->define(s, *slot);
+            }
+        }
+        return Val::make_void();
+    });
+
+    def_builtin(env, "%global-symbols-with-prefix", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("%global-symbols-with-prefix", args, 1);
+        const std::string& pfx = args[0].as_string()->value();
+        EnvObj* root = call_env ? call_env : env;
+        while (root && root->parent()) root = root->parent();
+        std::vector<Val> out;
+        for (const auto& kv : root->bindings()) {
+            const std::string& nm = kv.first->name();
+            if (nm.size() > pfx.size() && nm.compare(0, pfx.size(), pfx) == 0) {
+                SymbolObj* stripped = intern_symbol(nm.substr(pfx.size()));
+                out.push_back(make_cons(Val::borrow(stripped), kv.second));
+            }
+        }
+        return vec_to_list(out);
+    });
+
+    def_builtin(env, "%read-file-forms", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("%read-file-forms", args, 1);
+        std::string path = args[0].as_string()->value();
+        std::ifstream ifs(path);
+        if (!ifs) throw LispError("%read-file-forms: cannot open " + path);
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        auto forms = read_all(oss.str(), path);
+        return vec_to_list(forms);
+    });
+
+    def_builtin(env, "canonical-path", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("canonical-path", args, 1);
+        std::error_code ec;
+        auto p = std::filesystem::weakly_canonical(args[0].as_string()->value(), ec);
+        if (ec) return args[0];
+        return make_string(p.string());
     });
 }
 

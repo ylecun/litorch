@@ -9,7 +9,8 @@ LiTorch implements a Scheme-family Lisp with strict lexical scoping, first-class
 | Construct | Syntax Examples | Notes |
 |---|---|---|
 | Comments | `; line comment`, `#| nested block |#`, `#; (ignored expr)` | Block comments nest arbitrarily |
-| Lists & Brackets | `(a b c)`, `[a b c]`, `(a . b)` | `(...)` and `[...]` are interchangeable; dotted pairs supported |
+| Lists & Slices | `(a b c)`, `(a . b)`, `[2:6, :]` | `(...)` for lists & calls; `[...]` for PyTorch/NumPy tensor slicing |
+| Curly Infix | `{(a+b)*c}`, `{W @ x + b}` | Reader sugar for `(infix "(a+b)*c")` — expands at compile time |
 | Booleans | `#t`, `#f`, `#true`, `#false` | **Only `#f` is falsy**; `0`, `'()`, and `""` are truthy (Scheme semantics) |
 | Integers | `42`, `-7`, `0xFF`, `#xFF`, `#b1010` | 64-bit signed immediate (`int64_t`) |
 | Floats | `3.14`, `-1e-5`, `+inf.0`, `-inf.0`, `+nan.0` | 64-bit IEEE-754 immediate (`double`) |
@@ -70,10 +71,17 @@ All procedures capture the **lexical environment** where they were defined, not 
 - `(while cond body...)` — Lush-style loop evaluating `body...` while `cond` is truthy (returns the last body value, or `'()` if 0 iterations).
 - `(repeat n body...)` — Lush-style counted loop evaluating `body...` `n` times (returns the last body value, or `'()` if `n <= 0`).
 
-### Quoting, Macros & Exceptions
+### Quoting, Macros, Infix Math & Exceptions
 - `(quote datum)` / `'datum`
 - `(quasiquote template)` / `` `template `` — supports nested quasiquotes, `,expr`, `,@list-expr`, and vector templates.
 - `(define-macro (name args...) body...)` — receives unevaluated syntax arguments, returns a transformed S-expression which is immediately evaluated in the caller's environment.
+- **Infix Mathematical Expressions** ([lib/infix.scm](file:///home/yann/Projects/litorch/lib/infix.scm), loaded automatically):
+  - **Curly-brace reader sugar**: `{(a+b)*c}`, `{W @ x + b}`, `{sin(x)**2 + cos(x)**2}`, `{t[1:4, :] * 2 + 1}`, `{t[(t > 0) & (t < 5)]}`, `{x.grad}`
+  - **String macro**: `(infix "(a+b)*c")` → expands at compile time to `(* (+ a b) c)`
+  - **Unquoted S-expr macro**: `(infix (a + b) * c)` or `(infix learning-rate * grad + bias)` (great for hyphenated Scheme names & nested Lisp calls)
+  - **Lisp escapes inside strings / `{...}`**: `$learning-rate` or `$(tensor-sum x)`
+  - **Inspection**: `(infix-expand "(a+b)*c")` → `'(* (+ a b) c)`
+  - Uses Python/PyTorch precedence (`=`, `or`/`and`/`not`, chained `==`/`!=`/`<`/`<=`/`>`/`>=`, `|`, `^`, `&`, `<<`/`>>`, `+`/`-`, `*`/`/`/`//`/`%`/`@`, unary `+`/`-`/`~`, right-associative `**`, postfix `f(x)` / `t[...]` / `x.m`).
 - `(try expr (catch err-sym handler-body...))` — catches any `LispError` or `std::exception` (including PyTorch errors), binding `err-sym` to the error message string.
 
 ### Proper Tail-Call Optimization (TCO)

@@ -41,7 +41,10 @@ public:
         if (c == '[') {
             return parse_bracket_slice();
         }
-        if (c == ')' || c == ']') {
+        if (c == '{') {
+            return parse_curly_infix();
+        }
+        if (c == ')' || c == ']' || c == '}') {
             error(std::string("unexpected closing delimiter '") + c + "'");
         }
         if (c == '\'') {
@@ -92,6 +95,7 @@ private:
     static bool is_delimiter(char c) {
         return std::isspace(static_cast<unsigned char>(c)) ||
                c == '(' || c == ')' || c == '[' || c == ']' ||
+               c == '{' || c == '}' ||
                c == '"' || c == ';' || c == '\'' || c == '`' || c == ',';
     }
 
@@ -305,9 +309,9 @@ private:
                 in_str = true;
             } else if (c == ';') {
                 while (i < src_.size() && src_[i] != '\n') ++i;
-            } else if (c == '(' || c == '[') {
+            } else if (c == '(' || c == '[' || c == '{') {
                 ++depth;
-            } else if (c == ')' || c == ']') {
+            } else if (c == ')' || c == ']' || c == '}') {
                 if (depth == 0) return false;
                 --depth;
             } else if (c == ',' && depth == 0) {
@@ -317,11 +321,54 @@ private:
         return false;
     }
 
+    // Parse curly-brace infix expression:
+    //   {(a+b)*c}  -> (infix "(a+b)*c")
+    //   {W @ x + b} -> (infix "W @ x + b")
+    Val parse_curly_infix() {
+        advance();  // consume '{'
+        std::string raw;
+        int depth = 1;
+        bool in_str = false;
+        bool esc = false;
+        while (!eof()) {
+            char c = advance();
+            if (in_str) {
+                raw.push_back(c);
+                if (esc) {
+                    esc = false;
+                } else if (c == '\\') {
+                    esc = true;
+                } else if (c == '"') {
+                    in_str = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                in_str = true;
+                raw.push_back(c);
+            } else if (c == '{') {
+                ++depth;
+                raw.push_back(c);
+            } else if (c == '}') {
+                --depth;
+                if (depth == 0) {
+                    return make_cons(make_symbol("infix"),
+                                     make_cons(make_string(std::move(raw)), Val::nil()));
+                }
+                raw.push_back(c);
+            } else {
+                raw.push_back(c);
+            }
+        }
+        error("unterminated '{...}' infix expression");
+    }
+
     Val parse_slice_atom() {
         if (eof()) error("unexpected end of input inside '[...]'");
         char c = peek();
         if (c == '(') return parse_list(')');
         if (c == '[') return parse_bracket_slice();
+        if (c == '{') return parse_curly_infix();
         if (c == '\'' || c == '`' || c == '"' || c == '#') return parse_expr();
         std::string tok;
         while (!eof() && !is_delimiter(peek()) && peek() != ':') {
@@ -484,9 +531,9 @@ int check_parens_balance(const std::string& source) {
             ++i;
         } else if (c == '"') {
             in_str = true;
-        } else if (c == '(' || c == '[') {
+        } else if (c == '(' || c == '[' || c == '{') {
             ++depth;
-        } else if (c == ')' || c == ']') {
+        } else if (c == ')' || c == ']' || c == '}') {
             --depth;
             if (depth < 0) return depth;
         }

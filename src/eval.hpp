@@ -14,6 +14,8 @@ Val apply_proc(const Val& proc, const std::vector<Val>& args, EnvObj* call_env);
 // Load and evaluate a Scheme source file in the given environment.
 Val eval_string(const std::string& code, Rc<EnvObj> env, const std::string& filename = "<eval>");
 Val load_file(const std::string& path, Rc<EnvObj> env);
+Val load_file_in_env(const std::string& path, Rc<EnvObj> env);
+EnvObj* current_load_env();
 
 // Forward declarations for subsystem dispatchers & registrations.
 Val ffi_call_func(FFIFuncObj* fn, const std::vector<Val>& args);
@@ -22,6 +24,15 @@ Val optimizer_dispatch(OptimizerObj* opt, const std::vector<Val>& args);
 Val instantiate_class(ClassObj* cls, const std::vector<Val>& args, EnvObj* call_env);
 Val instance_dispatch(InstanceObj* inst, const std::vector<Val>& args, EnvObj* call_env);
 Val super_dispatch(SuperObj* sup, const std::vector<Val>& args, EnvObj* call_env);
+
+// Dot-notation support (`obj.field`, `(obj.method args...)`, `(set! obj.field val)`).
+bool split_dotted_symbol(SymbolObj* sym, std::vector<SymbolObj*>& parts);
+Val dot_get(const Val& obj, SymbolObj* member, EnvObj* call_env);
+Val dot_call(const Val& obj, SymbolObj* member, const std::vector<Val>& user_args, EnvObj* call_env);
+Val dot_set(const Val& obj, SymbolObj* member, const Val& value);
+const Val& dot_get_builtin();
+const Val& dot_call_builtin();
+const Val& dot_set_builtin();
 
 void register_builtins(EnvObj* env);
 void register_ffi(EnvObj* env);

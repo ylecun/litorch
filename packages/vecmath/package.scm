@@ -1,0 +1,6 @@
+((name . "vecmath")
+ (version . "0.1.0")
+ (description . "Clean unprefixed 2D/3D vector and geometry math package for LiTorch")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

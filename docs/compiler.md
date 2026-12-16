@@ -7,7 +7,7 @@ LiTorch has a **two-tier compilation architecture** on top of its core Scheme ev
 
 ---
 
-## 1. Benchmark Comparison (`examples/bench_fib.scm` vs `examples/bench_fib.py`)
+## 1. Benchmark Comparison (`examples/core/bench_fib.scm` vs `examples/core/bench_fib.py`)
 
 | Benchmark | Result | Original Tree-Walker | Python 3.13.2 | LiTorch Bytecode VM | LiTorch `define-native` |
 |---|---|---:|---:|---:|---:|
@@ -210,6 +210,57 @@ Other character escapes: `>` → `_gt_`, `<` → `_lt_`, `*` → `_star`, `+` �
 ```
 
 *(See [lib/nnlib/data_mnist.scm](file:///home/yann/Projects/litorch/lib/nnlib/data_mnist.scm) for a real-world example loading binary MNIST IDX files directly into normalized `torch::Tensor`s via `c-inline`.)*
+
+### Backpropagating Through Custom Native Kernels (`define-native-autograd` & `autograd-function`)
+
+- **If your `define-native` body uses `torch::` tensor ops** (`v_x * v_x`, `torch::softmax(v_x, -1)`, etc.), PyTorch records them automatically — no extra wrapper is needed.
+- **If your kernel uses raw C++ pointer loops** (`tensor-data-f32`, `aref`/`aset!`), use either:
+  1. **`define-native-autograd`** — compiles both forward and backward into a single zero-overhead C++17 `torch::autograd::Function<T>` struct (no Scheme callback overhead during backprop):
+     ```scheme
+     (define-native-autograd (native-cube (x tensor) -> tensor)
+       "Compute x^3 with custom C++ forward and backward loops."
+       ;; Optional (save x out ...); defaults to saving all tensor inputs.
+       ;; Scalar parameters are always saved and re-bound in backward automatically.
+       (forward
+         (let* ((xc  (tensor-contiguous x))
+                (n   (tensor-numel xc))
+                (out (tensor-empty-like xc))
+                (px  (tensor-data-f32 xc))
+                (po  (tensor-data-f32 out)))
+           (for (i 0 n)
+             (let ((v (aref px i)))
+               (aset! po i (* v v v))))
+           out))
+       (backward (grad-out)
+         (let* ((xc (tensor-contiguous x))
+                (gc (tensor-contiguous grad-out))
+                (n  (tensor-numel xc))
+                (gx (tensor-empty-like xc))
+                (px (tensor-data-f32 xc))
+                (pg (tensor-data-f32 gc))
+                (po (tensor-data-f32 gx)))
+           (for (i 0 n)
+             (let ((v (aref px i)))
+               (aset! po i (* (aref pg i) (float32 3.0) v v))))
+           gx))) ;; For multiple tensor inputs, return `(grads ga gb ...)`
+     ```
+     Helper intrinsics available inside `define-native` / `define-native-autograd`: `tensor-contiguous`, `tensor-empty-like`, `tensor-zeros-like`, `tensor-ones-like`, `grads`, and `(no-grad-tensor)`.
+  2. **`(autograd-function forward-fn backward-fn)`** — PyTorch `torch.autograd.Function` bridge that connects **any** Scheme closures or existing `define-native` forward/backward kernels:
+     ```scheme
+     (define my-op
+       (autograd-function
+         (lambda (ctx x y alpha)
+           (autograd-save! ctx x y)
+           (dict-set! ctx 'alpha alpha)
+           (my-native-fwd x y alpha))
+         (lambda (ctx grad-out)
+           (let* ((sv (autograd-saved ctx))
+                  (x (car sv)) (y (cadr sv))
+                  (alpha (dict-ref ctx 'alpha)))
+             (list (my-native-bwd-x grad-out x y alpha)
+                   (my-native-bwd-y grad-out x y alpha)
+                   #f)))))
+     ```
 
 ### Inspecting Generated C++ & Configuration
 - `(c-source fn-name)` — prints the exact generated C++17 source code for `fn-name` (handy for verifying `v_...` variable names and headers).

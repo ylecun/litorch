@@ -125,7 +125,7 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
 }
 ```
 
-Compile as a shared library (see [examples/cpp_ext_sample.cpp](file:///home/yann/Projects/litorch/examples/cpp_ext_sample.cpp) and [Makefile](file:///home/yann/Projects/litorch/Makefile)):
+Compile as a shared library (see [examples/core/cpp_ext_sample.cpp](file:///home/yann/Projects/litorch/examples/core/cpp_ext_sample.cpp) and [Makefile](file:///home/yann/Projects/litorch/Makefile)):
 ```bash
 g++ -std=c++17 -O2 -fPIC -shared -Isrc -Iinclude \
     -isystem $TORCH_PREFIX/include -isystem $TORCH_PREFIX/include/torch/csrc/api/include \

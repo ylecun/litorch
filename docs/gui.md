@@ -26,6 +26,7 @@ While the interactive GNU Readline REPL waits for your next keystroke at `litorc
 ```text
 Application
 Timer
+Image (alias: Sprite)
 Layout
  ├── VBox
  ├── HBox
@@ -103,11 +104,28 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
   - `(c 'draw-polyline '((x0 y0) (x1 y1) ...) [color] [line-width])`
   - `(c 'draw-polygon '((x0 y0) (x1 y1) (x2 y2) ...) [fill-color] [stroke-color] [line-width])`
 - **PyTorch `Tensor` Display**:
-  - `(c 'set-tensor! tensor [auto-scale?])`
-  - Accepts `[H, W]` grayscale, `[H, W, 1]`, `[H, W, 3]` RGB, `[H, W, 4]` RGBA, or PyTorch CHW `[1, H, W]` / `[3, H, W]`.
+  - `(c 'set-tensor! tensor [auto-scale?])` — replaces the full canvas buffer.
+  - `(c 'draw-tensor tensor x y [w h] [auto-scale?] [angle-deg] [opacity] [smooth?])` — composites a PyTorch `Tensor` (with alpha if 4-channel RGBA) onto a region of the canvas.
+  - Accepts `[H, W]` grayscale, `[H, W, 1]`, `[H, W, 3]` RGB, `[H, W, 4]` RGBA, or PyTorch CHW `[1, H, W]` / `[3, H, W]` / `[4, H, W]`.
   - Handles `uint8` (`0..255`) or float tensors (`0..1`, or min-max normalized when `auto-scale?` is `#t`).
+- **Images & Sprites (Alpha-Blended Blitting)**:
+  - `(c 'draw-image img x y [w h] [angle-deg] [opacity] [smooth?])` — paints an `Image`/`Sprite` at `(x, y)` with optional scaling, rotation around its center, opacity (`0.0..1.0`), and smoothing (`#f` for crisp pixel art).
+  - `(c 'draw-sprite sheet sx sy sw sh dx dy [dw dh] [angle-deg] [opacity] [smooth?])` — blits a sub-rectangle `(sx, sy, sw, sh)` from a sprite sheet `Image` onto `(dx, dy)`.
+  - `(c '->image)` — returns a snapshot `Image` of the current canvas.
 - Export:
   - `(c 'save! "out.png")` → `#t` on success.
+
+### `Image` / `Sprite` (Offscreen RGBA8888 Buffers & Sprite Sheets)
+`Sprite` is an alias for `Image`.
+- Constructors:
+  - `(Image "ship.png")` — load PNG / JPG / BMP / GIF / WebP (preserving alpha).
+  - `(Image tensor [auto-scale?])` — create from a PyTorch `Tensor`.
+  - `(Image width height [fill-color])` — blank offscreen sprite buffer (default transparent).
+- Inspection & I/O: `(img 'width)`, `(img 'height)`, `(img 'size)`, `(img '->tensor)` (`[H, W, 4]` `uint8` Tensor), `(img 'save! "out.png")`.
+- Non-mutating transforms (return a new `Image`):
+  - `(img 'crop x y w h)`, `(img 'scale w h [smooth?])`, `(img 'flip [horiz?] [vert?])`, `(img 'rotate angle-deg [smooth?])`.
+- Procedural drawing directly onto an offscreen sprite:
+  - `(img 'clear [color])`, `(img 'draw-line ...)`, `(img 'draw-rect ...)`, `(img 'draw-circle ...)`, `(img 'draw-polygon ...)`, `(img 'draw-text ...)`, `(img 'draw-image other x y ...)`.
 - Input events (coordinates automatically scaled to backing image space; auto-repeat key events filtered out for smooth arcade controls):
   - `(c 'on-mouse-press (lambda (x y button) ...))`
   - `(c 'on-mouse-move (lambda (x y buttons) ...))`
@@ -127,32 +145,43 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
 
 ## 3. Included GUI Examples
 
-1. **PyTorch Live Tensor Wave Visualizer** ([examples/gui_tensor_demo.scm](file:///home/yann/Projects/litorch/examples/gui_tensor_demo.scm)):
-   Computes a 2D interference wave field on `libtorch`, renders the RGB `[160, 160, 3]` tensor onto a `Canvas` at 30 FPS, plots a 1D slice on `PlotCanvas`, and exposes live controls.
+1. **Qt 6 Widgets, Timed Drawings & Callbacks Showcase** ([examples/graphics/qt_widgets_demo.scm](file:///home/yann/Projects/litorch/examples/graphics/qt_widgets_demo.scm)):
+   Showcases all standard widgets and layouts (`VBox`, `HBox`, `Grid`, `ComboBox`, `LineEdit`, `Slider`, `SpinBox`, `CheckBox`, `ProgressBar`, `Button`, read-only `TextEdit` event log, modal `message-box`), 30 FPS `Timer`-driven 2D vector drawing on `Canvas` (Harmonic Orbit, Lissajous Curve, Bouncing Particles), live scrolling `PlotCanvas`, and Scheme closure callbacks (`on-click`, `on-change`, `on-return`, `on-toggle`, `on-timeout`, `on-mouse-press`/`move`/`release`, `on-key-press`).
    ```bash
-   ./litorch examples/gui_tensor_demo.scm --run
+   ./litorch examples/graphics/qt_widgets_demo.scm
+   ```
+   Or load interactively inside the REPL without blocking:
+   ```scheme
+   litorch> (load "examples/graphics/qt_widgets_demo.scm")
+   litorch> (win 'log! "Hello from REPL!")
    ```
 
-2. **Lunar Lander Arcade Game** ([examples/lunar_lander.scm](file:///home/yann/Projects/litorch/examples/lunar_lander.scm)):
+2. **PyTorch Live Tensor Wave Visualizer** ([examples/graphics/gui_tensor_demo.scm](file:///home/yann/Projects/litorch/examples/graphics/gui_tensor_demo.scm)):
+   Computes a 2D interference wave field on `libtorch`, renders the RGB `[160, 160, 3]` tensor onto a `Canvas` at 30 FPS, plots a 1D slice on `PlotCanvas`, and exposes live controls.
+   ```bash
+   ./litorch examples/graphics/gui_tensor_demo.scm --run
+   ```
+
+3. **Lunar Lander Arcade Game** ([examples/games/lunar_lander.scm](file:///home/yann/Projects/litorch/examples/games/lunar_lander.scm)):
    Complete OOP game (`Particle`, `Terrain`, `Lander`, `LunarLanderGame`) with 60 FPS flight physics, procedural lunar terrain & blinking `LZ-1` pad, exhaust/crash particle system, keyboard controls (`Up`/`W`/`Space`, `Left`/`A`, `Right`/`D`, `R`, `P`, `G`), and an optional PD Autopilot.
    ```bash
-   ./litorch examples/lunar_lander.scm --run
+   ./litorch examples/games/lunar_lander.scm --run
    ```
    Or launch live from the REPL and tweak gravity or autopilot interactively:
    ```scheme
-   litorch> (load "examples/lunar_lander.scm")
+   litorch> (load "examples/games/lunar_lander.scm")
    litorch> (game 'set-gravity! 18.0)
    litorch> (game 'set-autopilot! #t)
    ```
 
-3. **LeNet-5 MNIST Live Trainer & Hyperparameter Dashboard** ([examples/lenet_mnist_gui.scm](file:///home/yann/Projects/litorch/examples/lenet_mnist_gui.scm)):
+4. **LeNet-5 MNIST Live Trainer & Hyperparameter Dashboard** ([examples/neural/lenet_mnist_gui.scm](file:///home/yann/Projects/litorch/examples/neural/lenet_mnist_gui.scm)):
    Trains a LeNet-5 convolutional neural network on real MNIST (using a `define-native-module` C++17 IDX binary loader and tensor visualization kernels), with dual Train/Test Loss & Accuracy curves, a 10-digit live prediction grid, Conv1 5×5 filter heatmaps, an interactive mouse digit drawing pad with live softmax probabilities, and live hyperparameter controls (Optimizer `Adam`/`AdamW`/`SGD`, Learning Rate, Weight Decay, SGD Momentum, Batch Size, Activation, Pooling, Dropout).
    ```bash
-   ./litorch examples/lenet_mnist_gui.scm --run
+   ./litorch examples/neural/lenet_mnist_gui.scm --run
    ```
    Or load live inside the REPL:
    ```scheme
-   litorch> (load "examples/lenet_mnist_gui.scm")
+   litorch> (load "examples/neural/lenet_mnist_gui.scm")
    litorch> (dash 'start!)
    litorch> (dash 'set-lr! 0.0005)
    litorch> (dash 'set-optimizer! "SGD")

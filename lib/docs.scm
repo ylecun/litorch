@@ -50,8 +50,82 @@
   REPL event hook so windows stay live and clickable while you type!
   Classes: Application, Window, Widget, VBox, HBox, Grid, Label, Button,
            LineEdit, TextEdit, CheckBox, Slider, SpinBox, ProgressBar,
-           ComboBox, Canvas, PlotCanvas, Timer.
-  Try: (load \"lib/gui.scm\") then (help Window) or (help Canvas)")
+           ComboBox, Canvas, PlotCanvas, Image, Sprite, Timer.
+  Try: (load \"lib/gui.scm\") then (help Window), (help Canvas), or (help Sprite)")
+
+(set-doc! 'gl3d
+  "LiTorch 3D Graphics Library (lib/gl3d.scm + build/liblitorch_gl3d.so):
+  Load via `(import \"gl3d\")`. Hardware-accelerated Qt 6 QOpenGLWidget + OpenGL 3.3 Core.
+  Viewport Class:  Scene3D (inherits Widget; mouse Orbit/Pan/Zoom, Blinn-Phong & custom GLSL,
+                   add-mesh!, add-surface!, add-points!, add-lines!, add-grid!, add-axes!,
+                   update-vertices!, set-transform!, set-matrix!, set-texture!, set-shader!,
+                   set-uniform!, set-wireframe!, ->tensor, save!)
+  Meshes & .obj:   mesh-cube, mesh-plane, mesh-sphere, mesh-cylinder, mesh-torus,
+                   mesh-surface, mesh-load-obj, mesh-grid, mesh-axes, gl3d-colormap
+  Transforms:      mat4-identity, mat4-translate, mat4-scale, mat4-rotate-x/y/z, mat4-mul")
+
+(set-doc! 'mujoco
+  "LiTorch MuJoCo Physics & Robotics Interface (lib/mujoco.scm + build/liblitorch_mujoco.so):
+  Load via `(import \"mujoco\")`. Install SDK via `./scripts/setup_mujoco.sh`.
+  Classes:         MjModel (MJCF/URDF/.mjb/inline XML loading, info, names, ctrl-range, geoms),
+                   MjSim (reset!, step!, forward!, inverse!, qpos/qvel/ctrl/sensordata tensors,
+                          xpos/xmat/site-pos/body-pos, jac-body, jac-site, mass-matrix,
+                          qfrc-bias, contacts, transition-fd for LQR, get-state/set-state!),
+                   MjViewer (Qt 6 + OpenGL 3.3 Core 3D renderer: sync!, set-orbit!, ->tensor, save!)")
+
+(set-doc! 'image
+  "LiTorch Tensor Image Processing Library (lib/image.scm):
+  Load via `(import \"image\")`. Works uniformly on [H,W], [C,H,W], and [N,C,H,W] tensors on CPU/XPU.
+  I/O & Display:   img-load, img-save!, img-show, img-make-grid, img-to-float, img-to-uint8
+  Color Spaces:    img-rgb->gray, img-gray->rgb, img-rgba->rgb, img-rgb->hsv, img-hsv->rgb, img-rgb->yuv, img-yuv->rgb, img-rgb->lab
+  Tone & Hist:     img-brightness, img-contrast, img-gamma, img-saturation, img-hue, img-equalize, img-otsu-threshold
+  Geometric/Warp:  img-resize, img-crop, img-pad, img-hflip, img-vflip, img-rot90, img-rotate, img-affine, img-warp-perspective
+  Filtering:       img-convolve, img-gaussian-blur, img-box-blur, img-sharpen, img-unsharp-mask, img-median-blur, img-bilateral-filter
+  Edges/Features:  img-sobel, img-scharr, img-laplacian, img-dog, img-canny, img-harris-corners, img-gaussian-pyramid
+  Morphology:      img-dilate, img-erode, img-open, img-close, img-morph-gradient, img-tophat, img-blackhat
+  Frequency (FFT): img-fft2, img-ifft2, img-fft-magnitude, img-fft-lowpass, img-fft-highpass, img-fft-bandpass
+  Metrics/Noise:   img-mse, img-psnr, img-ssim, img-add-gaussian-noise, img-add-salt-pepper-noise")
+
+(set-doc! 'audio
+  "LiTorch Audio & Speech DSP Library (lib/audio.scm):
+  Load via `(import \"audio\")`.
+  I/O & Synth:     audio-load, audio-save!, audio-play, audio-sine, audio-chirp, audio-sawtooth, audio-pulse-train, audio-resample
+  Filters:         audio-lfilter, audio-filtfilt, audio-fir-lowpass/highpass/bandpass, audio-fir-filter, audio-biquad-*, audio-lowpass/highpass/bandpass/notch/peaking-eq, audio-freqz
+  Transforms:      audio-stft, audio-istft, audio-mel-spectrogram, audio-mfcc, audio-cqt-time (Time-Domain CQT), audio-icqt-time
+  Cepstrum:        audio-real-cepstrum, audio-power-cepstrum, audio-complex-cepstrum, audio-cepstral-lifter, audio-cepstral-envelope, audio-cepstral-pitch
+  LPC:             audio-autocorr, audio-lpc, audio-lpc-residual, audio-lpc-synthesize, audio-lpc-spectrum, audio-lpc-formants
+  Pitch & PSOLA:   audio-yin-pitch, audio-pitch-track, audio-pitch-marks, audio-psola, audio-phase-vocoder, audio-time-stretch, audio-pitch-shift
+  Effects:         audio-delay, audio-reverb, audio-compressor")
+
+(set-doc! 'music
+  "LiTorch Linux Music Systems Interface (lib/music.scm + build/liblitorch_music.so):
+  Load via `(import \"music\")`. Uses ALSA PCM (PipeWire-compatible) & ALSA Sequencer MIDI.
+  Discovery:       music-audio-devices, music-midi-ports, music-print-devices, music-find-midi-port
+  Audio Streams:   AudioOut (sync or async ring-buffer), AudioIn (capture to PyTorch Tensor)
+  MIDI Ports:      MidiPort, MidiOut, MidiIn (note-on!/off!, cc!, pitch-bend!, sysex!, poll, read, connect-to!/from!)
+  Theory & Synth:  midi->hz, hz->midi, note->midi, midi->note, music-scale, music-chord, PolySynth")
+
+(set-doc! 'modular
+  "LiTorch Differentiable Eurorack Modular Synthesizer (lib/modular.scm + lib/modular_dsp.scm):
+  Load via `(import \"modular\")`. End-to-end differentiable via PyTorch Autograd & C++17 BPTT kernels.
+  Patchbay:        Rack (add!, patch!, unpatch!, parameters, zero-grad!, reset!, render, render-out, print-patch, play!)
+  Sources:         VCO, SuperSaw, NoiseGen, KarplusStrong
+  Mod/Shapers:     RingMod, VCA, Mixer, Wavefolder, Crossfader
+  Filters (BPTT):  SVF (lp/bp/hp/notch), LadderFilter (24dB Moog), OnePoleFilter, CombFilter
+  Envelopes/LFO:   LFO, ADSR, SlewLimiter
+  CV Processors:   Quantizer (STE), SampleAndHold (BPTT), Attenuverter, Clock, StepSequencer, MidiToCV
+  Effects:         DelayFX, ChorusFX, OverdriveFX, ReverbFX
+  Utilities:       midi->voct, voct->hz, hz->voct, eurorack-param, multi-scale-stft-loss")
+
+(set-doc! 'jepa
+  "LiTorch Causal Temporal JEPA (CTP-JEPA) Hierarchy (lib/nnlib/jepa.scm):
+  Loaded automatically with `(load \"lib/nnlib/nnlib.scm\")`.
+  Encoders:        JEPAEncoder, MLPEncoder, Conv2DEncoder, PatchViTEncoder
+  Predictors:      CausalPredictor, CausalTransformerPredictor, CausalGRUPredictor, CausalConvPredictor
+  World Models:    CTPJEPA (inherits EBM), ActionConditionedCTPJepa (plan, plan-cem),
+                   LatentCTPJepa (infer-latents), HierarchicalCTPJepa (multi-timescale H-JEPA)
+  Losses & EMA:    jepa-prediction-loss, vicreg-variance-loss, vicreg-covariance-loss,
+                   vicreg-loss, sigreg-loss, ema-copy!, ema-update!, cosine-ema-momentum")
 
 (set-doc! 'gc
   "LiTorch Reference-Counted Garbage Collector:
@@ -330,9 +404,33 @@ When 'dtype is omitted, infers: all bools -> 'bool, all ints -> 'int64, any floa
 Supported dtypes: 'float32 ('float/'f32), 'float64 ('double/'f64), 'float16 ('half/'f16),
   'bfloat16 ('bf16), 'int8 ('i8), 'uint8 ('u8/'byte), 'int16 ('i16/'short),
   'int32 ('i32/'int), 'int64 ('i64/'long), 'bool, 'complex64 ('c64), 'complex128 ('c128).
-Supports functional calls (tensor-matmul a b), OOP dispatch (a 'matmul b), and PyTorch/NumPy
+Supports standard PyTorch-semantics operators (+ - * / @ // % ** = != < <= > >= & | ^ ~ << >>
+and abs/min/max/expt/sqrt/exp/log/sin/cos/tan/asin/acos/atan/sinh/cosh/tanh/floor/ceiling/round/trunc),
+functional calls (tensor-matmul a b), OOP dispatch (a 'matmul b), and PyTorch/NumPy
 bracket slicing (a [2:6, :]) / assignment (a [2:6, :] val).
 Call (t 'methods) to list all Tensor methods, or (help tensor to) for a specific method.")
+(set-doc! '@
+  "(@ A B [C ...]) — PyTorch matrix multiplication (`torch::matmul`) with broadcasting; chains left-to-right.")
+(set-doc! '//
+  "(// a b ...) — Python/PyTorch floor division (rounds toward -infinity). Works on scalars and Tensors.")
+(set-doc! '%
+  "(% a b) — Python/PyTorch modulo (result takes sign of divisor; `torch::remainder` on Tensors).")
+(set-doc! '**
+  "(** a b) — Exponentiation (`expt` / `torch::pow`). Works on scalars and Tensors (scalar-left or scalar-right).")
+(set-doc! '!=
+  "(!= a b ...) — Not-equal comparison (returns Bool Tensor via `torch::ne` when any operand is a Tensor).")
+(set-doc! '&
+  "(& a b ...) — Bitwise/boolean-mask AND (`torch::bitwise_and` on Tensors, `&` on ints, `&&` on bools).")
+(set-doc! '|
+  "(| a b ...) — Bitwise/boolean-mask OR (`torch::bitwise_or` on Tensors, `|` on ints, `||` on bools).")
+(set-doc! '^
+  "(^ a b ...) — Bitwise/boolean-mask XOR (`torch::bitwise_xor` on Tensors, `^` on ints, XOR on bools).")
+(set-doc! '~
+  "(~ x) — Bitwise/boolean-mask NOT (`torch::bitwise_not` on Tensors, `~` on ints, `!` on bools).")
+(set-doc! '<<
+  "(<< a b) — Bitwise left shift (`torch::bitwise_left_shift` on Tensors, `<<` on ints).")
+(set-doc! '>>
+  "(>> a b) — Bitwise right shift (`torch::bitwise_right_shift` on Tensors, `>>` on ints).")
 (set-doc! 'tensor-zeros "(tensor-zeros shape ['dtype dt] ['device dev] ['requires-grad bool]) — All-zero tensor.")
 (set-doc! 'tensor-ones "(tensor-ones shape [opts...]) — All-one tensor.")
 (set-doc! 'tensor-full "(tensor-full shape val [opts...]) — Tensor filled with scalar val.")
@@ -373,6 +471,15 @@ Supported dtypes: 'float32 ('float/'f32), 'float64 ('double/'f64), 'float16 ('ha
 (set-doc! 'autograd-grad
   "(autograd-grad outputs inputs [grad-outputs] [retain-graph?] [create-graph?])
 Compute gradients of outputs w.r.t. inputs (supports higher-order derivatives with create-graph? #t).")
+(set-doc! 'autograd-function
+  "(autograd-function forward-fn backward-fn)
+Create a custom differentiable PyTorch autograd.Function callable from Scheme closures or define-native kernels.
+  forward-fn:  (lambda (ctx arg1 ...) ...) -> Tensor or list of Tensors
+  backward-fn: (lambda (ctx grad-out ...) ...) -> grad Tensor (for 1 tensor input) or list of grads (#f/() for non-tensor args)
+Use (autograd-save! ctx t1 ...) / (autograd-saved ctx) for PyTorch version-checked saved tensors,
+and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
+(set-doc! 'autograd-save! "(autograd-save! ctx t1 t2 ...) — Save tensors in an autograd-function forward pass via PyTorch save_for_backward.")
+(set-doc! 'autograd-saved "(autograd-saved ctx) — Retrieve list of tensors saved by autograd-save! during backward.")
 (set-doc! 'with-no-grad "(with-no-grad thunk) — Run thunk inside torch::NoGradGuard (see also macro no-grad).")
 (set-doc! 'with-enable-grad "(with-enable-grad thunk) — Run thunk with PyTorch autograd explicitly enabled (see also macro enable-grad).")
 (set-doc! 'linalg-solve "(linalg-solve A B) — Solve linear system AX = B.")
@@ -387,6 +494,27 @@ Compute gradients of outputs w.r.t. inputs (supports higher-order derivatives wi
 (set-doc! 'nn-max-pool3d "(nn-max-pool3d input kernel [stride] [padding]) — 3D max pooling.")
 (set-doc! 'nn-avg-pool3d "(nn-avg-pool3d input kernel [stride] [padding]) — 3D average pooling.")
 (set-doc! 'nn-group-norm "(nn-group-norm input num-groups [weight] [bias] [eps]) — Group normalization.")
+(set-doc! 'faiss
+  "LiTorch Meta FAISS Vector Similarity Search & Clustering Library (lib/faiss.scm):
+  Load via `(import \"faiss\")` (build with `./scripts/setup_faiss.sh` or `make faiss`).
+  Indexes:     FaissIndex (universal index_factory + 'load/'save!), FaissFlatL2, FaissFlatIP,
+               FaissFlatCosine, FaissIVFFlat, FaissIVFPQ, FaissHNSW, FaissIDMap
+  Clustering:  FaissKMeans, faiss-kmeans
+  Utilities:   faiss-knn, faiss-pairwise-distances, faiss-normalize-l2!, faiss-recall@k,
+               faiss-version, faiss-num-threads, faiss-set-num-threads!
+  Try: (import \"faiss\") then (help FaissIndex), (help FaissHNSW), or (help FaissKMeans)")
+
+(set-doc! 'optim
+  "LiTorch Numerical Optimization Library (lib/optim.scm):
+  Load via `(import \"optim\")`.
+  Unified Driver:   minimize (supports autograd or explicit 'grad)
+  Linear Solver:    linear-cg (dense SPD matrix or matrix-free matvec closure)
+  Line Searches:    line-search-strong-wolfe (bracket + cubic zoom), line-search-armijo
+  Conjugate Grad:   PolakRibiereCG, FletcherReevesCG, HestenesStiefelCG, DaiYuanCG, HagerZhangCG, NonlinearCG
+  Quasi-Newton:     BFGS, LBFGS (Two-Loop Recursion), NewtonCG (Pearlmutter HVP)
+  First-Order/DFO:  GradientDescent, BarzilaiBorwein, NelderMead
+  Try: (import \"optim\") then (help minimize), (help LBFGS), (help BFGS), or (help PolakRibiereCG)")
+
 (set-doc! 'nnlib
   "LiTorch Standard Deep Learning Module Library (lib/nnlib/):
   Load via `(load \"lib/nnlib/nnlib.scm\")`.
@@ -398,12 +526,23 @@ Compute gradients of outputs w.r.t. inputs (supports higher-order derivatives wi
   Attention & Transformers: MultiHeadAttention, CausalSelfAttention, MLP, SwiGLUMLP,
                             TransformerBlock, TransformerEncoderBlock
   Tokenizers: Tokenizer, CharTokenizer, WordTokenizer
-  Models & Train Utils: LeNet5, ResBlock2d, GPT (GPT2), DataLoader, Trainer,
-                        CosineLRScheduler, clip-grad-norm!, classification-accuracy, evaluate-classifier
-  Energy-Based Models:  EBM, LatentEBM, JointEmbeddingEBM,
-                        ebm-energy-loss, ebm-perceptron-loss, ebm-hinge-loss,
-                        ebm-log-loss, ebm-contrastive-loss, ebm-nll-loss, ebm-cd-loss
-  Try: (import \"nnlib\") then (help EBM), (help Trainer), (help GPT), or (help Conv3D)")
+  Standard Models:      LeNet5, ResBlock2d, Bottleneck2d, ResNet (ResNet18/34/50/101),
+                        ResNeXt (ResNeXt50/101), ConvNeXt (ConvNeXtTiny/Small/Base),
+                        ViT (ViTTiny/Small/Base), MobileNetV2, VGG (VGG11/16), UNet, MLPMixer, GPT (GPT2)
+  Training Utilities:   DataLoader, Trainer, CosineLRScheduler, clip-grad-norm!,
+                        classification-accuracy, evaluate-classifier,
+                        ImageNetLoader (lib/nnlib/data_imagenet.scm)
+  Energy-Based Models:  EBM, FunctionalEBM, MSECost, L1Cost, CosineCost, CrossEntropyCost,
+                        RegressorEBM, JointEmbeddingEBM, SiameseEBM, MLPEBM, BilinearEBM, SumEBM,
+                        MinEBM, FreeEnergyEBM,
+                        Inferencer, GDInfer, AdamInfer, LangevinInfer, DiscreteInfer, CEMInfer,
+                        EBMLoss, DirectEnergyLoss, PerceptronLoss, HingeLoss, LogLoss,
+                        ContrastiveLoss, GibbsNLLLoss, ContrastiveDivergenceLoss
+  Associative Memory:   AssociativeMemory (KeyValueMemory), mem-similarity-dense,
+                        mem-similarity-batched, mem-normalize, mem-sparsemax, mem-entmax15
+  Hugging Face Hub:     hf-load-pretrained, hf-download, hf-list-pretrained, hf-preproc-stats,
+                        hf-renormalize-from-imagenet, safetensors-load, safetensors-keys
+  Try: (import \"nnlib\") then (help AssociativeMemory), (help EBM), (help Trainer), or (help GPT)")
 (set-doc! 'nn-scaled-dot-product-attention
   "(nn-scaled-dot-product-attention q k v [attn-mask] [is-causal?]) — Transformer SDPA.")
 (set-doc! 'nn-mse-loss "(nn-mse-loss input target) — Mean squared error loss.")
@@ -480,3 +619,57 @@ Compute gradients of outputs w.r.t. inputs (supports higher-order derivatives wi
   "(remote-ready? conn [timeout-ms=0]) — Non-blocking poll check for an incoming RPC reply.")
 (set-doc! 'remote-recv!
   "(remote-recv! conn) — Receive and decode the next RPC reply (re-throws remote errors locally).")
+
+(set-doc! 'opencsg
+  "OpenCSG Programmatic 3D Solid Modeling (`lib/opencsg.scm`, backed by OpenCSG 1.8.2 + Qt 6):
+  Load via `(import \"opencsg\")` (requires `bash scripts/setup_opencsg.sh && make opencsg`).
+  Primitives: csg-cube, csg-sphere, csg-cylinder, csg-cone, csg-prism, csg-torus,
+              csg-polyhedron, csg-extrude-linear, csg-extrude-rotate.
+  Booleans:   csg-union (csg+), csg-difference (csg-), csg-intersection (csg&),
+              csg-compile-dnf (exact De Morgan DNF normalizer).
+  Transforms: csg-translate, csg-rotate, csg-scale, csg-mirror, csg-matrix,
+              csg-color, csg-polar-array, csg-linear-array.
+  Viewer/IO:  CSGViewer (Widget subclass with Orbit/Pan/Zoom, `set-solid!`, `set-algorithm!`,
+              `raycast`, `->tensor`, `save!`, `export-stl!`), `csg-show`, `opencsg-version`.
+  See docs/opencsg.md and examples/graphics/opencsg_demo.scm.")
+
+(set-doc! 'cgal
+  "CGAL 6.x Exact Computational Geometry & B-Rep Solid Modeling (`lib/cgal.scm`):
+  Load via `(import \"cgal\")` (requires `bash scripts/setup_cgal.sh && make cgal`).
+  Class:      CGALMesh (exact Surface_mesh with `union`, `difference`, `intersection`, `clip`,
+              `hull`, `minkowski`, `remesh`, `simplify`, `smooth`, `subdivide`, `fill-holes`,
+              `split-components`, `stats`, `volume`, `area`, `centroid`, `inertia`,
+              `sdf`, `inside?`, `raycast`, `->tensors`, `->csg`, `save!`).
+  Primitives: cgal-cube, cgal-sphere, cgal-cylinder, cgal-cone, cgal-prism, cgal-torus,
+              cgal-extrude-linear, cgal-extrude-rotate, cgal-load.
+  Operators:  cgal+ / cgal- / cgal&, cgal-hull, cgal-minkowski, cgal-poly2d-offset,
+              cgal-polar-array, cgal-linear-array, csg->cgal (bridge from lib/opencsg.scm),
+              cgal-show, cgal-version.
+  See docs/cgal.md and examples/graphics/cgal_demo.scm.")
+
+(set-doc! 'video
+  "V4L2 Live Camera & FFmpeg Video I/O (`lib/video.scm`):
+  Load via `(import \"video\")` (requires `bash scripts/setup_ffmpeg.sh && make video`).
+  Classes:    Camera (V4L2 DMA capture: `grab`, `grab-with-meta`, `controls`, `set-control!`,
+                      `info`, `close!`),
+              VideoReader (FFmpeg file/RTSP reader: `read`, `read-batch`, `seek!`, `info`, `close!`),
+              VideoWriter (FFmpeg MP4/MKV encoder: `write!`, `write-batch!`, `close!`).
+  Helpers:    camera-list, camera-formats, video-open, video-read-all, video-write-tensor,
+              video-capabilities, ffmpeg-version.
+  See docs/video.md and examples/graphics/video_camera_demo.scm.")
+
+(set-doc! 'packages
+  "LiTorch Python-Style Module & Package System (`lib/pkg.scm` & standalone `./lipip`):
+  Namespaced Imports:
+    (import \"nnlib\" as 'nn)          ; isolated module namespace (`nn.Linear`, `nn.linear`, `nn.relu`, ...)
+    (import \"optim\" as opt)          ; unquoted alias also works
+    (from-import \"nnlib\" Linear (ReLU as Act))
+    (from-import \"nnlib\" *)          ; import all public exports
+    (export sym1 sym2 ...)             ; optional explicit exports inside a module
+    (module-dir nn) / (reload-module! nn) / (help nn) / :p nn
+  Package Manager (inside LiTorch & via `./lipip`):
+    (install-package \"vecmath\")      ; install from registry, GitHub (`gh:u/r`), Git URL, tarball, or local dir
+    (install-package \"./pkg\" 'editable? #t)
+    (uninstall-package \"vecmath\")
+    (list-packages) / (search-packages \"query\") / (package-info \"nnlib\") / (create-package! \"name\")
+  See docs/packages.md.")

@@ -1,0 +1,670 @@
+;; ============================================================================
+;; lib/nnlib/hub.scm — Native Safetensors Reader & Hugging Face Model Hub Loader
+;; ============================================================================
+;;
+;; Loads pre-trained `.safetensors` checkpoints directly from Hugging Face Hub
+;; (e.g. `timm/resnet18.a1_in1k`, `timm/convnext_tiny.fb_in22k_ft_in1k`,
+;; `timm/vit_tiny_patch16_224.augreg_in21k_ft_in1k`, ...) into LiTorch's built-in
+;; `nnlib` vision architectures — using a zero-dependency C++17 `.safetensors`
+;; reader!
+;;
+;; Quick start:
+;;   (import "nnlib")
+;;   (define net (hf-load-pretrained 'resnet18 'device 'xpu))
+;;   (define cnx (hf-load-pretrained 'convnext-tiny 'device 'xpu))
+;;   (define vit (hf-load-pretrained 'vit-tiny 'device 'xpu))
+;;
+;;   ;; Or load any .safetensors file directly into a Scheme dict of tensors:
+;;   (define sd (safetensors-load "/path/to/model.safetensors"))
+
+;; ==================== Native C++17 Safetensors Reader ====================
+
+(define-native-module
+  ((%st-open-and-keys (path string) -> string)
+   "Internal C++17 safetensors header parser: opens file, caches header metadata, returns handle + keys."
+   (c-inline
+     "[&]() -> std::string {
+       // Pure C++17 safetensors loader (no external JSON or safetensors libs needed)
+       struct STMeta {
+           std::string dtype;
+           std::vector<int64_t> shape;
+           uint64_t start = 0;
+           uint64_t end = 0;
+       };
+       struct STFile {
+           std::string path;
+           uint64_t data_base = 0;
+           std::unordered_map<std::string, STMeta> entries;
+           std::vector<std::string> keys;
+       };
+       // Shared handle table via pointer stored in hex at start of returned string is not needed;
+       // instead we parse header fast (takes <1 ms) directly when loading, OR cache by path!
+       // Here we return newline-separated keys.
+       std::FILE* f = std::fopen(v_path.c_str(), \"rb\");
+       if (!f) throw litorch::LispError(\"safetensors: cannot open file: \" + v_path);
+       uint64_t hlen = 0;
+       if (std::fread(&hlen, 8, 1, f) != 1 || hlen == 0 || hlen > (1ULL << 28)) {
+           std::fclose(f);
+           throw litorch::LispError(\"safetensors: invalid header length in \" + v_path);
+       }
+       std::string hdr(hlen, '\\0');
+       if (std::fread(&hdr[0], 1, hlen, f) != hlen) {
+           std::fclose(f);
+           throw litorch::LispError(\"safetensors: truncated JSON header in \" + v_path);
+       }
+       std::fclose(f);
+
+       // Minimal recursive-descent parser for safetensors header JSON
+       size_t pos = 0;
+       auto skip_ws = [&]() {
+           while (pos < hdr.size() && (hdr[pos] == ' ' || hdr[pos] == '\\t' || hdr[pos] == '\\n' || hdr[pos] == '\\r')) ++pos;
+       };
+       auto parse_str = [&]() -> std::string {
+           skip_ws();
+           if (pos >= hdr.size() || hdr[pos] != '\"') throw litorch::LispError(\"safetensors: expected JSON string\");
+           ++pos;
+           std::string out;
+           while (pos < hdr.size() && hdr[pos] != '\"') {
+               if (hdr[pos] == '\\\\' && pos + 1 < hdr.size()) {
+                   ++pos;
+                   char c = hdr[pos++];
+                   if (c == 'n') out.push_back('\\n');
+                   else if (c == 't') out.push_back('\\t');
+                   else if (c == 'r') out.push_back('\\r');
+                   else out.push_back(c);
+               } else {
+                   out.push_back(hdr[pos++]);
+               }
+           }
+           if (pos >= hdr.size()) throw litorch::LispError(\"safetensors: unterminated string\");
+           ++pos;
+           return out;
+       };
+       std::function<void()> skip_val = [&]() {
+           skip_ws();
+           if (pos >= hdr.size()) return;
+           char c = hdr[pos];
+           if (c == '\"') { (void)parse_str(); }
+           else if (c == '{') {
+               ++pos; skip_ws();
+               if (pos < hdr.size() && hdr[pos] == '}') { ++pos; return; }
+               while (pos < hdr.size()) {
+                   (void)parse_str();
+                   skip_ws(); if (pos < hdr.size() && hdr[pos] == ':') ++pos;
+                   skip_val();
+                   skip_ws();
+                   if (pos < hdr.size() && hdr[pos] == ',') { ++pos; continue; }
+                   if (pos < hdr.size() && hdr[pos] == '}') { ++pos; break; }
+                   break;
+               }
+           } else if (c == '[') {
+               ++pos; skip_ws();
+               if (pos < hdr.size() && hdr[pos] == ']') { ++pos; return; }
+               while (pos < hdr.size()) {
+                   skip_val();
+                   skip_ws();
+                   if (pos < hdr.size() && hdr[pos] == ',') { ++pos; continue; }
+                   if (pos < hdr.size() && hdr[pos] == ']') { ++pos; break; }
+                   break;
+               }
+           } else {
+               while (pos < hdr.size() && hdr[pos] != ',' && hdr[pos] != '}' && hdr[pos] != ']' &&
+                      hdr[pos] != ' ' && hdr[pos] != '\\n' && hdr[pos] != '\\r' && hdr[pos] != '\\t') ++pos;
+           }
+       };
+
+       skip_ws();
+       if (pos >= hdr.size() || hdr[pos] != '{') throw litorch::LispError(\"safetensors: header must be JSON object\");
+       ++pos;
+       std::string keys_out;
+       skip_ws();
+       while (pos < hdr.size() && hdr[pos] != '}') {
+           std::string k = parse_str();
+           skip_ws(); if (pos < hdr.size() && hdr[pos] == ':') ++pos;
+           skip_val();
+           if (k != \"__metadata__\") {
+               if (!keys_out.empty()) keys_out.push_back('\\n');
+               keys_out += k;
+           }
+           skip_ws();
+           if (pos < hdr.size() && hdr[pos] == ',') { ++pos; skip_ws(); }
+       }
+       return keys_out;
+     }()"))
+
+  ((%st-read-tensor (path string) (key string) -> tensor)
+   "Internal C++17 safetensors tensor reader: caches parsed header per path and reads `key` directly into torch::Tensor."
+   (c-inline
+     "[&]() -> torch::Tensor {
+       struct STMeta {
+           std::string dtype;
+           std::vector<int64_t> shape;
+           uint64_t start = 0;
+           uint64_t end = 0;
+       };
+       struct STHeaderCache {
+           uint64_t data_base = 0;
+           std::unordered_map<std::string, STMeta> entries;
+       };
+       static std::unordered_map<std::string, STHeaderCache> cache;
+
+       auto itc = cache.find(v_path);
+       if (itc == cache.end()) {
+           std::FILE* f = std::fopen(v_path.c_str(), \"rb\");
+           if (!f) throw litorch::LispError(\"safetensors: cannot open file: \" + v_path);
+           uint64_t hlen = 0;
+           if (std::fread(&hlen, 8, 1, f) != 1 || hlen == 0 || hlen > (1ULL << 28)) {
+               std::fclose(f);
+               throw litorch::LispError(\"safetensors: invalid header length in \" + v_path);
+           }
+           std::string hdr(hlen, '\\0');
+           if (std::fread(&hdr[0], 1, hlen, f) != hlen) {
+               std::fclose(f);
+               throw litorch::LispError(\"safetensors: truncated JSON header in \" + v_path);
+           }
+           std::fclose(f);
+
+           STHeaderCache hc;
+           hc.data_base = 8ULL + hlen;
+
+           size_t pos = 0;
+           auto skip_ws = [&]() {
+               while (pos < hdr.size() && (hdr[pos] == ' ' || hdr[pos] == '\\t' || hdr[pos] == '\\n' || hdr[pos] == '\\r')) ++pos;
+           };
+           auto parse_str = [&]() -> std::string {
+               skip_ws();
+               if (pos >= hdr.size() || hdr[pos] != '\"') throw litorch::LispError(\"safetensors: expected JSON string\");
+               ++pos;
+               std::string out;
+               while (pos < hdr.size() && hdr[pos] != '\"') {
+                   if (hdr[pos] == '\\\\' && pos + 1 < hdr.size()) {
+                       ++pos;
+                       char c = hdr[pos++];
+                       if (c == 'n') out.push_back('\\n');
+                       else if (c == 't') out.push_back('\\t');
+                       else if (c == 'r') out.push_back('\\r');
+                       else out.push_back(c);
+                   } else {
+                       out.push_back(hdr[pos++]);
+                   }
+               }
+               ++pos;
+               return out;
+           };
+           auto parse_u64 = [&]() -> uint64_t {
+               skip_ws();
+               uint64_t v = 0;
+               while (pos < hdr.size() && hdr[pos] >= '0' && hdr[pos] <= '9') {
+                   v = v * 10ULL + uint64_t(hdr[pos] - '0');
+                   ++pos;
+               }
+               return v;
+           };
+           std::function<void()> skip_val = [&]() {
+               skip_ws();
+               if (pos >= hdr.size()) return;
+               char c = hdr[pos];
+               if (c == '\"') { (void)parse_str(); }
+               else if (c == '{') {
+                   ++pos; skip_ws();
+                   while (pos < hdr.size() && hdr[pos] != '}') {
+                       (void)parse_str(); skip_ws(); if (pos < hdr.size() && hdr[pos] == ':') ++pos;
+                       skip_val(); skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+                   }
+                   if (pos < hdr.size()) ++pos;
+               } else if (c == '[') {
+                   ++pos; skip_ws();
+                   while (pos < hdr.size() && hdr[pos] != ']') {
+                       skip_val(); skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+                   }
+                   if (pos < hdr.size()) ++pos;
+               } else {
+                   while (pos < hdr.size() && hdr[pos] != ',' && hdr[pos] != '}' && hdr[pos] != ']' &&
+                          hdr[pos] != ' ' && hdr[pos] != '\\n' && hdr[pos] != '\\r' && hdr[pos] != '\\t') ++pos;
+               }
+           };
+
+           skip_ws(); ++pos; skip_ws();
+           while (pos < hdr.size() && hdr[pos] != '}') {
+               std::string k = parse_str();
+               skip_ws(); if (pos < hdr.size() && hdr[pos] == ':') ++pos;
+               skip_ws();
+               if (k == \"__metadata__\") {
+                   skip_val();
+               } else {
+                   STMeta m;
+                   if (pos >= hdr.size() || hdr[pos] != '{') throw litorch::LispError(\"safetensors: expected entry object\");
+                   ++pos; skip_ws();
+                   while (pos < hdr.size() && hdr[pos] != '}') {
+                       std::string fk = parse_str();
+                       skip_ws(); if (pos < hdr.size() && hdr[pos] == ':') ++pos;
+                       skip_ws();
+                       if (fk == \"dtype\") {
+                           m.dtype = parse_str();
+                       } else if (fk == \"shape\") {
+                           ++pos; skip_ws();
+                           while (pos < hdr.size() && hdr[pos] != ']') {
+                               m.shape.push_back(int64_t(parse_u64()));
+                               skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+                           }
+                           ++pos;
+                       } else if (fk == \"data_offsets\") {
+                           ++pos; skip_ws();
+                           m.start = parse_u64();
+                           skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+                           m.end = parse_u64();
+                           skip_ws(); if (pos < hdr.size() && hdr[pos] == ']') ++pos;
+                       } else {
+                           skip_val();
+                       }
+                       skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+                   }
+                   if (pos < hdr.size()) ++pos;
+                   hc.entries[k] = std::move(m);
+               }
+               skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+           }
+           itc = cache.emplace(v_path, std::move(hc)).first;
+       }
+
+       const STHeaderCache& hc = itc->second;
+       auto ite = hc.entries.find(v_key);
+       if (ite == hc.entries.end()) {
+           throw litorch::LispError(\"safetensors: tensor key not found: \" + v_key);
+       }
+       const STMeta& m = ite->second;
+       torch::ScalarType st = torch::kFloat32;
+       if      (m.dtype == \"F32\")  st = torch::kFloat32;
+       else if (m.dtype == \"F64\")  st = torch::kFloat64;
+       else if (m.dtype == \"F16\")  st = torch::kFloat16;
+       else if (m.dtype == \"BF16\") st = torch::kBFloat16;
+       else if (m.dtype == \"I64\")  st = torch::kInt64;
+       else if (m.dtype == \"I32\")  st = torch::kInt32;
+       else if (m.dtype == \"I16\")  st = torch::kInt16;
+       else if (m.dtype == \"I8\")   st = torch::kInt8;
+       else if (m.dtype == \"U8\")   st = torch::kUInt8;
+       else if (m.dtype == \"BOOL\") st = torch::kBool;
+       else throw litorch::LispError(\"safetensors: unsupported dtype: \" + m.dtype);
+
+       uint64_t nbytes = m.end - m.start;
+       auto t = torch::empty(m.shape, torch::TensorOptions().dtype(st));
+       uint64_t expected = uint64_t(t.numel()) * uint64_t(t.element_size());
+       if (nbytes != expected) {
+           throw litorch::LispError(\"safetensors: byte size mismatch for \" + v_key);
+       }
+       if (nbytes > 0) {
+           std::FILE* f = std::fopen(v_path.c_str(), \"rb\");
+           if (!f) throw litorch::LispError(\"safetensors: cannot open file: \" + v_path);
+           if (::fseeko(f, off_t(hc.data_base + m.start), SEEK_SET) != 0 ||
+               std::fread(t.data_ptr(), 1, size_t(nbytes), f) != size_t(nbytes)) {
+               std::fclose(f);
+               throw litorch::LispError(\"safetensors: read error for tensor \" + v_key);
+           }
+           std::fclose(f);
+       }
+       return t;
+     }()")))
+
+;; ==================== Public Safetensors API ====================
+
+(define (%hub-split-lines s)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (start 0) (acc '()))
+      (cond
+        ((>= i n)
+         (let ((tail (if (< start n) (cons (substring s start n) acc) acc)))
+           (reverse tail)))
+        ((eq? (string-ref s i) #\newline)
+         (loop (+ i 1) (+ i 1) (cons (substring s start i) acc)))
+        (else (loop (+ i 1) start acc))))))
+
+(define (safetensors-keys path)
+  "Return list of all tensor key names stored in `.safetensors` file `path`."
+  (let ((raw (%st-open-and-keys path)))
+    (if (= (string-length raw) 0) '() (%hub-split-lines raw))))
+
+(define (safetensors-load-tensor path key)
+  "Load a single named tensor `key` directly from `.safetensors` file `path`."
+  (%st-read-tensor path key))
+
+(define (safetensors-load path . rest)
+  "Load all (or optional list of) tensors from `.safetensors` file `path` into a Scheme dict."
+  (let ((keys (if (null? rest) (safetensors-keys path) (car rest)))
+        (d    (make-dict)))
+    (for-each (lambda (k) (dict-set! d k (%st-read-tensor path k))) keys)
+    d))
+
+;; ==================== Hugging Face Hub Downloader ====================
+
+(define (%hub-expand-home path)
+  (if (and (> (string-length path) 0) (eq? (string-ref path 0) #\~))
+      (string-append (or (getenv "HOME") "") (substring path 1 (string-length path)))
+      path))
+
+(define (%hub-replace-slash s)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (acc ""))
+      (if (>= i n)
+          acc
+          (let ((ch (string-ref s i)))
+            (loop (+ i 1)
+                  (string-append acc (if (eq? ch #\/) "--" (format "~a" ch)))))))))
+
+(define (%hub-find-cached repo-id filename)
+  ;; 1. Check standard HF cache (~/.cache/huggingface/hub/models--org--name/snapshots/*/<filename>)
+  (let* ((hf-dir (format "~a/.cache/huggingface/hub/models--~a/snapshots"
+                         (or (getenv "HOME") "") (%hub-replace-slash repo-id)))
+         (res    (shell-exec (format "ls -1t \"~a\"/*/\"~a\" 2>/dev/null | head -n 1" hf-dir filename)))
+         (out    (if (= (car res) 0) (%hub-split-lines (cadr res)) '())))
+    (if (and (not (null? out)) (file-exists? (car out)))
+        (car out)
+        ;; 2. Check LiTorch fallback cache (~/.cache/litorch/hub/<repo-id>/<filename>)
+        (let ((lt-path (format "~a/.cache/litorch/hub/~a/~a"
+                               (or (getenv "HOME") "") repo-id filename)))
+          (if (file-exists? lt-path) lt-path #f)))))
+
+(define (hf-download repo-id . rest)
+  "Download (or reuse cached) file `filename` (default \"model.safetensors\") from Hugging Face `repo-id`.
+Returns the local file path."
+  (let* ((filename (if (null? rest) "model.safetensors" (car rest)))
+         (cached   (%hub-find-cached repo-id filename)))
+    (if cached
+        cached
+        (let* ((dst-dir  (format "~a/.cache/litorch/hub/~a" (or (getenv "HOME") "") repo-id))
+               (dst-file (format "~a/~a" dst-dir filename))
+               (url      (format "https://huggingface.co/~a/resolve/main/~a" repo-id filename)))
+          (println (format "[HF Hub] Downloading ~a / ~a ..." repo-id filename))
+          ;; Try `hf download` first (uses HF token & cache), fall back to `curl`
+          (let* ((r1 (shell-exec (format "hf download \"~a\" \"~a\" 2>/dev/null | tail -n 1" repo-id filename)))
+                 (lines (if (= (car r1) 0) (%hub-split-lines (cadr r1)) '()))
+                 (p1 (if (not (null? lines)) (car lines) "")))
+            (if (and (> (string-length p1) 0) (file-exists? p1))
+                p1
+                (begin
+                  (mkdir-p dst-dir)
+                  (let ((r2 (shell-exec (format "curl -fSL --retry 3 \"~a\" -o \"~a\"" url dst-file))))
+                    (unless (= (car r2) 0)
+                      (error (format "hf-download: failed to download ~a/~a: ~a" repo-id filename (cadr r2))))
+                    dst-file))))))))
+
+;; ==================== Internal Tensor Copy Helpers ====================
+
+(define (%hub-copy! dst src key)
+  (let ((s-cpu (src 'to 'float32)))
+    (when (not (equal? (dst 'shape) (s-cpu 'shape)))
+      (error (format "hf-load: shape mismatch for ~a: model expects ~a, checkpoint has ~a"
+                     key (dst 'shape) (s-cpu 'shape))))
+    (dst 'copy! (s-cpu 'to (dst 'device)))))
+
+(define (%hub-get sd key)
+  (let ((t (dict-ref sd key #f)))
+    (unless t (error (format "hf-load: missing checkpoint key: ~a" key)))
+    t))
+
+(define (%hub-load-conv! conv sd prefix)
+  (%hub-copy! (field conv 'weight) (%hub-get sd (string-append prefix ".weight"))
+              (string-append prefix ".weight"))
+  (let ((b (field conv 'bias)))
+    (when b
+      (%hub-copy! b (%hub-get sd (string-append prefix ".bias"))
+                  (string-append prefix ".bias")))))
+
+(define (%hub-load-linear! lin sd prefix)
+  (%hub-copy! (field lin 'weight) (%hub-get sd (string-append prefix ".weight"))
+              (string-append prefix ".weight"))
+  (let ((b (field lin 'bias)))
+    (when b
+      (%hub-copy! b (%hub-get sd (string-append prefix ".bias"))
+                  (string-append prefix ".bias")))))
+
+(define (%hub-load-bn! bn sd prefix)
+  (%hub-copy! (field bn 'weight)       (%hub-get sd (string-append prefix ".weight"))       (string-append prefix ".weight"))
+  (%hub-copy! (field bn 'bias)         (%hub-get sd (string-append prefix ".bias"))         (string-append prefix ".bias"))
+  (%hub-copy! (field bn 'running-mean) (%hub-get sd (string-append prefix ".running_mean")) (string-append prefix ".running_mean"))
+  (%hub-copy! (field bn 'running-var)  (%hub-get sd (string-append prefix ".running_var"))  (string-append prefix ".running_var")))
+
+(define (%hub-load-ln! ln sd prefix)
+  (%hub-copy! (field ln 'weight) (%hub-get sd (string-append prefix ".weight")) (string-append prefix ".weight"))
+  (%hub-copy! (field ln 'bias)   (%hub-get sd (string-append prefix ".bias"))   (string-append prefix ".bias")))
+
+;; ==================== Architecture Weight Mappers ====================
+
+(define (hf-load-resnet! model sd . opts)
+  "Load timm/torchvision ResNet or ResNeXt weights from state-dict `sd` into `model` in place.
+Copies all Conv2d, BatchNorm2d (including running_mean & running_var), and Linear `fc` weights.
+If `'strict #f` and `fc` output classes differ (e.g. transfer learning), skips `fc` cleanly."
+  (let* ((cfg    (%nn-parse-opts opts '((strict . #t))))
+         (strict (dict-ref cfg 'strict #t)))
+    (no-grad
+      ;; Stem: Sequential(Conv2d, BatchNorm2d, ReLU, MaxPool2d)
+      (let ((stem (field model 'stem)))
+        (%hub-load-conv! (stem 'ref 0) sd "conv1")
+        (%hub-load-bn!   (stem 'ref 1) sd "bn1"))
+      ;; Stages layer1..layer4
+      (for-each
+        (lambda (stage-pair)
+          (let* ((st-name (car stage-pair))
+                 (st-seq  (field model (cdr stage-pair)))
+                 (n-blks  (st-seq 'length)))
+            (for (j 0 (- n-blks 1))
+              (let* ((blk (st-seq 'ref j))
+                     (pfx (format "~a.~a" st-name j)))
+                (%hub-load-conv! (field blk 'conv1) sd (string-append pfx ".conv1"))
+                (%hub-load-bn!   (field blk 'bn1)   sd (string-append pfx ".bn1"))
+                (%hub-load-conv! (field blk 'conv2) sd (string-append pfx ".conv2"))
+                (%hub-load-bn!   (field blk 'bn2)   sd (string-append pfx ".bn2"))
+                (when (is-a? blk Bottleneck2d)
+                  (%hub-load-conv! (field blk 'conv3) sd (string-append pfx ".conv3"))
+                  (%hub-load-bn!   (field blk 'bn3)   sd (string-append pfx ".bn3")))
+                (let ((sc (field blk 'shortcut)))
+                  (when (is-a? sc Sequential)
+                    (%hub-load-conv! (sc 'ref 0) sd (string-append pfx ".downsample.0"))
+                    (%hub-load-bn!   (sc 'ref 1) sd (string-append pfx ".downsample.1"))))))))
+        '(("layer1" . layer1) ("layer2" . layer2) ("layer3" . layer3) ("layer4" . layer4)))
+      ;; Classifier head `fc`
+      (let* ((fc  (field model 'fc))
+             (fcw (dict-ref sd "fc.weight" #f)))
+        (cond
+          ((and fcw (equal? ((field fc 'weight) 'shape) (fcw 'shape)))
+           (%hub-load-linear! fc sd "fc"))
+          (strict
+           (error (format "hf-load-resnet!: fc shape mismatch (pass `'strict #f` for transfer learning)")))))))
+  model)
+
+(define (hf-load-convnext! model sd . opts)
+  "Load timm ConvNeXt weights (`timm/convnext_{tiny,small,base}.*`) from state-dict `sd` into `model`."
+  (let* ((cfg    (%nn-parse-opts opts '((strict . #t))))
+         (strict (dict-ref cfg 'strict #t)))
+    (no-grad
+      (let* ((dss  (field model 'downsamples))
+             (sts  (field model 'stages))
+             (n-st (length (field sts 'modules))))
+        ;; Stem (downsample 0): Conv2d + LayerNorm2d
+        (let ((ds0 (dss 'ref 0)))
+          (%hub-load-conv! (ds0 'ref 0) sd "stem.0")
+          (%hub-load-ln!   (field (ds0 'ref 1) 'ln) sd "stem.1"))
+        ;; Stages 0..3
+        (for (s 0 (- n-st 1))
+          ;; Spatial downsample before stages 1..3: LayerNorm2d + Conv2d
+          (when (> s 0)
+            (let ((ds (dss 'ref s)))
+              (%hub-load-ln!   (field (ds 'ref 0) 'ln) sd (format "stages.~a.downsample.0" s))
+              (%hub-load-conv! (ds 'ref 1)             sd (format "stages.~a.downsample.1" s))))
+          ;; ConvNeXtBlocks in stage s
+          (let* ((st-seq (sts 'ref s))
+                 (n-blks (st-seq 'length)))
+            (for (j 0 (- n-blks 1))
+              (let* ((blk (st-seq 'ref j))
+                     (pfx (format "stages.~a.blocks.~a" s j)))
+                (%hub-load-conv!   (field blk 'dwconv)  sd (string-append pfx ".conv_dw"))
+                (%hub-load-ln!     (field blk 'norm)    sd (string-append pfx ".norm"))
+                (%hub-load-linear! (field blk 'pwconv1) sd (string-append pfx ".mlp.fc1"))
+                (%hub-load-linear! (field blk 'pwconv2) sd (string-append pfx ".mlp.fc2"))
+                (let ((g (field blk 'gamma)))
+                  (when g
+                    (%hub-copy! g (%hub-get sd (string-append pfx ".gamma"))
+                                (string-append pfx ".gamma"))))))))
+        ;; Final LayerNorm + Linear head (head is Sequential(Dropout, Linear))
+        (%hub-load-ln! (field model 'norm) sd "head.norm")
+        (let* ((fc  ((field model 'head) 'ref 1))
+               (fcw (dict-ref sd "head.fc.weight" #f)))
+          (cond
+            ((and fcw (equal? ((field fc 'weight) 'shape) (fcw 'shape)))
+             (%hub-load-linear! fc sd "head.fc"))
+            (strict
+             (error "hf-load-convnext!: head.fc shape mismatch (pass `'strict #f` for transfer learning)")))))))
+  model)
+
+(define (hf-load-vit! model sd . opts)
+  "Load timm ViT weights (`timm/vit_{tiny,small,base}_patch16_224.*`) from state-dict `sd` into `model`.
+Automatically splits fused `blocks.i.attn.qkv` into separate `q-proj`, `k-proj`, `v-proj` layers."
+  (let* ((cfg    (%nn-parse-opts opts '((strict . #t))))
+         (strict (dict-ref cfg 'strict #t))
+         (D      (field model 'embed-dim)))
+    (no-grad
+      (%hub-copy! (field model 'cls-token) (%hub-get sd "cls_token") "cls_token")
+      (%hub-copy! (field model 'pos-embed) (%hub-get sd "pos_embed") "pos_embed")
+      (%hub-load-conv! (field model 'patch-embed) sd "patch_embed.proj")
+      ;; Encoder blocks
+      (let* ((blks (field (field model 'blocks) 'modules))
+             (n    (length blks)))
+        (for (j 0 (- n 1))
+          (let* ((blk  (list-ref blks j))
+                 (pfx  (format "blocks.~a" j))
+                 (attn (field blk 'attn))
+                 (mlp  (field blk 'mlp))
+                 (qkv-w (%hub-get sd (string-append pfx ".attn.qkv.weight")))
+                 (qkv-b (%hub-get sd (string-append pfx ".attn.qkv.bias")))
+                 (ws    (qkv-w 'split D 0))
+                 (bs    (qkv-b 'split D 0)))
+            ;; Set timm's exact LayerNorm eps = 1e-6 on blocks
+            (set-field! (field blk 'ln1) 'eps 1e-6)
+            (set-field! (field blk 'ln2) 'eps 1e-6)
+            (%hub-load-ln! (field blk 'ln1) sd (string-append pfx ".norm1"))
+            (%hub-load-ln! (field blk 'ln2) sd (string-append pfx ".norm2"))
+            (%hub-copy! (field (field attn 'q-proj) 'weight) (list-ref ws 0) (string-append pfx ".attn.qkv.w[q]"))
+            (%hub-copy! (field (field attn 'k-proj) 'weight) (list-ref ws 1) (string-append pfx ".attn.qkv.w[k]"))
+            (%hub-copy! (field (field attn 'v-proj) 'weight) (list-ref ws 2) (string-append pfx ".attn.qkv.w[v]"))
+            (%hub-copy! (field (field attn 'q-proj) 'bias)   (list-ref bs 0) (string-append pfx ".attn.qkv.b[q]"))
+            (%hub-copy! (field (field attn 'k-proj) 'bias)   (list-ref bs 1) (string-append pfx ".attn.qkv.b[k]"))
+            (%hub-copy! (field (field attn 'v-proj) 'bias)   (list-ref bs 2) (string-append pfx ".attn.qkv.b[v]"))
+            (%hub-load-linear! (field attn 'out-proj) sd (string-append pfx ".attn.proj"))
+            (%hub-load-linear! (field mlp 'c-fc)      sd (string-append pfx ".mlp.fc1"))
+            (%hub-load-linear! (field mlp 'c-proj)    sd (string-append pfx ".mlp.fc2")))))
+      ;; Final LayerNorm (eps = 1e-6) + Head
+      (set-field! (field model 'norm) 'eps 1e-6)
+      (%hub-load-ln! (field model 'norm) sd "norm")
+      (let* ((hd  (field model 'head))
+             (hdw (dict-ref sd "head.weight" #f)))
+        (cond
+          ((and hdw (equal? ((field hd 'weight) 'shape) (hdw 'shape)))
+           (%hub-load-linear! hd sd "head"))
+          (strict
+           (error "hf-load-vit!: head shape mismatch (pass `'strict #f` for transfer learning)"))))))
+  model)
+
+;; ==================== Model Registry & One-Line Loader ====================
+
+;; Registry entries: (preset-sym repo-id family mean std)
+(define *hf-vision-registry*
+  '((resnet18       "timm/resnet18.a1_in1k"                          resnet   (0.485 0.456 0.406) (0.229 0.224 0.225))
+    (resnet34       "timm/resnet34.a1_in1k"                          resnet   (0.485 0.456 0.406) (0.229 0.224 0.225))
+    (resnet50       "timm/resnet50.a1_in1k"                          resnet   (0.485 0.456 0.406) (0.229 0.224 0.225))
+    (resnet101      "timm/resnet101.a1h_in1k"                        resnet   (0.485 0.456 0.406) (0.229 0.224 0.225))
+    (resnext50      "timm/resnext50_32x4d.a1h_in1k"                  resnet   (0.485 0.456 0.406) (0.229 0.224 0.225))
+    (resnext101     "timm/resnext101_32x8d.fb_wsl_ig1b_ft_in1k"      resnet   (0.485 0.456 0.406) (0.229 0.224 0.225))
+    (convnext-tiny  "timm/convnext_tiny.fb_in22k_ft_in1k"            convnext (0.485 0.456 0.406) (0.229 0.224 0.225))
+    (convnext-small "timm/convnext_small.fb_in22k_ft_in1k"           convnext (0.485 0.456 0.406) (0.229 0.224 0.225))
+    (convnext-base  "timm/convnext_base.fb_in22k_ft_in1k"            convnext (0.485 0.456 0.406) (0.229 0.224 0.225))
+    (vit-tiny       "timm/vit_tiny_patch16_224.augreg_in21k_ft_in1k" vit      (0.5   0.5   0.5)   (0.5   0.5   0.5))
+    (vit-small      "timm/vit_small_patch16_224.augreg_in21k_ft_in1k" vit     (0.5   0.5   0.5)   (0.5   0.5   0.5))
+    (vit-base       "timm/vit_base_patch16_224.augreg_in21k_ft_in1k" vit      (0.5   0.5   0.5)   (0.5   0.5   0.5)))
+  "Built-in registry of pretrained Hugging Face timm vision models mapped to LiTorch `nnlib` classes.")
+
+(define (hf-list-pretrained)
+  "Return list of preset symbol names supported by `hf-load-pretrained`."
+  (map car *hf-vision-registry*))
+
+(define (%hub-lookup-entry name)
+  (let* ((sym (if (string? name) (string->symbol name) name))
+         (e   (assq sym *hf-vision-registry*)))
+    (unless e
+      (error (format "hf-load-pretrained: unknown preset ~a (available: ~a)" sym (hf-list-pretrained))))
+    e))
+
+(define (%hub-build-preset sym nc dev)
+  (case sym
+    ((resnet18)       (ResNet18      'num-classes nc 'device dev))
+    ((resnet34)       (ResNet34      'num-classes nc 'device dev))
+    ((resnet50)       (ResNet50      'num-classes nc 'device dev))
+    ((resnet101)      (ResNet101     'num-classes nc 'device dev))
+    ((resnext50)      (ResNeXt50     'num-classes nc 'device dev))
+    ((resnext101)     (ResNeXt101    'num-classes nc 'device dev))
+    ((convnext-tiny)  (ConvNeXtTiny  'num-classes nc 'device dev))
+    ((convnext-small) (ConvNeXtSmall 'num-classes nc 'device dev))
+    ((convnext-base)  (ConvNeXtBase  'num-classes nc 'device dev))
+    ((vit-tiny)       (ViTTiny       'num-classes nc 'device dev))
+    ((vit-small)      (ViTSmall      'num-classes nc 'device dev))
+    ((vit-base)       (ViTBase       'num-classes nc 'device dev))
+    (else (error "hf-load-pretrained: unsupported preset" sym))))
+
+(define (hf-preproc-stats name)
+  "Return `(list mean std)` RGB normalization constants for pretrained preset `name`."
+  (let ((e (%hub-lookup-entry name)))
+    (list (list-ref e 3) (list-ref e 4))))
+
+(define (hf-renormalize-from-imagenet x name)
+  "Re-normalize an ImageNet-normalized tensor `x` ([B,3,H,W] or [3,H,W]) to match preset `name`
+(e.g. converts ImageNet mean/std to [-1, 1] for ViT augreg models; no-op for ResNet/ConvNeXt)."
+  (let* ((st   (hf-preproc-stats name))
+         (m-t  (car st))
+         (s-t  (cadr st)))
+    (if (and (equal? m-t '(0.485 0.456 0.406)) (equal? s-t '(0.229 0.224 0.225)))
+        x
+        (let* ((dev  (x 'device))
+               (sh   (if (= (x 'ndim) 4) '(1 3 1 1) '(3 1 1)))
+               (m0   ((tensor '(0.485 0.456 0.406) 'dtype 'float32 'device dev) 'reshape sh))
+               (s0   ((tensor '(0.229 0.224 0.225) 'dtype 'float32 'device dev) 'reshape sh))
+               (m1   ((tensor m-t 'dtype 'float32 'device dev) 'reshape sh))
+               (s1   ((tensor s-t 'dtype 'float32 'device dev) 'reshape sh))
+               (rgb  (+ (* x s0) m0)))
+          (/ (- rgb m1) s1)))))
+
+(define (hf-load-pretrained preset . opts)
+  "Download and load a pretrained ImageNet-1k model from Hugging Face Hub into a LiTorch `Module`.
+Usage:
+  (hf-load-pretrained 'resnet18 ['device 'xpu] ['num-classes 1000] ['repo ...] ['eval? #t])
+Presets:
+  'resnet18, 'resnet34, 'resnet50, 'resnet101, 'resnext50, 'resnext101,
+  'convnext-tiny, 'convnext-small, 'convnext-base,
+  'vit-tiny, 'vit-small, 'vit-base"
+  (let* ((e       (%hub-lookup-entry preset))
+         (sym     (car e))
+         (def-rep (cadr e))
+         (family  (caddr e))
+         (cfg     (%nn-parse-opts opts
+                    (list (cons 'repo def-rep)
+                          (cons 'filename "model.safetensors")
+                          (cons 'num-classes 1000)
+                          (cons 'device 'cpu)
+                          (cons 'eval? #t)
+                          (cons 'strict 'auto))))
+         (repo    (dict-ref cfg 'repo def-rep))
+         (fname   (dict-ref cfg 'filename "model.safetensors"))
+         (nc      (dict-ref cfg 'num-classes 1000))
+         (dev     (dict-ref cfg 'device 'cpu))
+         (ev?     (dict-ref cfg 'eval? #t))
+         (str-opt (dict-ref cfg 'strict 'auto))
+         (strict? (if (eq? str-opt 'auto) (= nc 1000) str-opt))
+         (path    (hf-download repo fname))
+         (t0      (time-ms))
+         (sd      (safetensors-load path))
+         (model   (%hub-build-preset sym nc dev)))
+    (case family
+      ((resnet)   (hf-load-resnet!   model sd 'strict strict?))
+      ((convnext) (hf-load-convnext! model sd 'strict strict?))
+      ((vit)      (hf-load-vit!      model sd 'strict strict?)))
+    (when ev? (model 'eval!))
+    (println (format "[HF Hub] Loaded ~a (~a, ~a params) onto ~a in ~a ms"
+                     sym repo (model 'num-parameters) dev (round (- (time-ms) t0))))
+    model))

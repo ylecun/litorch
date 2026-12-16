@@ -12,7 +12,30 @@
 ;;   (c-source fib-c)   ; inspect generated C++ source
 ;;   (help fib-c)       ; view online doc
 
-(define *native-cache-dir* "build/native_cache")
+(define (%litorch-find-root)
+  "Locate the LiTorch installation/source root containing `include/litorch_ffi.hpp`."
+  (let ((exe (executable-dir)))
+    (cond
+      ((and exe (regular-file? (%path-join exe "include/litorch_ffi.hpp"))) exe)
+      ((regular-file? "include/litorch_ffi.hpp") ".")
+      ((regular-file? "../include/litorch_ffi.hpp") "..")
+      (exe exe)
+      (else "."))))
+
+(define *litorch-root* (%litorch-find-root)
+  "Root directory of the LiTorch installation (used for `-Isrc`, `-Iinclude`, and native cache).")
+
+(define (%litorch-default-native-cache)
+  (let ((env-cache (getenv "LITORCH_NATIVE_CACHE")))
+    (cond
+      ((and env-cache (> (string-length env-cache) 0)) env-cache)
+      (else
+       (let ((repo-cache (%path-join *litorch-root* "build/native_cache")))
+         (if (mkdir-p repo-cache)
+             repo-cache
+             (%path-join (or (getenv "HOME") "/tmp") ".litorch/native_cache")))))))
+
+(define *native-cache-dir* (%litorch-default-native-cache))
 (define *native-sources* (make-dict))
 (define *native-verbose* #f)
 
@@ -201,6 +224,14 @@
          ((tensor-data-i32) (format "(~a).data_ptr<int32_t>()" (%emit-expr (car args) fn-set)))
          ((tensor-numel)    (format "(~a).numel()"             (%emit-expr (car args) fn-set)))
          ((tensor-size)     (format "(~a).size(~a)" (%emit-expr (car args) fn-set) (%emit-expr (cadr args) fn-set)))
+         ((tensor-contiguous) (format "(~a).contiguous()"      (%emit-expr (car args) fn-set)))
+         ((tensor-empty-like) (format "torch::empty_like(~a)"  (%emit-expr (car args) fn-set)))
+         ((tensor-zeros-like) (format "torch::zeros_like(~a)"  (%emit-expr (car args) fn-set)))
+         ((tensor-ones-like)  (format "torch::ones_like(~a)"   (%emit-expr (car args) fn-set)))
+         ((no-grad-tensor)    "torch::Tensor()")
+         ((grads)
+          (format "torch::autograd::variable_list{~a}"
+                  (string-join (map (lambda (a) (%emit-expr a fn-set)) args) ", ")))
          ((tensor-zeros-f32)
           (format "torch::zeros({~a}, torch::kFloat32)"
                   (string-join (map (lambda (a) (%emit-expr a fn-set)) args) ", ")))
@@ -449,16 +480,16 @@
     (unless (file-exists? so-path)
       (write-file cpp-path cpp-src)
       (let* ((tp (torch-prefix))
-             (xpu-extra (let ((cand (string-append tp "/../../..")))
-                          (if (file-exists? (string-append cand "/libsycl.so"))
-                              (format " -L~a -Wl,-rpath,~a -Wl,-rpath-link,~a" cand cand cand)
-                              "")))
+             ;; The host `litorch` binary already loads libtorch/libc10 (+ XPU if enabled)
+             ;; in the global ELF scope, so plugins only need the include paths.
              (torch-flags (if needs-torch
-                              (format "-isystem ~a/include -isystem ~a/include/torch/csrc/api/include -L~a/lib -Wl,-rpath,~a/lib~a -ltorch -ltorch_cpu -lc10"
-                                      tp tp tp tp xpu-extra)
+                              (format "-isystem ~a/include -isystem ~a/include/torch/csrc/api/include"
+                                      tp tp)
                               ""))
-             (cmd (format "g++ -std=c++17 -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=1 -Isrc -Iinclude ~a ~a -o ~a"
-                          cpp-path torch-flags so-path))
+             (src-inc (%path-join *litorch-root* "src"))
+             (hdr-inc (%path-join *litorch-root* "include"))
+             (cmd (format "g++ -std=c++17 -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=1 -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
+                          src-inc hdr-inc cpp-path torch-flags so-path))
              (res (shell-exec cmd))
              (code (car res))
              (out  (cadr res)))
@@ -471,6 +502,14 @@
     ;; Hot-load into running LiTorch interpreter!
     (ffi-load-extension so-path)
 
+    ;; If defined inside a module namespace, also expose in the active module
+    (let ((mod (try (current-module) (catch _ #f))))
+      (when mod
+        (for-each (lambda (p)
+                    (let ((fname (car p)))
+                      (module-set! mod fname (eval fname))))
+                  parsed)))
+
     ;; Attach docstrings to compiled native functions
     (for-each (lambda (p)
                 (let ((fname (car p))
@@ -480,6 +519,203 @@
               parsed)
     #t))
 
+(define (%c-autograd-param-type t)
+  ;; Function::apply passes torch::Tensor by value to forward()
+  (if (eq? t 'tensor) "torch::Tensor" (%c-type t)))
+
+(define (%c-save-scalar-stmt pname ptype)
+  (let ((key (%c-escape-string (symbol->string pname)))
+        (vid (%c-var-ident pname)))
+    (case ptype
+      ((int64 int32 int)
+       (format "    ctx->saved_data[~a] = static_cast<int64_t>(~a);" key vid))
+      ((float64 double float32 float)
+       (format "    ctx->saved_data[~a] = static_cast<double>(~a);" key vid))
+      ((bool)
+       (format "    ctx->saved_data[~a] = static_cast<bool>(~a);" key vid))
+      (else
+       (error "define-native-autograd: unsupported scalar parameter type for saving" ptype)))))
+
+(define (%c-load-scalar-stmt pname ptype)
+  (let ((key (%c-escape-string (symbol->string pname)))
+        (vid (%c-var-ident pname)))
+    (case ptype
+      ((int64)
+       (format "    int64_t ~a = ctx->saved_data[~a].toInt(); (void)~a;" vid key vid))
+      ((int32 int)
+       (format "    int32_t ~a = static_cast<int32_t>(ctx->saved_data[~a].toInt()); (void)~a;" vid key vid))
+      ((float64 double)
+       (format "    double ~a = ctx->saved_data[~a].toDouble(); (void)~a;" vid key vid))
+      ((float32 float)
+       (format "    float ~a = static_cast<float>(ctx->saved_data[~a].toDouble()); (void)~a;" vid key vid))
+      ((bool)
+       (format "    bool ~a = ctx->saved_data[~a].toBool(); (void)~a;" vid key vid))
+      (else
+       (error "define-native-autograd: unsupported scalar parameter type for loading" ptype)))))
+
+(define (%compile-native-autograd-impl sig clauses)
+  (let* ((sig-info (%parse-native-sig sig))
+         (fname    (car sig-info))
+         (params   (cadr sig-info))
+         (ret-sym  (caddr sig-info))
+         (db       (%extract-doc-and-body clauses))
+         (fdoc     (car db))
+         (forms    (cdr db)))
+    (unless (eq? ret-sym 'tensor)
+      (error "define-native-autograd: return type must be tensor, got" ret-sym))
+    (let ((save-syms #f)
+          (fwd-body  #f)
+          (bwd-arg   #f)
+          (bwd-body  #f))
+      (for-each
+        (lambda (cl)
+          (unless (pair? cl)
+            (error "define-native-autograd: expected (save ...), (forward ...), or (backward ...), got" cl))
+          (case (car cl)
+            ((save)     (set! save-syms (cdr cl)))
+            ((forward)  (set! fwd-body  (cdr cl)))
+            ((backward)
+             (unless (and (pair? (cdr cl)) (pair? (cadr cl)) (= (length (cadr cl)) 1) (symbol? (caadr cl)))
+               (error "define-native-autograd: backward expects (backward (grad-out) body...)"))
+             (set! bwd-arg  (caadr cl))
+             (set! bwd-body (cddr cl)))
+            (else
+             (error "define-native-autograd: unknown clause" (car cl)))))
+        forms)
+      (unless fwd-body (error "define-native-autograd: missing (forward ...) clause"))
+      (unless bwd-body (error "define-native-autograd: missing (backward (grad-out) ...) clause"))
+
+      (let* ((tensor-params (filter (lambda (pa) (eq? (cdr pa) 'tensor)) params))
+             (scalar-params (filter (lambda (pa) (not (eq? (cdr pa) 'tensor))) params))
+             (saved-tensors (if save-syms save-syms (map car tensor-params)))
+             (n-all         (length params))
+             (n-tensors     (length tensor-params))
+             (tensor-indices
+              (let loop ((ps params) (idx 0) (acc '()))
+                (if (null? ps)
+                    (reverse acc)
+                    (loop (cdr ps) (+ idx 1)
+                          (if (eq? (cdar ps) 'tensor) (cons idx acc) acc)))))
+             (fwd-params-str
+              (string-join
+                (cons "torch::autograd::AutogradContext* ctx"
+                      (map (lambda (pa)
+                             (format "~a ~a" (%c-autograd-param-type (cdr pa)) (%c-var-ident (car pa))))
+                           params))
+                ", "))
+             (outer-params-str
+              (string-join
+                (map (lambda (pa)
+                       (format "~a ~a" (%c-type (cdr pa)) (%c-var-ident (car pa))))
+                     params)
+                ", "))
+             (apply-args-str
+              (string-join (map (lambda (pa) (%c-var-ident (car pa))) params) ", "))
+             (save-tensors-str
+              (string-join (map %c-var-ident saved-tensors) ", "))
+             (save-scalars-str
+              (string-join
+                (map (lambda (pa) (%c-save-scalar-stmt (car pa) (cdr pa))) scalar-params)
+                "\n"))
+             (load-tensors-str
+              (let loop ((ts saved-tensors) (i 0) (acc '()))
+                (if (null? ts)
+                    (string-join (reverse acc) "\n")
+                    (let ((vid (%c-var-ident (car ts))))
+                      (loop (cdr ts) (+ i 1)
+                            (cons (format "    torch::Tensor ~a = lt_saved[~a]; (void)~a;" vid i vid) acc))))))
+             (load-scalars-str
+              (string-join
+                (map (lambda (pa) (%c-load-scalar-stmt (car pa) (cdr pa))) scalar-params)
+                "\n"))
+             (tidx-list-str
+              (string-join (map number->string tensor-indices) ", "))
+             (fwd-code (%emit-seq fwd-body '() #t))
+             (bwd-code (%emit-seq bwd-body '() #t))
+             (bwd-grad-vid (%c-var-ident bwd-arg))
+             (fn-ident (%c-fn-ident fname))
+             (struct-ident (string-append "LtAutograd_" fn-ident))
+             (cpp-src
+              (string-append
+                "#include \"litorch_ffi.hpp\"\n"
+                "#include <cmath>\n#include <cstdint>\n#include <algorithm>\n\n"
+                (format "struct ~a : public torch::autograd::Function<~a> {\n" struct-ident struct-ident)
+                (format "  static torch::autograd::variable_list lt_pack_grads(const torch::Tensor& g) {\n")
+                (format "    static const int64_t kTIdx[] = {~a};\n" (if (null? tensor-indices) "0" tidx-list-str))
+                (format "    if (~a != 1) throw litorch::LispError(\"~a: backward returned 1 tensor for ~a tensor inputs (use (grads ...))\");\n"
+                        n-tensors fname n-tensors)
+                (format "    torch::autograd::variable_list res(~a);\n" n-all)
+                (format "    res[kTIdx[0]] = g;\n")
+                (format "    return res;\n  }\n\n")
+                (format "  static torch::autograd::variable_list lt_pack_grads(const torch::autograd::variable_list& gs) {\n")
+                (format "    static const int64_t kTIdx[] = {~a};\n" (if (null? tensor-indices) "0" tidx-list-str))
+                (format "    if (static_cast<int64_t>(gs.size()) == ~a) return gs;\n" n-all)
+                (format "    if (static_cast<int64_t>(gs.size()) == ~a) {\n" n-tensors)
+                (format "      torch::autograd::variable_list res(~a);\n" n-all)
+                (format "      for (int64_t i = 0; i < ~a; ++i) res[kTIdx[i]] = gs[i];\n" n-tensors)
+                (format "      return res;\n    }\n")
+                (format "    throw litorch::LispError(\"~a: backward returned wrong number of gradients\");\n  }\n\n" fname)
+                (format "  static torch::Tensor forward(~a) {\n" fwd-params-str)
+                "    torch::Tensor lt_fwd_res = ([&]() -> torch::Tensor {\n"
+                fwd-code "\n"
+                "    })();\n"
+                "    torch::Tensor v_out = lt_fwd_res; (void)v_out;\n"
+                (if (null? saved-tensors)
+                    ""
+                    (format "    ctx->save_for_backward({~a});\n" save-tensors-str))
+                (if (string=? save-scalars-str "") "" (string-append save-scalars-str "\n"))
+                "    return lt_fwd_res;\n  }\n\n"
+                "  static torch::autograd::variable_list backward(\n"
+                "      torch::autograd::AutogradContext* ctx,\n"
+                "      torch::autograd::variable_list grad_outputs) {\n"
+                (format "    torch::Tensor ~a = grad_outputs[0]; (void)~a;\n" bwd-grad-vid bwd-grad-vid)
+                (if (null? saved-tensors)
+                    ""
+                    (string-append "    auto lt_saved = ctx->get_saved_variables();\n" load-tensors-str "\n"))
+                (if (string=? load-scalars-str "") "" (string-append load-scalars-str "\n"))
+                "    auto lt_bwd_res = ([&]() {\n"
+                bwd-code "\n"
+                "    })();\n"
+                "    return lt_pack_grads(lt_bwd_res);\n  }\n};\n\n"
+                (format "static torch::Tensor ~a(~a) {\n" fn-ident outer-params-str)
+                (format "  return ~a::apply(~a);\n}\n\n" struct-ident apply-args-str)
+                "extern \"C\" void litorch_init(litorch::EnvObj* env) {\n"
+                (format "  litorch::ffi::register_fn(env, ~a, ~a);\n"
+                        (%c-escape-string (symbol->string fname)) fn-ident)
+                "}\n"))
+             (h        (hash-string cpp-src))
+             (cpp-path (format "~a/lt_ag_~a.cpp" *native-cache-dir* h))
+             (so-path  (format "~a/lt_ag_~a.so"  *native-cache-dir* h)))
+
+        (mkdir-p *native-cache-dir*)
+        (dict-set! *native-sources* fname cpp-src)
+
+        (unless (file-exists? so-path)
+          (write-file cpp-path cpp-src)
+          (let* ((tp (torch-prefix))
+                 (torch-flags (format "-isystem ~a/include -isystem ~a/include/torch/csrc/api/include"
+                                      tp tp))
+                 (src-inc (%path-join *litorch-root* "src"))
+                 (hdr-inc (%path-join *litorch-root* "include"))
+                 (cmd (format "g++ -std=c++17 -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=1 -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
+                              src-inc hdr-inc cpp-path torch-flags so-path))
+                 (res (shell-exec cmd))
+                 (code (car res))
+                 (out  (cadr res)))
+            (when *native-verbose*
+              (println "[define-native-autograd] compiled:" so-path))
+            (unless (= code 0)
+              (error (format "define-native-autograd: g++ compilation failed:\n~a\n--- Generated C++ ---\n~a"
+                             out cpp-src)))))
+
+        (ffi-load-extension so-path)
+        (let ((mod (try (current-module) (catch _ #f))))
+          (when mod
+            (module-set! mod fname (eval fname))))
+        (when (> (string-length fdoc) 0)
+          (set-doc! fname fdoc))
+        #t))))
+
 ;; ==================== Public User Macros & Helpers ====================
 
 (define-macro (define-native sig . body)
@@ -487,6 +723,18 @@
 Signature: (define-native (name (arg1 type1) ... -> ret-type) [\"docstring\"] body...)
 Types: int64, int32, float64/double, float32/float, bool, void, string, pointer, f32*, f64*, i64*, tensor."
   `(%compile-native-module-impl (list (cons ',sig ',body))))
+
+(define-macro (define-native-autograd sig . clauses)
+  "Compile a differentiable custom C++17 `torch::autograd::Function` kernel with zero Scheme callback overhead.
+Syntax:
+  (define-native-autograd (name (x tensor) [(p float64) ...] -> tensor)
+    [\"docstring\"]
+    [(save x out ...)]        ; optional: defaults to all tensor inputs; `out` refers to forward output
+    (forward  fwd-body...)    ; returns output tensor
+    (backward (grad-out)      ; returns gx (for 1 tensor input) or (grads g1 g2 ...)
+      bwd-body...))
+All scalar parameters are saved automatically and re-bound in `backward`."
+  `(%compile-native-autograd-impl ',sig ',clauses))
 
 (define-macro (define-native-module . fn-defs)
   "Compile multiple (possibly mutually recursive) typed Lisp functions into one native C++17 .so module.
