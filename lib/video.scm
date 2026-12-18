@@ -1,20 +1,25 @@
 ;; ============================================================================
-;; lib/video.scm — V4L2 Live Camera & FFmpeg Video I/O Library for LiTorch
+;; lib/video.scm — Cross-Platform Live Camera (V4L2 / AVFoundation) & FFmpeg Video I/O
 ;; ============================================================================
 ;;
-;; Grab live video frames from Linux V4L2 cameras (`/dev/video0`, USB UVC webcams,
-;; Intel IPU6/IPU7 MIPI cams) and read/write video files & streams (`.mp4`, `.mkv`,
-;; `.avi`, `.webm`, `.mov`, `rtsp://`, `http://`) via FFmpeg directly into PyTorch
-;; Tensors (`[H, W, 3]` uint8 or `[3, H, W]` float32 in [0, 1], CPU or XPU).
+;; Automatically detects the host OS via `(os-platform)` and loads the appropriate
+;; machine-dependent native backend:
+;;   - Linux : `build/liblitorch_video.so`       (V4L2 live camera + FFmpeg video I/O)
+;;   - macOS : `build/liblitorch_video_macos.so` (AVFoundation live camera + FFmpeg video I/O)
+;;
+;; Grabs live video frames from cameras (`"/dev/video0"` on Linux; index `0` or camera
+;; name/ID on macOS) and reads/writes video files & streams (`.mp4`, `.mkv`, `.avi`,
+;; `.webm`, `.mov`, `rtsp://`, `http://`) via FFmpeg directly into PyTorch Tensors
+;; (`[H, W, 3]` uint8 or `[3, H, W]` float32 in [0, 1], CPU, CUDA, XPU, or MPS).
 ;;
 ;; Build extension:
-;;   bash scripts/setup_ffmpeg.sh    ; installs FFmpeg into .opt/ffmpeg & builds
-;;   make video                      ; builds build/liblitorch_video.so
+;;   make video
 ;;
 ;; Quick start:
 ;;   (import "video")
+;;   (println (video-backend))                               ; 'v4l2 (Linux) or 'avfoundation (macOS)
 ;;   (println (camera-list))
-;;   (define cam (Camera "/dev/video0"))
+;;   (define cam (Camera 0))                                 ; works on both Linux & macOS!
 ;;   (define frame (cam.grab))                               ; [H, W, 3] uint8 Tensor
 ;;   (define x     (cam.grab 'layout 'chw 'dtype 'float32))  ; [3, H, W] float32 [0,1]
 ;;   (cam.close!)
@@ -23,12 +28,29 @@
 ;;   (define clip (vr.read-batch 16 'stride 2))              ; [16, 3, 224, 224] float32
 ;;   (vr.close!)
 
+(define *video-os* (try (os-platform) (catch _ 'linux)))
+
+(define *video-camera-backend*
+  (cond ((eq? *video-os* 'macos) 'avfoundation)
+        ((eq? *video-os* 'linux) 'v4l2)
+        (else 'unknown)))
+
+(define (video-backend)
+  "Return the active OS live-camera backend symbol (`'v4l2` on Linux, `'avfoundation` on macOS)."
+  *video-camera-backend*)
+
 (try video-capabilities
      (catch _
-       (ffi-load-extension (or (resolve-load-path "build/liblitorch_video.so")
-                               "build/liblitorch_video.so"))))
+       (let* ((so-rel (cond ((eq? *video-os* 'macos) "build/liblitorch_video_macos.so")
+                            ((eq? *video-os* 'linux) "build/liblitorch_video.so")
+                            (else (error "lib/video.scm: unsupported OS platform:" *video-os*))))
+              (cand   (or (resolve-load-path so-rel)
+                          (and (file-exists? so-rel) so-rel)
+                          (and (file-exists? (string-append "../" so-rel)) (string-append "../" so-rel))
+                          (error (format "lib/video.scm: ~a not found — run `make video`" so-rel)))))
+         (ffi-load-extension cand))))
 
-;; ==================== Internal Option Parser ====================
+;; ==================== Internal Option Parser & OS Camera Dispatch ====================
 
 (define (%video-parse-opts args defaults)
   (let ((d (make-dict)))
@@ -43,52 +65,78 @@
 (define (%video-maybe-device t dev)
   (if (and dev t) (t.to dev) t))
 
-;; ==================== V4L2 Device Discovery ====================
+(define (%cam-default-dev)
+  (if (eq? *video-camera-backend* 'avfoundation) "0" "/dev/video0"))
+
+(define (%cam-normalize-dev arg)
+  (cond
+    ((eq? *video-camera-backend* 'avfoundation)
+     (if (integer? arg) (format "~a" arg) arg))
+    (else
+     (if (integer? arg) (format "/dev/video~a" arg) arg))))
+
+;; ==================== Live Camera Device Discovery ====================
 
 (define (camera-list)
-  "List available Linux V4L2 streaming capture devices (`device`, `card`, `driver`, `formats`)."
-  (v4l2-list-devices))
+  "List available live camera devices (`device`, `card`, `driver`, `formats`) using V4L2 (Linux) or AVFoundation (macOS)."
+  (if (eq? *video-camera-backend* 'avfoundation)
+      (avf-list-devices)
+      (v4l2-list-devices)))
 
 (define (camera-formats . rest)
-  "Enumerate supported pixel formats, frame sizes, and frame rates for `device` (default \"/dev/video0\")."
-  (v4l2-list-formats (if (null? rest) "/dev/video0" (car rest))))
+  "Enumerate supported pixel formats, frame sizes, and frame rates for `device` (default \"/dev/video0\" on Linux, \"0\" on macOS)."
+  (let ((dev (if (null? rest) (%cam-default-dev) (%cam-normalize-dev (car rest)))))
+    (if (eq? *video-camera-backend* 'avfoundation)
+        (avf-list-formats dev)
+        (v4l2-list-formats dev))))
 
-;; ==================== V4L2 Live Camera Class ====================
+;; ==================== Cross-Platform Live Camera Class ====================
 
 (define-class Camera ()
-  "Low-latency Linux V4L2 live camera streaming directly into PyTorch Tensors."
-  (fields handle)
+  "Low-latency live camera streaming directly into PyTorch Tensors (V4L2 on Linux, AVFoundation on macOS)."
+  (fields handle (backend *video-camera-backend*))
 
   (constructor args
-    "Open a V4L2 camera:
+    "Open a live camera:
   (Camera)
-  (Camera \"/dev/video0\" ['width 0] ['height 0] ['fps 30] ['format \"auto\"] ['buffers 4])
-  (Camera 0 ['width 640] ['height 480] ...)"
+  (Camera 0 ['width 640] ['height 480] ['fps 30] ...)
+  (Camera \"/dev/video0\" ...)          ; Linux V4L2
+  (Camera \"FaceTime HD Camera\" ...)   ; macOS AVFoundation"
     (let* ((has-dev? (and (not (null? args))
                           (or (string? (car args)) (integer? (car args)))))
-           (dev      (cond ((not has-dev?) "/dev/video0")
-                           ((integer? (car args)) (format "/dev/video~a" (car args)))
-                           (else (car args))))
+           (dev      (if has-dev? (%cam-normalize-dev (car args)) (%cam-default-dev)))
            (opts     (if has-dev? (cdr args) args))
            (cfg      (%video-parse-opts opts '((width . 0) (height . 0) (fps . 30)
                                                (format . "auto") (buffers . 4)))))
-      (setq handle (v4l2-open dev
-                              (dict-ref cfg 'width 0)
-                              (dict-ref cfg 'height 0)
-                              (dict-ref cfg 'fps 30)
-                              (dict-ref cfg 'format "auto")
-                              (dict-ref cfg 'buffers 4)))))
+      (setq backend *video-camera-backend*
+            handle  (if (eq? backend 'avfoundation)
+                        (avf-open dev
+                                  (dict-ref cfg 'width 0)
+                                  (dict-ref cfg 'height 0)
+                                  (dict-ref cfg 'fps 30))
+                        (v4l2-open dev
+                                   (dict-ref cfg 'width 0)
+                                   (dict-ref cfg 'height 0)
+                                   (dict-ref cfg 'fps 30)
+                                   (dict-ref cfg 'format "auto")
+                                   (dict-ref cfg 'buffers 4))))))
 
   (method (grab-with-meta . opts)
     "Grab latest camera frame -> `(list frame-tensor timestamp-sec frame-seq)` or `()` on timeout.
 Options: `'layout 'hwc|'chw`, `'dtype 'uint8|'float32`, `'wait-new? #t`, `'timeout-ms 2000`, `'device #f`."
-    (let* ((cfg ( %video-parse-opts opts '((layout . hwc) (dtype . uint8)
-                                           (wait-new? . #t) (timeout-ms . 2000) (device . #f))))
-           (res (v4l2-read handle
-                           (dict-ref cfg 'wait-new? #t)
-                           (dict-ref cfg 'timeout-ms 2000)
-                           (dict-ref cfg 'layout 'hwc)
-                           (dict-ref cfg 'dtype 'uint8))))
+    (let* ((cfg (%video-parse-opts opts '((layout . hwc) (dtype . uint8)
+                                          (wait-new? . #t) (timeout-ms . 2000) (device . #f))))
+           (res (if (eq? backend 'avfoundation)
+                    (avf-read handle
+                              (dict-ref cfg 'wait-new? #t)
+                              (dict-ref cfg 'timeout-ms 2000)
+                              (dict-ref cfg 'layout 'hwc)
+                              (dict-ref cfg 'dtype 'uint8))
+                    (v4l2-read handle
+                               (dict-ref cfg 'wait-new? #t)
+                               (dict-ref cfg 'timeout-ms 2000)
+                               (dict-ref cfg 'layout 'hwc)
+                               (dict-ref cfg 'dtype 'uint8)))))
       (if (null? res)
           '()
           (list (%video-maybe-device (car res) (dict-ref cfg 'device #f))
@@ -105,23 +153,24 @@ Options: `'layout 'hwc|'chw`, `'dtype 'uint8|'float32`, `'wait-new? #t`, `'timeo
     "Alias for `(grab ...)` so `Camera` and `VideoReader` share the exact same `.read` interface."
     (apply self 'grab opts))
 
-  (method (info)         "Return dict of camera properties." (v4l2-info handle))
-  (method (width)        "Return capture width in pixels."   (dict-ref (v4l2-info handle) 'width))
-  (method (height)       "Return capture height in pixels."  (dict-ref (v4l2-info handle) 'height))
-  (method (fps)          "Return capture frame rate."        (dict-ref (v4l2-info handle) 'fps))
-  (method (pixel-format) "Return negotiated V4L2 4CC."       (dict-ref (v4l2-info handle) 'pixel-format))
-  (method (open?)        "Return #t if camera is open."      (dict-ref (v4l2-info handle) 'open?))
+  (method (info)         "Return dict of camera properties."
+    (if (eq? backend 'avfoundation) (avf-info handle) (v4l2-info handle)))
+  (method (width)        "Return capture width in pixels."   (dict-ref (self 'info) 'width))
+  (method (height)       "Return capture height in pixels."  (dict-ref (self 'info) 'height))
+  (method (fps)          "Return capture frame rate."        (dict-ref (self 'info) 'fps))
+  (method (pixel-format) "Return negotiated pixel format."   (dict-ref (self 'info) 'pixel-format))
+  (method (open?)        "Return #t if camera is open."      (dict-ref (self 'info) 'open?))
 
-  (method (controls) "List all supported V4L2 hardware controls on this camera."
-    (v4l2-controls handle))
-  (method (get-control ctrl) "Read V4L2 control value by symbol (e.g. `'exposure`, `'gain`) or numeric ID."
-    (v4l2-get-control handle ctrl))
-  (method (set-control! ctrl val) "Set V4L2 control value by symbol or numeric ID."
-    (v4l2-set-control! handle ctrl val)
+  (method (controls) "List supported hardware controls on this camera."
+    (if (eq? backend 'avfoundation) (avf-controls handle) (v4l2-controls handle)))
+  (method (get-control ctrl) "Read hardware control value by symbol (e.g. `'exposure`, `'gain`) or numeric ID."
+    (if (eq? backend 'avfoundation) (avf-get-control handle ctrl) (v4l2-get-control handle ctrl)))
+  (method (set-control! ctrl val) "Set hardware control value by symbol or numeric ID."
+    (if (eq? backend 'avfoundation) (avf-set-control! handle ctrl val) (v4l2-set-control! handle ctrl val))
     self)
 
-  (method (close!) "Stop streaming and close the V4L2 device."
-    (v4l2-close! handle)
+  (method (close!) "Stop streaming and close the camera device."
+    (if (eq? backend 'avfoundation) (avf-close! handle) (v4l2-close! handle))
     self))
 
 ;; ==================== FFmpeg Video File / Stream Reader ====================

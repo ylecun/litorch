@@ -1,5 +1,6 @@
 #include "remote.hpp"
-#include "tensor.hpp"
+#include "platform.hpp"
+#include "torch_hooks.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -54,58 +55,7 @@ enum ValTag : uint8_t {
     TAG_TENSOR = 12,
 };
 
-enum TensorDtypeCode : uint8_t {
-    DT_F32 = 0,
-    DT_F64 = 1,
-    DT_F16 = 2,
-    DT_BF16 = 3,
-    DT_I8  = 4,
-    DT_U8  = 5,
-    DT_I16 = 6,
-    DT_I32 = 7,
-    DT_I64 = 8,
-    DT_BOOL = 9,
-    DT_C64 = 10,
-    DT_C128 = 11,
-};
-
-uint8_t scalar_type_to_code(torch::ScalarType st) {
-    switch (st) {
-        case torch::kFloat32: return DT_F32;
-        case torch::kFloat64: return DT_F64;
-        case torch::kFloat16: return DT_F16;
-        case torch::kBFloat16: return DT_BF16;
-        case torch::kInt8: return DT_I8;
-        case torch::kUInt8: return DT_U8;
-        case torch::kInt16: return DT_I16;
-        case torch::kInt32: return DT_I32;
-        case torch::kInt64: return DT_I64;
-        case torch::kBool: return DT_BOOL;
-        case torch::kComplexFloat: return DT_C64;
-        case torch::kComplexDouble: return DT_C128;
-        default:
-            throw LispError("remote: unsupported tensor dtype for serialization");
-    }
-}
-
-torch::ScalarType code_to_scalar_type(uint8_t code) {
-    switch (code) {
-        case DT_F32: return torch::kFloat32;
-        case DT_F64: return torch::kFloat64;
-        case DT_F16: return torch::kFloat16;
-        case DT_BF16: return torch::kBFloat16;
-        case DT_I8: return torch::kInt8;
-        case DT_U8: return torch::kUInt8;
-        case DT_I16: return torch::kInt16;
-        case DT_I32: return torch::kInt32;
-        case DT_I64: return torch::kInt64;
-        case DT_BOOL: return torch::kBool;
-        case DT_C64: return torch::kComplexFloat;
-        case DT_C128: return torch::kComplexDouble;
-        default:
-            throw LispError("remote: unknown tensor dtype code " + std::to_string(code));
-    }
-}
+// Tensor dtype wire codes (0..11) are encoded/decoded in liblitorch_torch.so via torch_hooks.
 
 // ---------------- Binary Buffer Writer / Reader ----------------
 
@@ -288,24 +238,25 @@ void encode_val(BinWriter& w, const Val& v, int depth = 0) {
         return;
     }
     if (v.is_tensor()) {
-        torch::Tensor t = v.as_tensor()->tensor().detach().to(torch::kCPU).contiguous();
+        RemoteTensorWire wire;
+        remote_encode_tensor(v, wire);
         w.u8(TAG_TENSOR);
-        w.u8(scalar_type_to_code(t.scalar_type()));
-        w.u8(static_cast<uint8_t>(t.dim()));
-        for (int64_t i = 0; i < t.dim(); ++i) {
-            w.i64(t.size(i));
+        w.u8(wire.dtype_code);
+        w.u8(static_cast<uint8_t>(wire.shape.size()));
+        for (int64_t dim : wire.shape) {
+            w.i64(dim);
         }
-        uint64_t nbytes = static_cast<uint64_t>(t.numel()) * static_cast<uint64_t>(t.element_size());
+        uint64_t nbytes = static_cast<uint64_t>(wire.bytes.size());
         w.u64(nbytes);
         if (nbytes > 0) {
-            w.bytes(t.data_ptr(), static_cast<size_t>(nbytes));
+            w.bytes(wire.bytes.data(), wire.bytes.size());
         }
         return;
     }
     throw LispError("remote: cannot serialize value of type '" + v.type_name() + "'");
 }
 
-Val decode_val(BinReader& r) {
+Val decode_val(BinReader& r, EnvObj* env = nullptr) {
     uint8_t tag = r.u8();
     switch (tag) {
         case TAG_NIL: return Val::nil();
@@ -320,15 +271,15 @@ Val decode_val(BinReader& r) {
             uint32_t n = r.u32();
             std::vector<Val> elems;
             elems.reserve(n);
-            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r));
+            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r, env));
             return vec_to_list(elems);
         }
         case TAG_PAIR: {
             uint32_t n = r.u32();
             std::vector<Val> elems;
             elems.reserve(n);
-            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r));
-            Val tail = decode_val(r);
+            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r, env));
+            Val tail = decode_val(r, env);
             for (auto it = elems.rbegin(); it != elems.rend(); ++it) {
                 tail = make_cons(std::move(*it), std::move(tail));
             }
@@ -338,7 +289,7 @@ Val decode_val(BinReader& r) {
             uint32_t n = r.u32();
             std::vector<Val> elems;
             elems.reserve(n);
-            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r));
+            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r, env));
             return make_vector(std::move(elems));
         }
         case TAG_DICT: {
@@ -347,26 +298,22 @@ Val decode_val(BinReader& r) {
             auto* dm = d.as_dict();
             for (uint32_t i = 0; i < n; ++i) {
                 std::string k = r.str();
-                Val v = decode_val(r);
+                Val v = decode_val(r, env);
                 dm->map()[k] = std::move(v);
             }
             return d;
         }
         case TAG_TENSOR: {
-            torch::ScalarType st = code_to_scalar_type(r.u8());
+            uint8_t dtype_code = r.u8();
             uint8_t ndim = r.u8();
             std::vector<int64_t> shape(ndim);
             for (uint8_t i = 0; i < ndim; ++i) shape[i] = r.i64();
             uint64_t nbytes = r.u64();
-            torch::Tensor t = torch::empty(shape, torch::TensorOptions().dtype(st));
-            uint64_t expected = static_cast<uint64_t>(t.numel()) * static_cast<uint64_t>(t.element_size());
-            if (nbytes != expected) {
-                throw LispError("remote: tensor byte size mismatch");
-            }
+            std::vector<uint8_t> raw(static_cast<size_t>(nbytes));
             if (nbytes > 0) {
-                r.read_bytes(t.data_ptr(), static_cast<size_t>(nbytes));
+                r.read_bytes(raw.data(), static_cast<size_t>(nbytes));
             }
-            return make_tensor(std::move(t));
+            return remote_decode_tensor(dtype_code, shape, raw.data(), raw.size(), env);
         }
         default:
             throw LispError("remote: unknown wire tag " + std::to_string(tag));
@@ -449,11 +396,8 @@ void set_cloexec(int fd) {
 }
 
 std::string self_exe_path() {
-    char buf[4096];
-    ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    if (n <= 0) return "./litorch";
-    buf[n] = '\0';
-    return std::string(buf);
+    std::string exe = get_executable_path();
+    return exe.empty() ? "./litorch" : exe;
 }
 
 std::string sym_or_str(const Val& v, const char* ctx) {
@@ -642,13 +586,13 @@ int serve_rpc_session_env(Rc<EnvObj> root_env, int read_fd, int write_fd) {
                     break;
                 }
                 case REQ_EVAL_EXPR: {
-                    Val expr = decode_val(r);
+                    Val expr = decode_val(r, root_env.get());
                     result = eval(std::move(expr), root_env);
                     break;
                 }
                 case REQ_SET_VAR: {
                     std::string name = r.str();
-                    Val val = decode_val(r);
+                    Val val = decode_val(r, root_env.get());
                     root_env->define(name, std::move(val));
                     result = Val::make_void();
                     break;
@@ -660,7 +604,7 @@ int serve_rpc_session_env(Rc<EnvObj> root_env, int read_fd, int write_fd) {
                 }
                 case REQ_CALL_FN: {
                     std::string fn_name = r.str();
-                    Val args_list = decode_val(r);
+                    Val args_list = decode_val(r, root_env.get());
                     Val proc = root_env->get(intern_symbol(fn_name));
                     auto args_vec = list_to_vec(args_list, "remote-call");
                     result = apply_proc(proc, args_vec, root_env.get());
@@ -908,7 +852,7 @@ void register_remote(EnvObj* env) {
         return Val::make_bool(rc > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)));
     });
 
-    def("remote-recv!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+    def("remote-recv!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
         if (args.size() != 1) throw LispError("remote-recv!: expects 1 conn");
         auto* c = expect_conn("remote-recv!", args[0]);
         if (!c->alive()) throw LispError("remote-recv!: connection is closed");
@@ -920,7 +864,7 @@ void register_remote(EnvObj* env) {
         }
         BinReader r(payload.data(), payload.size());
         if (type == RESP_OK) {
-            return decode_val(r);
+            return decode_val(r, call_env);
         }
         if (type == RESP_ERR) {
             std::string err = r.str();

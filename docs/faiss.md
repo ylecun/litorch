@@ -1,6 +1,6 @@
-# Meta FAISS Vector Similarity Search & Clustering (`lib/faiss.scm`)
+# Meta FAISS Vector Similarity Search & Clustering (`packages/faiss`)
 
-LiTorch provides a native C++17 binding to **Meta's FAISS 1.14+** (`src/faiss_ext.cpp` → `build/liblitorch_faiss.so`) paired with an OOP & functional Scheme wrapper (`lib/faiss.scm`) featuring **direct PyTorch Tensor I/O** (`float32` vectors, `int64` IDs).
+LiTorch provides a native C++17 binding to **Meta's FAISS 1.14+** (`src/faiss_ext.cpp` → `build/liblitorch_faiss.so`) paired with an OOP & functional Scheme wrapper (`packages/faiss`) featuring **direct PyTorch Tensor I/O** (`float32` vectors, `int64` IDs).
 
 ---
 
@@ -79,3 +79,8 @@ make faiss
 ## Demo & Tests
 - Benchmark & neural retrieval demo: [`examples/algorithms/faiss_demo.scm`](../examples/algorithms/faiss_demo.scm)
 - Automated test suite: [`tests/test_faiss.scm`](../tests/test_faiss.scm)
+
+<!-- doc-nav -->
+---
+
+← Previous: [DWIM & PyTorch Translators](translators.md) · [Documentation Index](README.md) · Next: [LiTorch IDE](ide.md) →

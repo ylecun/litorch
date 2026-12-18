@@ -1,0 +1,6 @@
+((name . "control")
+ (version . "1.0.0")
+ (description . "Trajectory optimization & Model Predictive Control: CEM, MPPI, differentiable Shooting MPC, and iLQR")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

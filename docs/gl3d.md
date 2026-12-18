@@ -1,8 +1,8 @@
-# LiTorch 3D Graphics Library (`lib/gl3d.scm`)
+# LiTorch 3D Graphics Library (`packages/gl3d`)
 
-Hardware-accelerated 3D rendering for LiTorch backed by **Qt 6 `QOpenGLWidget` + OpenGL 3.3 Core** (`src/gl3d_qt.cpp` → `build/liblitorch_gl3d.so`, wrapped by `lib/gl3d.scm`).
+Hardware-accelerated 3D rendering for LiTorch backed by **Qt 6 `QOpenGLWidget` + OpenGL 3.3 Core** (`src/gl3d_qt.cpp` → `build/liblitorch_gl3d.so`, wrapped by `packages/gl3d`).
 
-Because `Scene3D` inherits from `Widget` (`lib/gui.scm`), it embeds natively inside any Qt 6 layout (`Window`, `VBox`, `HBox`, `Grid`) alongside buttons, sliders, timers, and LiTorch's non-blocking Live REPL.
+Because `Scene3D` inherits from `Widget` (`packages/gui`), it embeds natively inside any Qt 6 layout (`Window`, `VBox`, `HBox`, `Grid`) alongside buttons, sliders, timers, and LiTorch's non-blocking Live REPL.
 
 ---
 
@@ -20,7 +20,7 @@ Load from Scheme with:
 (import "gl3d")
 ```
 
-*(Automatically imports `lib/gui.scm` and initializes Qt 6.)*
+*(Automatically imports `packages/gui` and initializes Qt 6.)*
 
 ---
 
@@ -141,3 +141,8 @@ All return `[4, 4]` `float32` PyTorch tensors compatible with `(scene 'set-matri
 ```
 
 Launches a Qt 6 + OpenGL 3.3 Core studio animating a real-time PyTorch two-source wave-interference heightfield alongside a textured rotating cube, specular sphere, tilting torus, and orbiting 3D point cloud, with live sliders for frequency, amplitude, orbit speed, colormap selection, wireframe toggle, and PNG snapshots.
+
+<!-- doc-nav -->
+---
+
+← Previous: [Qt 6 OOP GUI Toolkit](gui.md) · [Documentation Index](README.md) · Next: [OpenCSG Solid Modeling](opencsg.md) →

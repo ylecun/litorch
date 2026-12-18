@@ -1,0 +1,6 @@
+((name . "neural_synth")
+ (version . "1.0.0")
+ (description . "Differentiable causal a-trous ConvNet neural audio synthesizer (DDSP + MIDI)")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("music")))

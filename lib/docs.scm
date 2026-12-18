@@ -45,16 +45,16 @@
   Try: (help define-native), (help ffi-fn), (help ffi-callback), (help ffi-load-extension)")
 
 (set-doc! 'gui
-  "LiTorch Qt 6 OOP GUI Toolkit:
-  Load via (load \"lib/gui.scm\"). Automatically installs a non-blocking
+  "LiTorch Qt 6 OOP GUI Toolkit (packages/gui + build/liblitorch_qt.so):
+  Load via `(import \"gui\")`. Automatically installs a non-blocking
   REPL event hook so windows stay live and clickable while you type!
   Classes: Application, Window, Widget, VBox, HBox, Grid, Label, Button,
            LineEdit, TextEdit, CheckBox, Slider, SpinBox, ProgressBar,
            ComboBox, Canvas, PlotCanvas, Image, Sprite, Timer.
-  Try: (load \"lib/gui.scm\") then (help Window), (help Canvas), or (help Sprite)")
+  Try: (import \"gui\") then (help Window), (help Canvas), or (help Sprite)")
 
 (set-doc! 'gl3d
-  "LiTorch 3D Graphics Library (lib/gl3d.scm + build/liblitorch_gl3d.so):
+  "LiTorch 3D Graphics Library (packages/gl3d + build/liblitorch_gl3d.so):
   Load via `(import \"gl3d\")`. Hardware-accelerated Qt 6 QOpenGLWidget + OpenGL 3.3 Core.
   Viewport Class:  Scene3D (inherits Widget; mouse Orbit/Pan/Zoom, Blinn-Phong & custom GLSL,
                    add-mesh!, add-surface!, add-points!, add-lines!, add-grid!, add-axes!,
@@ -65,7 +65,7 @@
   Transforms:      mat4-identity, mat4-translate, mat4-scale, mat4-rotate-x/y/z, mat4-mul")
 
 (set-doc! 'mujoco
-  "LiTorch MuJoCo Physics & Robotics Interface (lib/mujoco.scm + build/liblitorch_mujoco.so):
+  "LiTorch MuJoCo Physics & Robotics Interface (packages/mujoco + build/liblitorch_mujoco.so):
   Load via `(import \"mujoco\")`. Install SDK via `./scripts/setup_mujoco.sh`.
   Classes:         MjModel (MJCF/URDF/.mjb/inline XML loading, info, names, ctrl-range, geoms),
                    MjSim (reset!, step!, forward!, inverse!, qpos/qvel/ctrl/sensordata tensors,
@@ -98,15 +98,15 @@
   Effects:         audio-delay, audio-reverb, audio-compressor")
 
 (set-doc! 'music
-  "LiTorch Linux Music Systems Interface (lib/music.scm + build/liblitorch_music.so):
-  Load via `(import \"music\")`. Uses ALSA PCM (PipeWire-compatible) & ALSA Sequencer MIDI.
+  "LiTorch Real-Time Music Systems Interface (packages/music):
+  Load via `(import \"music\")`. Auto-selects PipeWire/ALSA (Linux) or CoreAudio/CoreMIDI (macOS).
   Discovery:       music-audio-devices, music-midi-ports, music-print-devices, music-find-midi-port
   Audio Streams:   AudioOut (sync or async ring-buffer), AudioIn (capture to PyTorch Tensor)
   MIDI Ports:      MidiPort, MidiOut, MidiIn (note-on!/off!, cc!, pitch-bend!, sysex!, poll, read, connect-to!/from!)
   Theory & Synth:  midi->hz, hz->midi, note->midi, midi->note, music-scale, music-chord, PolySynth")
 
 (set-doc! 'modular
-  "LiTorch Differentiable Eurorack Modular Synthesizer (lib/modular.scm + lib/modular_dsp.scm):
+  "LiTorch Differentiable Eurorack Modular Synthesizer (packages/modular):
   Load via `(import \"modular\")`. End-to-end differentiable via PyTorch Autograd & C++17 BPTT kernels.
   Patchbay:        Rack (add!, patch!, unpatch!, parameters, zero-grad!, reset!, render, render-out, print-patch, play!)
   Sources:         VCO, SuperSaw, NoiseGen, KarplusStrong
@@ -394,6 +394,8 @@ Example:
 (set-doc! 'hash-string "(hash-string str) — Return 16-char lowercase hex FNV-1a 64-bit hash of str.")
 (set-doc! 'string-join "(string-join list-of-strings [sep]) — Join strings with separator sep (default \"\").")
 (set-doc! 'torch-prefix "(torch-prefix) — Return the libtorch installation prefix compiled into litorch.")
+(set-doc! 'torch-loaded? "(torch-loaded?) — Return #t if the on-demand PyTorch backend (build/liblitorch_torch.so) is currently loaded, else #f.")
+(set-doc! 'torch-load! "(torch-load! [path]) — Explicitly load the on-demand PyTorch backend (build/liblitorch_torch.so, including XPU if built with it) and register all tensor/torch builtins. Called automatically by the prelude on first use of any PyTorch primitive.")
 
 ;; ==================== PyTorch Tensor Class & Operations ====================
 
@@ -495,7 +497,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
 (set-doc! 'nn-avg-pool3d "(nn-avg-pool3d input kernel [stride] [padding]) — 3D average pooling.")
 (set-doc! 'nn-group-norm "(nn-group-norm input num-groups [weight] [bias] [eps]) — Group normalization.")
 (set-doc! 'faiss
-  "LiTorch Meta FAISS Vector Similarity Search & Clustering Library (lib/faiss.scm):
+  "LiTorch Meta FAISS Vector Similarity Search & Clustering Library (packages/faiss):
   Load via `(import \"faiss\")` (build with `./scripts/setup_faiss.sh` or `make faiss`).
   Indexes:     FaissIndex (universal index_factory + 'load/'save!), FaissFlatL2, FaissFlatIP,
                FaissFlatCosine, FaissIVFFlat, FaissIVFPQ, FaissHNSW, FaissIDMap
@@ -558,12 +560,15 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
 (set-doc! 'tensor-load "(tensor-load path) — Load serialized tensor via torch::load.")
 (set-doc! 'torch-version "(torch-version) — Return linked libtorch version string.")
 (set-doc! 'torch-config "(torch-config) — Return full libtorch build configuration string (MKL, oneDNN, OpenMP, AVX2, XPU, CUDA).")
-(set-doc! 'torch-devices "(torch-devices) — Return list of available PyTorch device symbols (e.g. '(cpu), '(cpu xpu), '(cpu cuda)).")
-(set-doc! 'torch-default-device "(torch-default-device) — Return best available training device ('cuda -> 'xpu -> 'cpu).")
+(set-doc! 'torch-devices "(torch-devices) — Return list of available PyTorch device symbols (e.g. '(cpu), '(cpu xpu), '(cpu cuda), '(cpu mps)).")
+(set-doc! 'torch-default-device "(torch-default-device) — Return best available training device ('cuda -> 'xpu -> 'mps -> 'cpu).")
 (set-doc! 'torch-xpu-available? "(torch-xpu-available?) — Return #t if Intel Arc GPU (XPU) backend is compiled in and available.")
 (set-doc! 'torch-xpu-device-count "(torch-xpu-device-count) — Return number of detected Intel XPU devices.")
 (set-doc! 'torch-xpu-synchronize! "(torch-xpu-synchronize! [dev-idx]) — Wait for all kernels on Intel XPU device to finish.")
 (set-doc! 'torch-cuda-synchronize! "(torch-cuda-synchronize!) — Wait for all kernels on CUDA device to finish.")
+(set-doc! 'torch-mps-available? "(torch-mps-available?) — Return #t if Apple Silicon Metal (MPS) GPU backend is available on macOS.")
+(set-doc! 'torch-mps-synchronize! "(torch-mps-synchronize!) — Wait for queued Apple Silicon Metal (MPS) operations to finish.")
+(set-doc! 'os-platform "(os-platform) — Return host OS platform symbol ('linux, 'macos, or 'windows).")
 (set-doc! 'torch-mkldnn-available? "(torch-mkldnn-available?) — Return #t if Intel oneDNN (MKL-DNN) CPU acceleration is enabled.")
 (set-doc! 'torch-openmp-available? "(torch-openmp-available?) — Return #t if OpenMP CPU multithreading is enabled.")
 (set-doc! 'openvino
@@ -621,7 +626,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   "(remote-recv! conn) — Receive and decode the next RPC reply (re-throws remote errors locally).")
 
 (set-doc! 'opencsg
-  "OpenCSG Programmatic 3D Solid Modeling (`lib/opencsg.scm`, backed by OpenCSG 1.8.2 + Qt 6):
+  "OpenCSG Programmatic 3D Solid Modeling (packages/opencsg, backed by OpenCSG 1.8.2 + Qt 6):
   Load via `(import \"opencsg\")` (requires `bash scripts/setup_opencsg.sh && make opencsg`).
   Primitives: csg-cube, csg-sphere, csg-cylinder, csg-cone, csg-prism, csg-torus,
               csg-polyhedron, csg-extrude-linear, csg-extrude-rotate.
@@ -634,7 +639,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   See docs/opencsg.md and examples/graphics/opencsg_demo.scm.")
 
 (set-doc! 'cgal
-  "CGAL 6.x Exact Computational Geometry & B-Rep Solid Modeling (`lib/cgal.scm`):
+  "CGAL 6.x Exact Computational Geometry & B-Rep Solid Modeling (packages/cgal):
   Load via `(import \"cgal\")` (requires `bash scripts/setup_cgal.sh && make cgal`).
   Class:      CGALMesh (exact Surface_mesh with `union`, `difference`, `intersection`, `clip`,
               `hull`, `minkowski`, `remesh`, `simplify`, `smooth`, `subdivide`, `fill-holes`,
@@ -643,15 +648,15 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Primitives: cgal-cube, cgal-sphere, cgal-cylinder, cgal-cone, cgal-prism, cgal-torus,
               cgal-extrude-linear, cgal-extrude-rotate, cgal-load.
   Operators:  cgal+ / cgal- / cgal&, cgal-hull, cgal-minkowski, cgal-poly2d-offset,
-              cgal-polar-array, cgal-linear-array, csg->cgal (bridge from lib/opencsg.scm),
+              cgal-polar-array, cgal-linear-array, csg->cgal (bridge from packages/opencsg),
               cgal-show, cgal-version.
   See docs/cgal.md and examples/graphics/cgal_demo.scm.")
 
 (set-doc! 'video
-  "V4L2 Live Camera & FFmpeg Video I/O (`lib/video.scm`):
-  Load via `(import \"video\")` (requires `bash scripts/setup_ffmpeg.sh && make video`).
-  Classes:    Camera (V4L2 DMA capture: `grab`, `grab-with-meta`, `controls`, `set-control!`,
-                      `info`, `close!`),
+  "Live Camera (Linux V4L2 / macOS AVFoundation) & FFmpeg Video I/O (lib/video.scm):
+  Load via `(import \"video\")` (Linux: `bash scripts/setup_ffmpeg.sh && make video`; macOS: `bash scripts/setup_macos.sh`).
+  Classes:    Camera (V4L2 / AVFoundation capture: `grab`, `grab-with-meta`, `controls`,
+                      `set-control!`, `info`, `close!`),
               VideoReader (FFmpeg file/RTSP reader: `read`, `read-batch`, `seek!`, `info`, `close!`),
               VideoWriter (FFmpeg MP4/MKV encoder: `write!`, `write-batch!`, `close!`).
   Helpers:    camera-list, camera-formats, video-open, video-read-all, video-write-tensor,
@@ -673,3 +678,176 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
     (uninstall-package \"vecmath\")
     (list-packages) / (search-packages \"query\") / (package-info \"nnlib\") / (create-package! \"name\")
   See docs/packages.md.")
+
+;; ==================== Core Libraries & Bundled Package Topics ====================
+
+(set-doc! 'match
+  "Algebraic Pattern Matching (lib/match.scm, loaded automatically):
+  Supports literals, wildcards (`_`), variable bindings, quasiquote/list destructuring,
+  `cons`/`list`/`vector`/`dict`/OOP class patterns, predicates (`(? pred pat)`),
+  `and`/`or`/`not`, and `(when guard ...)` clauses.
+  Key forms: match, match-lambda, match-let, match-let*.
+  See docs/systems.md.")
+
+(set-doc! 'data
+  "Zero-GIL Multi-Threaded C++17 DataLoader (lib/data.scm + build/liblitorch_data.so):
+  Load via `(import \"data\")`.
+  Prefetches shuffled mini-batches on background C++ threads with zero GIL contention,
+  optional pinned memory and async device transfer.
+  Class: PrefetchDataLoader. See docs/systems.md.")
+
+(set-doc! 'profile
+  "C++ VM Call Profiler & nnlib Per-Layer Profiler (lib/profile.scm):
+  Load via `(import \"profile\")`.
+  Functions: profile-run, profile-report, profile-model (per-layer latency, params & FLOPs),
+             memory-report, vm-profile-start!, vm-profile-stop!, vm-profile-stats.
+  See docs/systems.md.")
+
+(set-doc! 'dl_compiler
+  "Homoiconic Deep Learning Compiler Suite (packages/dl_opt, shape_verify, ad_compile):
+  - `(import \"dl_opt\")`: algebraic/numerical rewrites (`dl-rewrite`), DP MatMul chain
+    optimization (`dl-opt-matmul`), CSE (`dl-cse`), automatic C++17 autograd kernel fusion
+    (`define-optimized`), and Conv2d+BatchNorm2d folding (`optimize-sequential`).
+  - `(import \"shape_verify\")`: Z3 static symbolic tensor shape proofs (`verify-model-shapes`,
+    `verify-expr-shapes`) and backwards input shape synthesis (`solve-valid-input-shape`).
+  - `(import \"ad_compile\")`: source-to-source Reverse (VJP) & Forward (JVP) AD compiled
+    to zero-tape OpenMP C++17 kernels (`define-native-vjp`, `define-native-jvp`, `ad-vjp-ast`).
+  See docs/dl_compiler.md and examples/neural/homoiconic_dl_compiler_demo.scm.")
+
+(set-doc! 'dl_opt
+  "Homoiconic DL Graph Optimizer & Automatic C++17 Fuser (packages/dl_opt):
+  Load via `(import \"dl_opt\")`.
+  Key forms: define-optimized, dl-rewrite, dl-opt-matmul, dl-cse, dl-fuse-kernels,
+             fold-conv-bn, optimize-sequential. See docs/dl_compiler.md.")
+
+(set-doc! 'shape_verify
+  "Z3 Static Symbolic Tensor Shape Verifier & Backwards Solver (packages/shape_verify):
+  Load via `(import \"shape_verify\")` (requires Z3: `bash scripts/setup_z3.sh`).
+  Key functions: verify-model-shapes, verify-expr-shapes, solve-valid-input-shape.
+  See docs/dl_compiler.md.")
+
+(set-doc! 'ad_compile
+  "Source-to-Source Reverse (VJP) & Forward (JVP) AD -> OpenMP C++17 (packages/ad_compile):
+  Load via `(import \"ad_compile\")`.
+  Key forms: define-native-vjp, define-native-jvp, ad-vjp-ast, ad-jvp-ast.
+  See docs/dl_compiler.md.")
+
+(set-doc! 'sym
+  "Symbolic Algebra, Calculus & Fused C++17 Autograd Codegen (packages/sym):
+  Load via `(import \"sym\")`.
+  Algebraic simplification (`sym-simplify`), differentiation (`sym-diff`, `sym-grad`,
+  `sym-jacobian`, `sym-hessian`), Taylor expansion (`sym-taylor`), LaTeX (`sym->latex`),
+  and compilation to fused C++17 native/autograd kernels (`sym->native`, `sym->autograd`).
+  See docs/advanced_libraries.md.")
+
+(set-doc! 'control
+  "Trajectory Optimization & Model Predictive Control (packages/control):
+  Load via `(import \"control\")`.
+  Planners: cem-plan (Cross-Entropy Method), mppi-plan (MPPI), shooting-mpc (differentiable
+  gradient-based MPC), ilqr-solve (iterative LQR with exact/autodiff dynamics).
+  See docs/advanced_libraries.md.")
+
+(set-doc! 'prob
+  "Differentiable Probabilistic Programming Language (packages/prob):
+  Load via `(import \"prob\")`.
+  9 PyTorch distributions (`Normal`, `Uniform`, `Bernoulli`, `Categorical`, `Beta`, `Gamma`,
+  `Exponential`, `Laplace`, `Poisson`) + inference engines (`prob-map`, `prob-svi`,
+  `prob-hmc`, `prob-importance`). See docs/advanced_libraries.md.")
+
+(set-doc! 'z3
+  "Microsoft Z3 SMT Solver Dynamic FFI Bridge (packages/z3):
+  Load via `(import \"z3\")` (install binary via `bash scripts/setup_z3.sh`).
+  S-expression SMT-LIB2 interface for SAT/UNSAT solving, model extraction, integer/real/bitvector
+  arithmetic, and theorem proving (`z3-solve`, `z3-prove`, `Z3Solver`).
+  See docs/advanced_libraries.md.")
+
+(set-doc! 'gofai
+  "GOFAI Symbolic & Neuro-Symbolic Inference Engine (packages/gofai):
+  Load via `(import \"gofai\")`.
+  6 engines: Robinson unification, Prolog backward chaining with proof trees, MYCIN
+  forward chaining with certainty factors, differentiable PyTorch soft-logic, AC-3/MRV
+  CSP solver, STRIPS A* planner, and Minsky Frames.
+  See docs/gofai.md and examples/algorithms/gofai_demo.scm.")
+
+(set-doc! 'lean
+  "Lean 4 Persistent Tactic Server Bridge (packages/lean):
+  Load via `(import \"lean\")` (setup via `bash scripts/setup_lean.sh`).
+  Communicates over a sub-millisecond POSIX pipe with `build/lean_tactic_server` for O(1)
+  branching immutable `ProofState` snapshots and full Lean 4 kernel checking.
+  See docs/lean.md.")
+
+(set-doc! 'proof_world_model
+  "JEPA Action-Conditioned Proof World Model & Lean 4 Proof Search (packages/proof_world_model):
+  Load via `(import \"proof_world_model\")`.
+  Records kernel-verified CWM JSONL proof traces, trains an EMA/VICReg JEPA `ProofWorldModel`,
+  and runs Best-First tactic search over Lean 4 goals.
+  See docs/lean.md and examples/neural/proof_world_model_demo.scm.")
+
+(set-doc! 'trace
+  "C++ VM Execution Tracer for Code World Models (packages/trace):
+  Load via `(import \"trace\")`.
+  Zero-overhead C++ VM hook (`trace-run`) recording `(state_t, instruction, state_t1, delta)`
+  JSONL/S-expr execution trajectories with call stacks, locals, OOP fields, and tensor summaries.
+  See docs/tracing.md and examples/core/cwm_trace_demo.scm.")
+
+(set-doc! 'dwim
+  "DWIM ('Do What I Mean') Compile-Time Natural-Language Code Synthesis (packages/dwim):
+  Load via `(import \"dwim\")` (requires Antigravity CLI `agy` or custom `*dwim-backend*`).
+  Synthesizes and caches native-VM-compiled LiTorch functions from plain English specs.
+  Key forms: dwim, define-dwim, dwim-expand, *dwim-model*, *dwim-effort*.
+  See docs/translators.md.")
+
+(set-doc! 'translate
+  "100% Local Offline Bidirectional PyTorch <-> LiTorch AST Translators (packages/translate):
+  Load via `(import \"translate\")`.
+  Functions: torch->litorch, litorch->torch, eval-pytorch, translate-file.
+  CLI tools: scripts/torch2litorch.py, scripts/fx2litorch.py, scripts/litorch2torch.
+  See docs/translators.md.")
+
+(set-doc! 'ide
+  "Self-Hosted LiTorch Qt 6 IDE (packages/ide):
+  Launch standalone via `./scripts/litorch-ide` or live in REPL via `(import \"ide\")` + `(ide-start)`.
+  Split-pane Qt 6 editor with Lisp highlighting, live paren matching, Emacs/Standard/Vim modes,
+  integrated REPL, Object Inspector, Preferences, and PyTorch/NL Translator window.
+  See docs/ide.md.")
+
+(set-doc! 'raylib
+  "raylib 5.5 Game Engine & PyTorch Tensor Bridge (packages/raylib):
+  Load via `(import \"raylib\")` (build via `bash scripts/setup_raylib.sh && make raylib`).
+  Hardware 2D/3D rendering, custom GLSL shaders, procedural meshes/heightfields, audio, input,
+  and zero-copy RenderTexture <-> PyTorch Tensor bridges.
+  See docs/raylib.md and examples/graphics/raylib_demo.scm.")
+
+(set-doc! 'neural_synth
+  "Causal A Trous ConvNet Neural Audio Synthesizer (packages/neural_synth):
+  Load via `(import \"neural_synth\")`.
+  Classes: CausalAtrousConv1d, AtrousBlock, NeuralSynth, TimbreBank, NeuralSynthStreamer.
+  Functions: neural-synth-encode-features, neural-synth-loss, neural-synth-extract-from-wav.
+  See docs/neural_music.md and examples/audio/neural_synth_demo.scm.")
+
+(set-doc! 'jazz_composer
+  "Bebop & Hardbop 3-Track Piano-Roll Jazz Composer (packages/jazz_composer):
+  Load via `(import \"jazz_composer\")`.
+  Causal Transformer (`JazzPianoRollPredictor`) conditioned on chord chroma & metrical features,
+  8 built-in bebop/hardbop standards, and direct rendering via `packages/neural_synth`.
+  See docs/neural_music.md and examples/audio/jazz_composer_demo.scm.")
+
+(set-doc! 'jazz_chords
+  "Jazz Chord Progressions Corpus Dataset & Causal Transformer (packages/jazz_chords):
+  Load via `(import \"jazz_chords\")`.
+  2,614 jazz standards (230,308 bar-aligned tokens, 140-token vocab, O(1) 12-key transposition).
+  Classes & functions: JazzChordsDataset, JazzChordPredictor, jazz-chords-train!.
+  Bridges directly into `packages/jazz_composer` via `(ds 'tokens->chart toks)`.
+  See docs/neural_music.md and examples/audio/jazz_chords_demo.scm.")
+
+(set-doc! 'analog_synth
+  "Polyphonic Minimoog / EMS VCS3 Analog Synthesizer (packages/analog_synth):
+  Load via `(import \"analog_synth\")`.
+  8-voice polyphonic analog synth with ladder filter, ADSR, LFO, and real-time audio/MIDI I/O.
+  See examples/audio/poly_analog_synth.scm.")
+
+(set-doc! 'eurorack_gui
+  "Interactive Eurorack Modular Studio Qt 6 GUI (packages/eurorack_gui):
+  Load via `(import \"eurorack_gui\")`.
+  Interactive rack builder & VCS3/MatrixBrute bipolar pin-matrix GUI for all 26 `packages/modular`
+  modules with live gradient sound matching. See docs/modular.md and examples/audio/eurorack_studio.scm.")

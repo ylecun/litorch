@@ -1,0 +1,6 @@
+((name . "sym")
+ (version . "1.0.0")
+ (description . "Symbolic algebra, differentiation, Taylor expansion, LaTeX rendering & fused C++17 autograd kernel codegen")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

@@ -128,9 +128,18 @@
 (import "geomkit" as 'gk)
 (assert-near (gk.area-tri '(2 0 0) '(0 3 0)) 3.0 1e-6 "Git package importing dependency works")
 
-;; 5g. Test `list-packages` & `uninstall-package`
+;; 5g. Test `list-packages`, migrated bundled packages & `uninstall-package`
 (define lp (list-packages 'quiet? #t))
 (assert-true (>= (length (cdr (assq 'installed lp))) 3) "list-packages tracks installed packages")
+(assert-true (>= (length (cdr (assq 'bundled lp))) 25) "list-packages lists migrated bundled packages")
+(assert-true (string? (resolve-package-path "gui")) "resolves migrated package gui")
+(assert-true (string? (resolve-package-path "sym")) "resolves migrated package sym")
+(assert-true (string? (resolve-package-path "modular")) "resolves migrated package modular")
+(assert-true (string? (resolve-package-path "dl_opt")) "resolves migrated package dl_opt")
+(assert-true (string? (resolve-package-path "dwim")) "resolves migrated package dwim")
+(assert-true (string? (resolve-package-path "ide")) "resolves migrated package ide")
+(import "sym" as 'S)
+(assert-true (equal? (S.sym-diff '(+ (* x x) (* 3 x)) 'x) '(+ (* 2 x) 3)) "namespaced import of migrated package sym works")
 (uninstall-package "geomkit")
 (uninstall-package "vecmath")
 (uninstall-package "greeter")

@@ -1,6 +1,6 @@
-# OpenCSG Programmatic 3D Solid Modeling (`lib/opencsg.scm`)
+# OpenCSG Programmatic 3D Solid Modeling (`packages/opencsg`)
 
-LiTorch includes a native C++17 **OpenCSG 1.8.2** interface (`src/opencsg_ext.cpp` → `build/liblitorch_opencsg.so`) paired with an OpenSCAD-style functional/OOP CAD library (`lib/opencsg.scm`). You can build arbitrarily nested parametric 3D solids using Constructive Solid Geometry (CSG), inspect them live in an interactive Qt 6 + OpenGL viewport (non-blocking from the REPL!), cast vectorized PyTorch rays against the exact CSG solid, render images to PyTorch tensors, and export watertight binary `.stl` meshes for 3D printing or downstream simulation.
+LiTorch includes a native C++17 **OpenCSG 1.8.2** interface (`src/opencsg_ext.cpp` → `build/liblitorch_opencsg.so`) paired with an OpenSCAD-style functional/OOP CAD library (`packages/opencsg`). You can build arbitrarily nested parametric 3D solids using Constructive Solid Geometry (CSG), inspect them live in an interactive Qt 6 + OpenGL viewport (non-blocking from the REPL!), cast vectorized PyTorch rays against the exact CSG solid, render images to PyTorch tensors, and export watertight binary `.stl` meshes for 3D printing or downstream simulation.
 
 ---
 
@@ -68,7 +68,7 @@ All primitives return immutable CSG AST nodes that can be freely reused across t
 
 ## 4. CSG Boolean Operations & DNF Normalization
 
-OpenCSG renders sums of products (Disjunctive Normal Form: unions of intersections/subtractions of primitives). `lib/opencsg.scm` automatically normalizes **arbitrarily nested** unions, differences, and intersections—including De Morgan expansion of `A \ (B ∩ C)` and `A ∩ (B \ C)`—via `csg-compile-dnf`.
+OpenCSG renders sums of products (Disjunctive Normal Form: unions of intersections/subtractions of primitives). `packages/opencsg` automatically normalizes **arbitrarily nested** unions, differences, and intersections—including De Morgan expansion of `A \ (B ∩ C)` and `A ∩ (B \ C)`—via `csg-compile-dnf`.
 
 | Operator | Alias | Semantics |
 |---|---|---|
@@ -134,3 +134,8 @@ Transforms accept one or more child solids (multiple children are implicitly uni
 ;; (cadr rc)  -> dists   [2] float32 (exact distance = 4.0 to front face at z = +1.0)
 ;; (caddr rc) -> normals [2, 3] float32 ([0, 0, +1])
 ```
+
+<!-- doc-nav -->
+---
+
+← Previous: [3D Graphics (OpenGL 3.3)](gl3d.md) · [Documentation Index](README.md) · Next: [CGAL Exact B-Rep CAD](cgal.md) →

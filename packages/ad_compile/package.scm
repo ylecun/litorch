@@ -1,0 +1,6 @@
+((name . "ad_compile")
+ (version . "1.0.0")
+ (description . "Source-to-source Reverse (VJP) & Forward (JVP) Automatic Differentiation compiled to zero-tape OpenMP C++17")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

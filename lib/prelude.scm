@@ -376,3 +376,82 @@ Automatically appends `.scm` if omitted."
 
 (define import libload
   "Alias for `libload`: resolve and load a library file once via `*load-path*`.")
+
+;; Mixed-Precision Automatic Casting (AMP) macro
+(define-macro (with-autocast . args)
+  "Run `body...` inside PyTorch Automatic Mixed Precision (`at::autocast`).
+Forms:
+  (with-autocast body...)                    ; default device (`torch-default-device`), `'bfloat16`
+  (with-autocast 'cpu 'bfloat16 body...)     ; explicit device & dtype (`'bfloat16` or `'float16`)
+  (with-autocast ('xpu 'bfloat16) body...)   ; parenthesized `(device dtype)` header"
+  (let* ((has-pair-hdr (and (pair? args) (pair? (car args))
+                            (not (eq? (caar args) 'quote))
+                            (= (length (car args)) 2)))
+         (has-two-syms (and (not has-pair-hdr) (>= (length args) 3)
+                            (pair? (car args)) (eq? (caar args) 'quote)
+                            (pair? (cadr args)) (eq? (caadr args) 'quote)))
+         (dev  (cond (has-pair-hdr (caar args))
+                     (has-two-syms (car args))
+                     (else '(torch-default-device))))
+         (dt   (cond (has-pair-hdr (cadar args))
+                     (has-two-syms (cadr args))
+                     (else ''bfloat16)))
+         (body (cond (has-pair-hdr (cdr args))
+                     (has-two-syms (cddr args))
+                     (else args))))
+    `(torch-autocast-call ,dev ,dt (lambda () ,@body))))
+
+;; ==================== On-Demand PyTorch Backend Autoloading ====================
+;; Core `litorch` starts without linking libtorch or libtorch_xpu (~10 MiB RSS).
+;; Installing lightweight lazy autoload stubs in the prelude keeps every PyTorch
+;; primitive available transparently while deferring `build/liblitorch_torch.so`
+;; loading until the first call (or an explicit `(torch-load!)`).
+
+(define *torch-autoload-symbols*
+  '(tensor tensor-zeros tensor-ones tensor-empty tensor-full tensor-eye
+    tensor-arange tensor-linspace tensor-logspace tensor-rand tensor-randn tensor-randint
+    tensor-randperm tensor-zeros-like tensor-ones-like tensor-full-like tensor-rand-like tensor-randn-like
+    tensor-from-ptr torch-manual-seed! tensor-shape tensor-size tensor-ndim tensor-numel
+    tensor-dtype tensor-device tensor-strides tensor-contiguous? tensor-requires-grad? tensor-item
+    tensor->list tensor-clone tensor-detach tensor-contiguous tensor-to tensor-data-ptr
+    tensor-ref tensor-set! tensor-slice tensor-select tensor-narrow tensor-index-select
+    tensor-gather tensor-masked-select tensor-masked-fill tensor-where tensor-nonzero tensor-reshape
+    tensor-view tensor-transpose tensor-t tensor-permute tensor-squeeze tensor-unsqueeze
+    tensor-flatten tensor-expand tensor-repeat tensor-cat tensor-stack tensor-split
+    tensor-chunk tensor-flip tensor-roll tensor-unfold tensor-add tensor-sub
+    tensor-mul tensor-div tensor-floor-div tensor-remainder tensor-pow tensor-clamp
+    tensor-add! tensor-sub! tensor-mul! tensor-div! tensor-zero! tensor-fill!
+    tensor-copy! tensor-neg tensor-abs tensor-reciprocal tensor-exp tensor-expm1
+    tensor-log tensor-log2 tensor-log10 tensor-log1p tensor-sqrt tensor-rsqrt
+    tensor-sin tensor-cos tensor-tan tensor-asin tensor-acos tensor-atan
+    tensor-sinh tensor-cosh tensor-tanh tensor-sigmoid tensor-floor tensor-ceil
+    tensor-round tensor-trunc tensor-sign tensor-erf tensor-lgamma tensor-isnan
+    tensor-isinf tensor-logical-not tensor-atan2 tensor-eq tensor-ne tensor-lt
+    tensor-le tensor-gt tensor-ge tensor-allclose? tensor-equal? tensor-logical-and
+    tensor-logical-or tensor-maximum tensor-minimum tensor-sum tensor-mean tensor-prod
+    tensor-std tensor-var tensor-min tensor-max tensor-argmin tensor-argmax
+    tensor-cumsum tensor-cumprod tensor-all tensor-any tensor-norm tensor-topk
+    tensor-sort tensor-argsort tensor-unique tensor-matmul tensor-mm tensor-bmm
+    tensor-mv tensor-dot tensor-outer tensor-einsum tensor-kron tensor-trace
+    tensor-diag tensor-tril tensor-triu linalg-inv linalg-pinv linalg-det
+    linalg-slogdet linalg-solve linalg-lstsq linalg-cholesky linalg-qr linalg-svd
+    linalg-eigh linalg-matrix-rank linalg-norm fft-fft fft-ifft fft-rfft
+    fft-irfft fft-fft2 fft-ifft2 fft-fftshift fft-ifftshift tensor-real
+    tensor-imag tensor-angle tensor-conj tensor-complex tensor-polar tensor-histc
+    nn-relu nn-leaky-relu nn-gelu nn-silu nn-elu nn-sigmoid
+    nn-tanh nn-softmax nn-log-softmax nn-softplus nn-linear nn-conv1d
+    nn-conv2d nn-conv3d nn-conv-transpose2d nn-max-pool1d nn-avg-pool1d nn-max-pool2d
+    nn-max-pool3d nn-avg-pool3d nn-group-norm nn-avg-pool2d nn-adaptive-avg-pool2d nn-layer-norm
+    nn-batch-norm nn-dropout nn-embedding nn-scaled-dot-product-attention nn-pad nn-interpolate
+    nn-affine-grid nn-grid-sample nn-unfold nn-mse-loss nn-l1-loss nn-smooth-l1-loss
+    nn-cross-entropy nn-nll-loss nn-bce-loss nn-bce-with-logits-loss nn-kl-div-loss nn-cosine-similarity
+    tensor-requires-grad! tensor-backward! tensor-grad tensor-zero-grad! tensor-retain-grad! tensor-grad-fn?
+    with-no-grad with-enable-grad autograd-grad autograd-save! autograd-saved autograd-function
+    optim-sgd optim-adam optim-adamw optim-step! optim-zero-grad! optim-lr
+    optim-set-lr! optim-set-weight-decay! optim-set-momentum! tensor-save tensor-load torch-version
+    torch-config torch-cuda-available? torch-cuda-device-count torch-cuda-synchronize! torch-xpu-available? torch-xpu-device-count
+    torch-xpu-synchronize! torch-mps-available? torch-mps-synchronize! torch-mkldnn-available? torch-openmp-available? torch-devices
+    torch-default-device torch-num-threads torch-set-num-threads! torch-autocast-enabled? torch-autocast-call)
+  "List of PyTorch builtins lazily autoloaded via `build/liblitorch_torch.so` on first call.")
+
+(%torch-install-autoloads! *torch-autoload-symbols*)

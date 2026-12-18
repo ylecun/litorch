@@ -131,7 +131,7 @@
 (assert (pair? (member "lib" *load-path*)) "*load-path* includes lib")
 (assert (pair? (member "lib/nnlib" *load-path*)) "*load-path* includes lib/nnlib")
 (assert (string? (resolve-load-path "nnlib")) "resolve-load-path finds nnlib without lib/ or .scm")
-(assert (string? (resolve-load-path "gui")) "resolve-load-path finds gui in lib/")
+(assert (string? (resolve-load-path "gui")) "resolve-load-path finds gui package")
 (assert (string? (resolve-load-path "data_mnist")) "resolve-load-path finds data_mnist in lib/nnlib/")
 
 ;; Verify nested current-file-dir lookup and addpath

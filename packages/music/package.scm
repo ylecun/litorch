@@ -1,0 +1,7 @@
+((name . "music")
+ (version . "1.0.0")
+ (description . "Real-time PipeWire/ALSA (Linux) & CoreAudio/CoreMIDI (macOS) audio streaming & MIDI")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ())
+ (native-so . "build/liblitorch_music.so"))

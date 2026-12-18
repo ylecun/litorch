@@ -123,7 +123,7 @@ Both reading (`x`) and writing (`(setq x val)` or `(set! x val)`) follow this ex
 
 ## 6. Callable Objects & PyTorch `nn.Module` Pattern
 
-Defining a `call` method lets instances behave like functions (see [examples/neural/oop_nn.scm](file:///home/yann/Projects/litorch/examples/neural/oop_nn.scm)):
+Defining a `call` method lets instances behave like functions (see [examples/neural/oop_nn.scm](../examples/neural/oop_nn.scm)):
 
 ```scheme
 (define-class Module ()
@@ -187,3 +187,8 @@ In addition to message-passing `(obj 'method args...)` and `(field obj 'f)`, LiT
 | `(responds-to? obj 'sym)` | `#t` if `obj` has method `'sym` |
 | `(class-add-method! cls 'sym proc)` | Register raw `(lambda (self ...) ...)` method on `cls` |
 | `(equal? a b)` | Structural equality across same-class instances (cycle-safe) |
+
+<!-- doc-nav -->
+---
+
+← Previous: [Language & Standard Library](language.md) · [Documentation Index](README.md) · Next: [Module & Package System](packages.md) →

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# scripts/litorch2torch — CLI wrapper to translate LiTorch (.scm) -> PyTorch (.py)
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+LITORCH_BIN="${LITORCH_BIN:-${ROOT_DIR}/litorch}"
+exec "${LITORCH_BIN}" "${SCRIPT_DIR}/litorch2torch_cli.scm" "$@"

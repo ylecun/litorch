@@ -1,6 +1,7 @@
 #include "vm.hpp"
 #include "debug.hpp"
 #include "eval.hpp"
+#include "trace.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -656,13 +657,35 @@ private:
 
     size_t emit(Op op, uint16_t b = 0, uint8_t a = 0) {
         proto_->code.push_back(encode_op(op, b, a));
+        proto_->pc_to_source.push_back(current_source_id_);
         return proto_->code.size() - 1;
     }
 
     size_t emit_s16(Op op, int16_t b, uint8_t a = 0) {
         proto_->code.push_back(encode_op_s16(op, b, a));
+        proto_->pc_to_source.push_back(current_source_id_);
         return proto_->code.size() - 1;
     }
+
+    int32_t record_source_expr(const Val& expr) {
+        std::string s = expr.to_repr();
+        if (s.size() > 240) {
+            s.resize(237);
+            s += "...";
+        }
+        int32_t id = static_cast<int32_t>(proto_->source_exprs.size());
+        proto_->source_exprs.push_back(std::move(s));
+        return id;
+    }
+
+    struct SourceScope {
+        Compiler& comp;
+        int32_t prev;
+        SourceScope(Compiler& c, const Val& expr) : comp(c), prev(c.current_source_id_) {
+            comp.current_source_id_ = comp.record_source_expr(expr);
+        }
+        ~SourceScope() { comp.current_source_id_ = prev; }
+    };
 
     void patch_jump(size_t jump_idx) {
         int32_t offset = static_cast<int32_t>(proto_->code.size()) - static_cast<int32_t>(jump_idx + 1);
@@ -848,6 +871,7 @@ private:
             return;
         }
 
+        SourceScope src_scope(*this, expr);
         Val head = expr.as_cons()->car();
         Val rest = expr.as_cons()->cdr();
 
@@ -1677,6 +1701,7 @@ private:
     std::vector<LoopTarget> loops_;
     uint16_t next_slot_ = 0;
     uint16_t max_locals_ = 0;
+    int32_t current_source_id_ = -1;
 };
 
 // ==================== Stack VM Execution Engine ====================
@@ -1900,15 +1925,29 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 &&L_BUILD_LIST, &&L_LIST_APPEND, &&L_LIST_TO_VEC,
             };
             uint32_t instr;
-            #define VM_DISPATCH_FAST() do { instr = *ip++; goto *kDispatch[instr & 0xFFu]; } while (0)
+            #define VM_TRACE_CHECK() \
+                do { \
+                    if (__builtin_expect(g_vm_trace_active, 0)) { \
+                        sync_to_vm(); \
+                        vm_trace_before_op(base_frame_depth); \
+                        reload_from_vm(); \
+                    } \
+                } while (0)
+            #define VM_DISPATCH_FAST() do { VM_TRACE_CHECK(); instr = *ip++; goto *kDispatch[instr & 0xFFu]; } while (0)
             #define VM_DISPATCH() goto vm_next_op
             #define VM_CASE(NAME) L_##NAME:
             VM_DISPATCH_FAST();
             vm_next_op:
+            VM_TRACE_CHECK();
             instr = *ip++;
             goto *kDispatch[instr & 0xFFu];
 #else
             while (true) {
+                if (__builtin_expect(g_vm_trace_active, 0)) {
+                    sync_to_vm();
+                    vm_trace_before_op(base_frame_depth);
+                    reload_from_vm();
+                }
                 uint32_t instr = *ip++;
                 switch (decode_op(instr)) {
             #define VM_DISPATCH_FAST() break
@@ -2136,6 +2175,7 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                         ip = nf.ip;
                         cur_fp = nfp;
                         sp = nfp + np->num_locals;
+                        if (__builtin_expect(g_vm_profile_active, 0)) vm_profile_enter(np->name);
                         VM_DISPATCH_FAST();
                     }
                     // Variadic or arity check
@@ -2280,6 +2320,9 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                     if (vm.frame_sp == base_frame_depth) {
                         stack[ret_slot] = Val::nil();
                         vm.sp = base_sp;
+                        if (__builtin_expect(g_vm_trace_active, 0)) {
+                            vm_trace_on_exit_call(base_frame_depth, res);
+                        }
                         return res;
                     }
                     stack[ret_slot] = std::move(res);
@@ -2290,6 +2333,7 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
             }
 
             VM_CASE(RETURN) {
+                if (__builtin_expect(g_vm_profile_active, 0)) vm_profile_exit();
                 size_t ret_slot = frame->callee_idx;
                 size_t res_idx = --sp;
                 for (size_t i = cur_fp; i < res_idx; ++i) {
@@ -2303,6 +2347,9 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                     Val res = std::move(stack[res_idx]);
                     stack[ret_slot] = Val::nil();
                     vm.sp = base_sp;
+                    if (__builtin_expect(g_vm_trace_active, 0)) {
+                        vm_trace_on_exit_call(base_frame_depth, res);
+                    }
                     return res;
                 }
                 stack[ret_slot] = std::move(stack[res_idx]);
@@ -2811,7 +2858,7 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
     }
 }
 
-std::string disassemble_closure(VmClosureObj* cl) {
+std::string disassemble_instruction(const ProtoObj* p, size_t i) {
     static const char* kNames[] = {
         "CONST", "INT16", "NIL", "TRUE", "FALSE", "VOID", "POP", "DUP",
         "GET_LOCAL", "SET_LOCAL", "SET_LOCAL_POP", "BOX_LOCAL",
@@ -2827,76 +2874,83 @@ std::string disassemble_closure(VmClosureObj* cl) {
         "PUSH_HANDLER", "POP_HANDLER",
         "BUILD_LIST", "LIST_APPEND", "LIST_TO_VEC",
     };
+    if (!p || i >= p->code.size()) return "";
+    uint32_t ins = p->code[i];
+    Op op = decode_op(ins);
+    uint8_t a = decode_a(ins);
+    uint16_t b = decode_b(ins);
+    int16_t s = decode_s16(ins);
+    std::string out = kNames[static_cast<size_t>(op)];
+    switch (op) {
+        case Op::CONST:
+        case Op::CLOSURE:
+            out += " #" + std::to_string(b) + " (" + p->constants[b].to_repr() + ")";
+            break;
+        case Op::GET_GLOBAL:
+        case Op::SET_GLOBAL:
+        case Op::GET_METHOD_VAR:
+        case Op::SET_METHOD_VAR:
+            out += " " + p->global_caches[b].sym->name();
+            break;
+        case Op::ADD_LOCAL_IMM:
+        case Op::SUB_LOCAL_IMM:
+        case Op::LT_LOCAL_IMM:
+        case Op::EQ_LOCAL_IMM:
+            out += " local[" + std::to_string(a) + "], " + std::to_string(s);
+            break;
+        case Op::ADD_LOCAL_LOCAL:
+            out += " local[" + std::to_string(a) + "], local[" + std::to_string(b) + "]";
+            break;
+        case Op::INT16:
+        case Op::ADD_IMM:
+        case Op::SUB_IMM:
+        case Op::LT_IMM:
+        case Op::EQ_IMM:
+            out += " " + std::to_string(s);
+            break;
+        case Op::JUMP:
+        case Op::JUMP_IF_FALSE:
+        case Op::JUMP_IF_FALSE_KEEP:
+        case Op::JUMP_IF_TRUE_KEEP:
+        case Op::PUSH_HANDLER:
+            out += " -> " + std::to_string(static_cast<int>(i) + 1 + s);
+            break;
+        case Op::CLEAR_LOCALS:
+            out += " slot=" + std::to_string(b) + " count=" + std::to_string(a);
+            break;
+        case Op::GET_LOCAL:
+        case Op::SET_LOCAL:
+        case Op::SET_LOCAL_POP:
+        case Op::BOX_LOCAL:
+        case Op::GET_LOCAL_BOX:
+        case Op::SET_LOCAL_BOX:
+        case Op::SET_LOCAL_BOX_POP:
+        case Op::GET_UPVAL:
+        case Op::GET_UPVAL_BOX:
+        case Op::SET_UPVAL_BOX:
+        case Op::SET_UPVAL_BOX_POP:
+        case Op::CALL:
+        case Op::TAIL_CALL:
+        case Op::BUILD_LIST:
+            out += " " + std::to_string(b);
+            break;
+        default:
+            break;
+    }
+    return out;
+}
+
+std::string disassemble_closure(VmClosureObj* cl) {
     ProtoObj* p = cl->proto();
     std::string out = "Disassembly of " + p->format_signature() +
                       " (params=" + std::to_string(p->num_params) +
                       ", locals=" + std::to_string(p->num_locals) +
                       ", upvals=" + std::to_string(p->upvalues.size()) + "):\n";
     for (size_t i = 0; i < p->code.size(); ++i) {
-        uint32_t ins = p->code[i];
-        Op op = decode_op(ins);
-        uint8_t a = decode_a(ins);
-        uint16_t b = decode_b(ins);
-        int16_t s = decode_s16(ins);
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "  %04zu  %-18s", i, kNames[static_cast<size_t>(op)]);
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "  %04zu  ", i);
         out += buf;
-        switch (op) {
-            case Op::CONST:
-            case Op::CLOSURE:
-                out += " #" + std::to_string(b) + " (" + p->constants[b].to_repr() + ")";
-                break;
-            case Op::GET_GLOBAL:
-            case Op::SET_GLOBAL:
-            case Op::GET_METHOD_VAR:
-            case Op::SET_METHOD_VAR:
-                out += " " + p->global_caches[b].sym->name();
-                break;
-            case Op::ADD_LOCAL_IMM:
-            case Op::SUB_LOCAL_IMM:
-            case Op::LT_LOCAL_IMM:
-            case Op::EQ_LOCAL_IMM:
-                out += " local[" + std::to_string(a) + "], " + std::to_string(s);
-                break;
-            case Op::ADD_LOCAL_LOCAL:
-                out += " local[" + std::to_string(a) + "], local[" + std::to_string(b) + "]";
-                break;
-            case Op::INT16:
-            case Op::ADD_IMM:
-            case Op::SUB_IMM:
-            case Op::LT_IMM:
-            case Op::EQ_IMM:
-                out += " " + std::to_string(s);
-                break;
-            case Op::JUMP:
-            case Op::JUMP_IF_FALSE:
-            case Op::JUMP_IF_FALSE_KEEP:
-            case Op::JUMP_IF_TRUE_KEEP:
-            case Op::PUSH_HANDLER:
-                out += " -> " + std::to_string(static_cast<int>(i) + 1 + s);
-                break;
-            case Op::CLEAR_LOCALS:
-                out += " slot=" + std::to_string(b) + " count=" + std::to_string(a);
-                break;
-            case Op::GET_LOCAL:
-            case Op::SET_LOCAL:
-            case Op::SET_LOCAL_POP:
-            case Op::BOX_LOCAL:
-            case Op::GET_LOCAL_BOX:
-            case Op::SET_LOCAL_BOX:
-            case Op::SET_LOCAL_BOX_POP:
-            case Op::GET_UPVAL:
-            case Op::GET_UPVAL_BOX:
-            case Op::SET_UPVAL_BOX:
-            case Op::SET_UPVAL_BOX_POP:
-            case Op::CALL:
-            case Op::TAIL_CALL:
-            case Op::BUILD_LIST:
-                out += " " + std::to_string(b);
-                break;
-            default:
-                break;
-        }
+        out += disassemble_instruction(p, i);
         out += "\n";
     }
     return out;
@@ -3090,6 +3144,143 @@ void vm_print_frame_locals(size_t frame_idx) {
         std::cout << "  (no local bindings in this frame)\n";
     }
     std::cout << std::flush;
+}
+
+// ==================== Execution Tracer VM Snapshotter ====================
+
+bool vm_peek_trace_location(size_t base_frame_depth, TraceTopLocation& out) {
+    VmState& vm = vm_state();
+    if (vm.frame_sp <= base_frame_depth) return false;
+    const CallFrame& f = vm.frames[vm.frame_sp - 1];
+    ProtoObj* p = f.proto;
+    if (!p || !f.ip || p->code.empty()) return false;
+    const uint32_t* base = p->code.data();
+    uint32_t pc = (f.ip >= base) ? static_cast<uint32_t>(f.ip - base) : 0;
+    out.frame_depth = vm.frame_sp - base_frame_depth;
+    out.proto = p;
+    out.pc = pc;
+    out.source_id = (pc < p->pc_to_source.size()) ? p->pc_to_source[pc] : -1;
+    return true;
+}
+
+void vm_capture_trace_snapshot(size_t base_frame_depth, TraceStateSnapshot& out, const TraceConfig& cfg) {
+    VmState& vm = vm_state();
+    if (vm.frame_sp <= base_frame_depth) {
+        out.frame_depth = 0;
+        return;
+    }
+    const bool keep_raw = (cfg.format == TraceOutputFormat::Sexpr);
+    out.frame_depth = vm.frame_sp - base_frame_depth;
+    out.frames.reserve(out.frame_depth);
+
+    for (size_t fi = base_frame_depth; fi < vm.frame_sp; ++fi) {
+        const CallFrame& f = vm.frames[fi];
+        ProtoObj* p = f.proto;
+        uint32_t pc = 0;
+        if (p && f.ip && !p->code.empty()) {
+            const uint32_t* base = p->code.data();
+            if (f.ip >= base) pc = static_cast<uint32_t>(f.ip - base);
+        }
+
+        TraceFrameSnapshot fs;
+        fs.fn_name = (p && !p->name.empty()) ? p->name : "<lambda>";
+        fs.source_file = p ? p->source_file : "";
+        fs.pc = pc;
+        fs.depth = fi - base_frame_depth;
+
+        // Active locals at current PC (innermost shadowing preserved)
+        if (p) {
+            std::unordered_map<SymbolObj*, const LocalDebugInfo*> sym_to_info;
+            std::vector<SymbolObj*> sym_order;
+            for (const auto& info : p->local_debug) {
+                if (info.start_pc <= pc && pc <= info.end_pc) {
+                    if (!sym_to_info.count(info.name)) {
+                        sym_order.push_back(info.name);
+                    }
+                    sym_to_info[info.name] = &info;
+                }
+            }
+            for (SymbolObj* sym : sym_order) {
+                const LocalDebugInfo* info = sym_to_info[sym];
+                size_t abs_slot = f.fp + info->slot;
+                if (abs_slot >= vm.stack.size()) continue;
+                Val v = vm.stack[abs_slot];
+                if (info->is_boxed && v.is_box()) v = v.as_box()->value();
+                TraceVarEntry entry;
+                entry.name = sym->name();
+                entry.json = trace_val_to_json(v, cfg);
+                if (keep_raw) entry.raw = std::move(v);
+                fs.locals.push_back(std::move(entry));
+            }
+        }
+
+        // Captured upvalues
+        if (cfg.include_upvalues && f.closure && p) {
+            size_t nu = std::min(f.closure->upvalues().size(), p->upvalue_names.size());
+            for (size_t i = 0; i < nu; ++i) {
+                SymbolObj* sym = p->upvalue_names[i];
+                if (!sym) continue;
+                Val v = f.closure->upvalues()[i];
+                bool boxed = (i < p->upvalues.size()) && p->upvalues[i].is_boxed;
+                if (boxed && v.is_box()) v = v.as_box()->value();
+                TraceVarEntry entry;
+                entry.name = sym->name();
+                entry.json = trace_val_to_json(v, cfg);
+                if (keep_raw) entry.raw = std::move(v);
+                fs.upvalues.push_back(std::move(entry));
+            }
+        }
+
+        // OOP `self` fields (sorted deterministically by field name for reproducible CWM tokens!)
+        if (cfg.include_self_fields && f.bound_self) {
+            fs.self_class = f.bound_self->cls()->name();
+            std::vector<std::pair<std::string, Val>> fvec;
+            fvec.reserve(f.bound_self->fields().size());
+            for (const auto& kv : f.bound_self->fields()) {
+                fvec.emplace_back(kv.first->name(), kv.second);
+            }
+            std::sort(fvec.begin(), fvec.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (auto& kv : fvec) {
+                TraceVarEntry entry;
+                entry.name = std::move(kv.first);
+                entry.json = trace_val_to_json(kv.second, cfg);
+                if (keep_raw) entry.raw = std::move(kv.second);
+                fs.self_fields.push_back(std::move(entry));
+            }
+        }
+
+        out.frames.push_back(std::move(fs));
+    }
+
+    // Active top-frame instruction metadata + operand stack
+    const CallFrame& top = vm.frames[vm.frame_sp - 1];
+    ProtoObj* tp = top.proto;
+    uint32_t tpc = 0;
+    if (tp && top.ip && !tp->code.empty()) {
+        const uint32_t* base = tp->code.data();
+        if (top.ip >= base) tpc = static_cast<uint32_t>(top.ip - base);
+    }
+    out.top_proto = tp;
+    out.top_pc = tpc;
+    out.top_fn = (tp && !tp->name.empty()) ? tp->name : "<lambda>";
+    out.top_file = tp ? tp->source_file : "";
+    out.top_source_id = (tp && tpc < tp->pc_to_source.size()) ? tp->pc_to_source[tpc] : -1;
+    if (tp && out.top_source_id >= 0 && static_cast<size_t>(out.top_source_id) < tp->source_exprs.size()) {
+        out.top_source = tp->source_exprs[out.top_source_id];
+    }
+    out.top_op = disassemble_instruction(tp, tpc);
+
+    if (cfg.include_stack && tp) {
+        size_t op_base = top.fp + tp->num_locals;
+        if (vm.sp > op_base) {
+            size_t start = (vm.sp - op_base > cfg.max_stack_items) ? (vm.sp - cfg.max_stack_items) : op_base;
+            for (size_t si = start; si < vm.sp; ++si) {
+                out.operand_stack.push_back(trace_val_to_json(vm.stack[si], cfg));
+                if (keep_raw) out.operand_stack_raw.push_back(vm.stack[si]);
+            }
+        }
+    }
 }
 
 }  // namespace litorch

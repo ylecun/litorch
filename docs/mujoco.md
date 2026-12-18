@@ -1,6 +1,6 @@
-# LiTorch MuJoCo Physics & Robotics Interface (`lib/mujoco.scm`)
+# LiTorch MuJoCo Physics & Robotics Interface (`packages/mujoco`)
 
-Native C++17 interface to **Google DeepMind's MuJoCo** physics engine (`src/mujoco_ext.cpp` → `build/liblitorch_mujoco.so`, wrapped by `lib/mujoco.scm`) with first-class **PyTorch Tensor** state/action/kinematics/dynamics/linearization I/O and a hardware-accelerated **Qt 6 + OpenGL 3.3 Core** 3D viewer (`MjViewer`).
+Native C++17 interface to **Google DeepMind's MuJoCo** physics engine (`src/mujoco_ext.cpp` → `build/liblitorch_mujoco.so`, wrapped by `packages/mujoco`) with first-class **PyTorch Tensor** state/action/kinematics/dynamics/linearization I/O and a hardware-accelerated **Qt 6 + OpenGL 3.3 Core** 3D viewer (`MjViewer`).
 
 ---
 
@@ -80,7 +80,7 @@ All tensor getters accept an optional dtype (`'float64` default, or `'float32` f
 
 ## `MjViewer` (Qt 6 + OpenGL 3.3 Core 3D Renderer)
 
-`MjViewer` renders every geom (`plane`, `sphere`, `box`, `cylinder`, `capsule`, `ellipsoid`, `mesh`) into LiTorch's `Scene3D` widget (`lib/gl3d.scm`), converting MuJoCo's Z-up world frame cleanly into OpenGL's Y-up camera space:
+`MjViewer` renders every geom (`plane`, `sphere`, `box`, `cylinder`, `capsule`, `ellipsoid`, `mesh`) into LiTorch's `Scene3D` widget (`packages/gl3d`), converting MuJoCo's Z-up world frame cleanly into OpenGL's Y-up camera space:
 
 - `(MjViewer sim [w=760] [h=540])`
 - `(v 'sync!)` — push updated geom world poses to the GPU
@@ -98,3 +98,8 @@ All tensor getters accept an optional dtype (`'float64` default, or `'float32` f
 ```
 
 Computes an optimal **Discrete-Time Algebraic Riccati Equation (DARE) LQR** controller directly in PyTorch from MuJoCo's `(sim 'transition-fd)` linearization to balance a 3D Cart-Pole in real time — with live **Impulse Kick**, **Target X** tracking slider, **LQR ON/OFF**, **Double Pendulum**, and **MuJoCo Humanoid** switching.
+
+<!-- doc-nav -->
+---
+
+← Previous: [CGAL Exact B-Rep CAD](cgal.md) · [Documentation Index](README.md) · Next: [raylib 5.5 Game Engine](raylib.md) →

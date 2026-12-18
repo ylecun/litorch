@@ -1,17 +1,28 @@
 #include "tensor.hpp"
 #include "builtins.hpp"
 #include "eval.hpp"
+#include "torch_hooks.hpp"
 
 #include <ATen/ATen.h>
 #include <ATen/Context.h>
+#include <ATen/autocast_mode.h>
 #include <torch/fft.h>
 #include <torch/nn/functional.h>
 #include <torch/optim/adam.h>
 #include <torch/optim/adamw.h>
 #include <torch/optim/sgd.h>
 #include <torch/serialize.h>
+#if defined(__has_include) && __has_include(<torch/xpu.h>)
 #include <torch/xpu.h>
+#define LITORCH_HAS_XPU_HEADER 1
+#endif
+#if defined(__APPLE__) && defined(__has_include) && __has_include(<torch/mps.h>)
+#include <torch/mps.h>
+#define LITORCH_HAS_MPS_HEADER 1
+#endif
 
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <sstream>
@@ -491,7 +502,7 @@ static Val tensor_apply_slice_spec(TensorObj* tensor_obj, const Val& spec_val, c
 
 // ---------------- OOP Method Dispatch ----------------
 
-Val tensor_dispatch(TensorObj* tensor, const std::vector<Val>& args) {
+static Val tensor_dispatch_impl(TensorObj* tensor, const std::vector<Val>& args) {
     if (args.empty()) {
         throw LispError("tensor method call: expected method name symbol or [...] slice, e.g. (t 'shape) or (t [2:6, :])");
     }
@@ -556,7 +567,7 @@ static void optim_set_momentum_impl(OptimizerObj* opt, double m) {
     }
 }
 
-Val optimizer_dispatch(OptimizerObj* opt, const std::vector<Val>& args) {
+static Val optimizer_dispatch_impl(OptimizerObj* opt, const std::vector<Val>& args) {
     if (args.empty()) {
         throw LispError("optimizer method call: expected 'step!, 'zero-grad!, 'params, 'kind, 'lr, 'set-lr!, 'set-weight-decay!, or 'set-momentum!");
     }
@@ -598,7 +609,7 @@ Val optimizer_dispatch(OptimizerObj* opt, const std::vector<Val>& args) {
 
 // ---------------- Register Full PyTorch Interface ----------------
 
-void register_tensor(EnvObj* env) {
+static void register_tensor_impl(EnvObj* env) {
     auto def = [&](const char* name, auto fn) {
         env->define(name, make_builtin(name, torch_wrap(name, std::move(fn))));
     };
@@ -2343,16 +2354,41 @@ void register_tensor(EnvObj* env) {
     });
     def("torch-xpu-available?", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (!args.empty()) throw LispError("torch-xpu-available?: expects 0 args");
+#ifdef LITORCH_HAS_XPU_HEADER
         return Val::make_bool(torch::xpu::is_available());
+#else
+        return Val::make_bool(false);
+#endif
     });
     def("torch-xpu-device-count", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (!args.empty()) throw LispError("torch-xpu-device-count: expects 0 args");
+#ifdef LITORCH_HAS_XPU_HEADER
         return Val::make_int(static_cast<int64_t>(torch::xpu::device_count()));
+#else
+        return Val::make_int(0);
+#endif
     });
     def("torch-xpu-synchronize!", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (args.size() > 1) throw LispError("torch-xpu-synchronize!: expects 0 or 1 integer device index");
+#ifdef LITORCH_HAS_XPU_HEADER
         int64_t idx = args.empty() ? 0 : args[0].as_int();
         if (torch::xpu::is_available()) torch::xpu::synchronize(idx);
+#endif
+        return Val::make_void();
+    });
+    def("torch-mps-available?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-mps-available?: expects 0 args");
+#ifdef LITORCH_HAS_MPS_HEADER
+        return Val::make_bool(torch::mps::is_available());
+#else
+        return Val::make_bool(false);
+#endif
+    });
+    def("torch-mps-synchronize!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-mps-synchronize!: expects 0 args");
+#ifdef LITORCH_HAS_MPS_HEADER
+        if (torch::mps::is_available()) torch::mps::synchronize();
+#endif
         return Val::make_void();
     });
     def("torch-mkldnn-available?", [](const std::vector<Val>& args, EnvObj*) -> Val {
@@ -2368,13 +2404,23 @@ void register_tensor(EnvObj* env) {
         std::vector<Val> devs;
         devs.push_back(make_symbol("cpu"));
         if (torch::cuda::is_available()) devs.push_back(make_symbol("cuda"));
+#ifdef LITORCH_HAS_XPU_HEADER
         if (torch::xpu::is_available()) devs.push_back(make_symbol("xpu"));
+#endif
+#ifdef LITORCH_HAS_MPS_HEADER
+        if (torch::mps::is_available()) devs.push_back(make_symbol("mps"));
+#endif
         return vec_to_list(devs);
     });
     def("torch-default-device", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (!args.empty()) throw LispError("torch-default-device: expects 0 args");
         if (torch::cuda::is_available()) return make_symbol("cuda");
+#ifdef LITORCH_HAS_XPU_HEADER
         if (torch::xpu::is_available()) return make_symbol("xpu");
+#endif
+#ifdef LITORCH_HAS_MPS_HEADER
+        if (torch::mps::is_available()) return make_symbol("mps");
+#endif
         return make_symbol("cpu");
     });
     def("torch-num-threads", [](const std::vector<Val>& args, EnvObj*) -> Val {
@@ -2385,6 +2431,45 @@ void register_tensor(EnvObj* env) {
         if (args.size() != 1) throw LispError("torch-set-num-threads!: expects 1 integer");
         torch::set_num_threads(static_cast<int>(args[0].as_int()));
         return Val::make_void();
+    });
+    def("torch-autocast-enabled?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        at::DeviceType dt = at::kCPU;
+        if (!args.empty()) {
+            std::string d = sym_or_str(args[0], "torch-autocast-enabled?");
+            if (d == "cuda") dt = at::kCUDA;
+            else if (d == "xpu") dt = at::kXPU;
+            else if (d == "mps") dt = at::kMPS;
+            else dt = at::kCPU;
+        }
+        return Val::make_bool(at::autocast::is_autocast_enabled(dt));
+    });
+    def("torch-autocast-call", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        if (args.size() != 3) {
+            throw LispError("torch-autocast-call: expects (device dtype thunk)");
+        }
+        std::string d = sym_or_str(args[0], "torch-autocast-call");
+        at::DeviceType dev_type = at::kCPU;
+        if (d == "cuda") dev_type = at::kCUDA;
+        else if (d == "xpu") dev_type = at::kXPU;
+        else if (d == "mps") dev_type = at::kMPS;
+        else if (d == "cpu") dev_type = at::kCPU;
+        else throw LispError("torch-autocast-call: unsupported device '" + d + "'");
+
+        at::ScalarType amp_dtype = parse_dtype(args[1]);
+        bool prev_enabled = at::autocast::is_autocast_enabled(dev_type);
+        at::ScalarType prev_dtype = at::autocast::get_autocast_dtype(dev_type);
+        struct AutocastGuard {
+            at::DeviceType dt;
+            bool pe;
+            at::ScalarType pd;
+            ~AutocastGuard() {
+                at::autocast::set_autocast_enabled(dt, pe);
+                at::autocast::set_autocast_dtype(dt, pd);
+            }
+        } guard{dev_type, prev_enabled, prev_dtype};
+        at::autocast::set_autocast_dtype(dev_type, amp_dtype);
+        at::autocast::set_autocast_enabled(dev_type, true);
+        return apply_proc(args[2], {}, call_env);
     });
 }
 
@@ -2583,7 +2668,7 @@ torch::Tensor eval_tensor_binary(TensorBinaryOp op, const Val& a, const Val& b, 
 
 }  // namespace
 
-Val tensor_unary_op(TensorUnaryOp op, const Val& a, const char* name) {
+static Val tensor_unary_op_impl(TensorUnaryOp op, const Val& a, const char* name) {
     try {
         const auto& t = expect_tensor(name, a);
         switch (op) {
@@ -2616,7 +2701,7 @@ Val tensor_unary_op(TensorUnaryOp op, const Val& a, const char* name) {
     }
 }
 
-Val tensor_binary_op(TensorBinaryOp op, const Val& a, const Val& b, const char* name) {
+static Val tensor_binary_op_impl(TensorBinaryOp op, const Val& a, const Val& b, const char* name) {
     try {
         return make_tensor(eval_tensor_binary(op, a, b, name));
     } catch (const LispError&) {
@@ -2626,7 +2711,7 @@ Val tensor_binary_op(TensorBinaryOp op, const Val& a, const Val& b, const char* 
     }
 }
 
-Val tensor_reduce_op(TensorBinaryOp op, const std::vector<Val>& args, const char* name) {
+static Val tensor_reduce_op_impl(TensorBinaryOp op, const std::vector<Val>& args, const char* name) {
     try {
         Val acc = args[0];
         for (size_t i = 1; i < args.size(); ++i) {
@@ -2644,7 +2729,7 @@ Val tensor_reduce_op(TensorBinaryOp op, const std::vector<Val>& args, const char
     }
 }
 
-Val tensor_cmp_chain(TensorBinaryOp op, const std::vector<Val>& args, const char* name) {
+static Val tensor_cmp_chain_impl(TensorBinaryOp op, const std::vector<Val>& args, const char* name) {
     try {
         bool has_tensor_res = false;
         bool scalar_all_true = true;
@@ -2674,7 +2759,7 @@ Val tensor_cmp_chain(TensorBinaryOp op, const std::vector<Val>& args, const char
     }
 }
 
-Val tensor_global_min(const Val& a, const char* name) {
+static Val tensor_global_min_impl(const Val& a, const char* name) {
     try {
         return make_tensor(expect_tensor(name, a).min());
     } catch (const LispError&) {
@@ -2684,7 +2769,7 @@ Val tensor_global_min(const Val& a, const char* name) {
     }
 }
 
-Val tensor_global_max(const Val& a, const char* name) {
+static Val tensor_global_max_impl(const Val& a, const char* name) {
     try {
         return make_tensor(expect_tensor(name, a).max());
     } catch (const LispError&) {
@@ -2694,4 +2779,222 @@ Val tensor_global_max(const Val& a, const char* name) {
     }
 }
 
+// ---------------- Remote RPC & Trace Tensor Hooks ----------------
+
+namespace {
+
+enum RemoteDtypeCode : uint8_t {
+    RDT_F32 = 0,
+    RDT_F64 = 1,
+    RDT_F16 = 2,
+    RDT_BF16 = 3,
+    RDT_I8  = 4,
+    RDT_U8  = 5,
+    RDT_I16 = 6,
+    RDT_I32 = 7,
+    RDT_I64 = 8,
+    RDT_BOOL = 9,
+    RDT_C64 = 10,
+    RDT_C128 = 11,
+};
+
+uint8_t scalar_type_to_wire_code(torch::ScalarType st) {
+    switch (st) {
+        case torch::kFloat32: return RDT_F32;
+        case torch::kFloat64: return RDT_F64;
+        case torch::kFloat16: return RDT_F16;
+        case torch::kBFloat16: return RDT_BF16;
+        case torch::kInt8: return RDT_I8;
+        case torch::kUInt8: return RDT_U8;
+        case torch::kInt16: return RDT_I16;
+        case torch::kInt32: return RDT_I32;
+        case torch::kInt64: return RDT_I64;
+        case torch::kBool: return RDT_BOOL;
+        case torch::kComplexFloat: return RDT_C64;
+        case torch::kComplexDouble: return RDT_C128;
+        default:
+            throw LispError("remote: unsupported tensor dtype for serialization");
+    }
+}
+
+torch::ScalarType wire_code_to_scalar_type(uint8_t code) {
+    switch (code) {
+        case RDT_F32: return torch::kFloat32;
+        case RDT_F64: return torch::kFloat64;
+        case RDT_F16: return torch::kFloat16;
+        case RDT_BF16: return torch::kBFloat16;
+        case RDT_I8: return torch::kInt8;
+        case RDT_U8: return torch::kUInt8;
+        case RDT_I16: return torch::kInt16;
+        case RDT_I32: return torch::kInt32;
+        case RDT_I64: return torch::kInt64;
+        case RDT_BOOL: return torch::kBool;
+        case RDT_C64: return torch::kComplexFloat;
+        case RDT_C128: return torch::kComplexDouble;
+        default:
+            throw LispError("remote: unknown tensor dtype code " + std::to_string(code));
+    }
+}
+
+void remote_encode_tensor_impl(const Val& v, RemoteTensorWire& out) {
+    torch::Tensor t = v.as_tensor()->tensor().detach().to(torch::kCPU).contiguous();
+    out.dtype_code = scalar_type_to_wire_code(t.scalar_type());
+    out.shape.resize(static_cast<size_t>(t.dim()));
+    for (int64_t i = 0; i < t.dim(); ++i) {
+        out.shape[static_cast<size_t>(i)] = t.size(i);
+    }
+    uint64_t nbytes = static_cast<uint64_t>(t.numel()) * static_cast<uint64_t>(t.element_size());
+    out.bytes.resize(static_cast<size_t>(nbytes));
+    if (nbytes > 0) {
+        std::memcpy(out.bytes.data(), t.data_ptr(), static_cast<size_t>(nbytes));
+    }
+}
+
+Val remote_decode_tensor_impl(uint8_t dtype_code, const std::vector<int64_t>& shape,
+                              const void* data, size_t nbytes) {
+    torch::ScalarType st = wire_code_to_scalar_type(dtype_code);
+    torch::Tensor t = torch::empty(shape, torch::TensorOptions().dtype(st));
+    uint64_t expected = static_cast<uint64_t>(t.numel()) * static_cast<uint64_t>(t.element_size());
+    if (nbytes != expected) {
+        throw LispError("remote: tensor byte size mismatch");
+    }
+    if (nbytes > 0 && data) {
+        std::memcpy(t.data_ptr(), data, nbytes);
+    }
+    return make_tensor(std::move(t));
+}
+
+std::string trace_json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 4);
+    out.push_back('"');
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string trace_json_double(double d) {
+    if (std::isnan(d)) return "\"NaN\"";
+    if (std::isinf(d)) return d > 0 ? "\"Inf\"" : "\"-Inf\"";
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.6g", d);
+    return std::string(buf);
+}
+
+std::string trace_tensor_to_json_impl(const Val& v, const TraceConfig& cfg) {
+    const torch::Tensor& t = v.as_tensor()->tensor();
+    std::string out = "{\"_type\":\"Tensor\",\"shape\":[";
+    for (int64_t i = 0; i < t.dim(); ++i) {
+        if (i > 0) out.push_back(',');
+        out += std::to_string(t.size(i));
+    }
+    out += "],\"dtype\":";
+    out += trace_json_escape(std::string(c10::toString(t.scalar_type())));
+    out += ",\"device\":";
+    out += trace_json_escape(t.device().str());
+    out += ",\"requires_grad\":";
+    out += t.requires_grad() ? "true" : "false";
+    out += ",\"has_grad\":";
+    bool has_g = (t.is_leaf() || t.retains_grad()) && t.grad().defined();
+    out += (has_g ? "true" : "false");
+
+    if (cfg.tensor_mode == TraceTensorMode::Shape) {
+        out.push_back('}');
+        return out;
+    }
+
+    int64_t n = t.numel();
+    if (n > 0) {
+        torch::NoGradGuard ng;
+        try {
+            if (cfg.tensor_mode == TraceTensorMode::Values && static_cast<size_t>(n) <= cfg.tensor_max_elems) {
+                auto flat = t.detach().to(torch::kCPU).contiguous().flatten();
+                out += ",\"values\":[";
+                for (int64_t i = 0; i < n; ++i) {
+                    if (i > 0) out.push_back(',');
+                    if (flat.scalar_type() == torch::kBool) {
+                        out += flat[i].item<bool>() ? "true" : "false";
+                    } else if (c10::isIntegralType(flat.scalar_type(), false)) {
+                        out += std::to_string(flat[i].item<int64_t>());
+                    } else {
+                        out += trace_json_double(flat[i].item<double>());
+                    }
+                }
+                out.push_back(']');
+            } else if (!c10::isComplexType(t.scalar_type())) {
+                auto tf = t.detach().to(torch::kFloat64);
+                double mn = tf.min().item<double>();
+                double mx = tf.max().item<double>();
+                double mean = tf.mean().item<double>();
+                out += ",\"min\":" + trace_json_double(mn);
+                out += ",\"max\":" + trace_json_double(mx);
+                out += ",\"mean\":" + trace_json_double(mean);
+                if (n > 1) {
+                    double sd = tf.std(false).item<double>();
+                    out += ",\"std\":" + trace_json_double(sd);
+                }
+            }
+        } catch (...) {
+            // Keep basic shape/dtype metadata if stats fail on exotic dtypes
+        }
+    }
+    out.push_back('}');
+    return out;
+}
+
+void install_hooks_once() {
+    TorchHooks hooks{};
+    hooks.tensor_dispatch = &tensor_dispatch_impl;
+    hooks.optimizer_dispatch = &optimizer_dispatch_impl;
+    hooks.tensor_unary_op = &tensor_unary_op_impl;
+    hooks.tensor_binary_op = &tensor_binary_op_impl;
+    hooks.tensor_reduce_op = &tensor_reduce_op_impl;
+    hooks.tensor_cmp_chain = &tensor_cmp_chain_impl;
+    hooks.tensor_global_min = &tensor_global_min_impl;
+    hooks.tensor_global_max = &tensor_global_max_impl;
+    hooks.remote_encode_tensor = &remote_encode_tensor_impl;
+    hooks.remote_decode_tensor = &remote_decode_tensor_impl;
+    hooks.trace_tensor_to_json = &trace_tensor_to_json_impl;
+    hooks.register_tensor = &register_tensor_impl;
+    set_torch_hooks(hooks);
+}
+
+struct TorchHooksAutoInstaller {
+    TorchHooksAutoInstaller() { install_hooks_once(); }
+};
+static TorchHooksAutoInstaller g_torch_hooks_auto_installer;
+
+}  // namespace
+
 }  // namespace litorch
+
+extern "C" void litorch_torch_register_hooks() {
+    litorch::install_hooks_once();
+}
+
+extern "C" void litorch_init(litorch::EnvObj* env) {
+    litorch::install_hooks_once();
+    if (env && !env->torch_registered()) {
+        litorch::get_torch_hooks().register_tensor(env);
+        env->mark_torch_registered();
+    }
+}

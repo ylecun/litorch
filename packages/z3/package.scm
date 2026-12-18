@@ -1,0 +1,8 @@
+((name . "z3")
+ (version . "1.0.0")
+ (description . "Microsoft Z3 SMT solver dynamic FFI bridge with Lisp S-expression SMT-LIB2 interface & theorem proving")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ())
+ (native-so . ".opt/z3/z3/lib/libz3.so")
+ (setup-script . "scripts/setup_z3.sh"))

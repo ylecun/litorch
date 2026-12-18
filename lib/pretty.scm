@@ -384,7 +384,8 @@ Optional args: `[indent=0] [max-width=*pretty-width*]`."
          (dw-key   (cond ((> (string-length fn-name) 0) (string->symbol fn-name))
                          ((symbol? sym-hint) sym-hint)
                          (else #f)))
-         (dw-ast   (if (and dw-key (procedure? dwim-source)) (dwim-source dw-key) #f)))
+         (dw-ast   (try (if (and dw-key (procedure? dwim-source)) (dwim-source dw-key) #f)
+                        (catch _ #f))))
     ;; If body is a single (dwim "...") and we have the synthesized AST, show the synthesized body!
     (if (and dw-ast (pair? raw-body) (null? (cdr raw-body))
              (pair? (car raw-body)) (eq? (caar raw-body) 'dwim))

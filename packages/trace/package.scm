@@ -1,0 +1,6 @@
+((name . "trace")
+ (version . "1.0.0")
+ (description . "Zero-overhead C++ VM execution tracer recording Code World Model (CWM) JSONL/S-expr state trajectories")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

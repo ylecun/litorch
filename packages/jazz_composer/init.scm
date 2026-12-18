@@ -18,7 +18,7 @@
 ;; Usage:
 ;;   (import "jazz_composer")
 
-(load "lib/nnlib/nnlib.scm")
+(import "nnlib")
 (import "audio")
 (import "music")
 

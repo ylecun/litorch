@@ -1,8 +1,8 @@
-# LiTorch Differentiable Eurorack Modular Synthesizer (`lib/modular.scm`)
+# LiTorch Differentiable Eurorack Modular Synthesizer (`packages/modular`)
 
-A composable, **end-to-end differentiable** Eurorack-style modular synthesizer for LiTorch (`lib/modular.scm` + custom C++17 reverse-mode BPTT kernels in `lib/modular_dsp.scm`).
+A composable, **end-to-end differentiable** Eurorack-style modular synthesizer for LiTorch (`packages/modular` + custom C++17 reverse-mode BPTT kernels in `packages/modular/modular_dsp.scm`).
 
-Every module exposes named **audio and control-voltage (CV)** jacks that patch freely inside a `Rack` (supporting 1-to-many mults, automatic summing inputs, learnable cable attenuverters, and feedback loops), streams live to Linux PipeWire/ALSA (`lib/music.scm`), and supports full PyTorch Autograd (`(loss 'backward!)`) through oscillators, wavefolders, filters, ADSR envelopes, CV processors, and delay/reverb effects.
+Every module exposes named **audio and control-voltage (CV)** jacks that patch freely inside a `Rack` (supporting 1-to-many mults, automatic summing inputs, learnable cable attenuverters, and feedback loops), streams live to Linux PipeWire/ALSA (`packages/music`), and supports full PyTorch Autograd (`(loss 'backward!)`) through oscillators, wavefolders, filters, ADSR envelopes, CV processors, and delay/reverb effects.
 
 ---
 
@@ -132,3 +132,8 @@ Run the full generative + differentiable sound-matching demo, or launch the inte
 ./litorch examples/audio/modular_demo.scm --midi   # play live via ALSA/PipeWire MIDI-to-CV
 ./litorch examples/audio/modular_matrix_gui.scm    # Qt 6 VCS3 / MatrixBrute 12x14 bipolar pin-matrix GUI
 ```
+
+<!-- doc-nav -->
+---
+
+← Previous: [Real-Time Audio & MIDI](music.md) · [Documentation Index](README.md) · Next: [Neural Music & Jazz](neural_music.md) →

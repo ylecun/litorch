@@ -1,0 +1,6 @@
+((name . "proof_world_model")
+ (version . "1.0.0")
+ (description . "JEPA Action-Conditioned Proof World Model, CWM proof tracing, and Best-First Lean 4 proof search")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("lean")))

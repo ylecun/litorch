@@ -126,3 +126,26 @@ User packages install into **`~/.litorch/packages/`** (overridable via `$LITORCH
 3. Project-local `.litorch/packages/` (if present)
 4. User package directory `*package-dir*` (`~/.litorch/packages/` or `$LITORCH_PACKAGES`)
 5. `*load-path*` (`lib/`, `lib/nnlib/`, `$LITORCH_PATH`, etc.)
+6. Bundled repository packages (`packages/` / `<litorch-root>/packages/`)
+
+---
+
+## 4. Core Libraries (`lib/`) vs. Bundled Packages (`packages/`)
+
+LiTorch separates its **core runtime libraries** (kept lean in `lib/`) from **optional domain packages** (organized as self-contained packages with `package.scm` manifests in `packages/` and listed in `packages/registry.scm`):
+
+- **Core Libraries (`lib/`)**: `prelude`, `docs`, `compiler`, `pretty`, `infix`, `match`, `pkg`, `nnlib`, `optim`, `data`, `audio`, `image`, `video`, `openvino`, `profile`, `remote`.
+- **Bundled Packages (`packages/`)**:
+  - **GUI, IDE, 3D & Games**: `gui`, `gl3d`, `opencsg`, `cgal`, `raylib`, `ide`
+  - **Music & Synthesizers**: `music`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`
+  - **Robotics, Control & Search**: `mujoco`, `control`, `faiss`
+  - **Symbolic, PPL, SMT, GOFAI & Lean**: `sym`, `prob`, `z3`, `gofai`, `lean`, `proof_world_model`
+  - **Homoiconic DL Compiler & AD**: `dl_opt`, `shape_verify`, `ad_compile`
+  - **Code Synthesis, Translators & Tracing**: `dwim`, `translate`, `py_compat`, `trace`, `vecmath`
+
+Every bundled package is immediately importable (`(import "gui")`, `(import "sym" as 'sym)`) and also installable/manageable with `(install-package "<name>")` or `./lipip install <name>`.
+
+<!-- doc-nav -->
+---
+
+← Previous: [Object / Class System](oop.md) · [Documentation Index](README.md) · Next: [Compilers & Performance](compiler.md) →

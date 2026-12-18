@@ -183,3 +183,8 @@ See [examples/core/remote_demo.scm](../examples/core/remote_demo.scm) for a comp
 - `(remote-alive? conn)`, `(remote-label conn)`, `(remote-close! conn)`
 - `(remote-send-eval! conn expr-or-str)`, `(remote-send-set! conn sym val)`, `(remote-send-get! conn sym)`, `(remote-send-call! conn fn-sym args-list)`, `(remote-send-ping! conn)`
 - `(remote-ready? conn [timeout-ms])`, `(remote-recv! conn)`
+
+<!-- doc-nav -->
+---
+
+← Previous: [Audio & Speech DSP](audio.md) · [Documentation Index](README.md) · Next: [Homoiconic DL Compiler](dl_compiler.md) →

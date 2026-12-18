@@ -2,7 +2,7 @@
 
 (println "=== Running test_gui.scm ===")
 
-(load "lib/gui.scm")
+(import "gui")
 
 (define app (Application))
 

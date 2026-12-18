@@ -17,7 +17,7 @@
 ;; Usage:
 ;;   (import "neural_synth")
 
-(load "lib/nnlib/nnlib.scm")
+(import "nnlib")
 (import "audio")
 (import "music")
 

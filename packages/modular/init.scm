@@ -16,7 +16,7 @@
 ;;   - Unipolar CV  : [0.0, 1.0]
 ;;   - Bipolar CV   : [-1.0, +1.0]
 
-(import "modular_dsp")
+(load "modular_dsp.scm")
 
 (define %mod-pi  3.141592653589793)
 (define %mod-2pi 6.283185307179586)

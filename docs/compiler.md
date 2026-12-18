@@ -2,8 +2,8 @@
 
 LiTorch has a **two-tier compilation architecture** on top of its core Scheme evaluator:
 
-1. **Bytecode Compiler & Direct-Threaded Stack VM** ([src/vm.hpp](file:///home/yann/Projects/litorch/src/vm.hpp), [src/vm.cpp](file:///home/yann/Projects/litorch/src/vm.cpp)) — runs automatically on every `define`, `lambda`, `let`, OOP `method`, and `constructor`, giving ~25–50× faster execution than tree-walking and outperforming CPython 3.13 on pure Lisp while keeping 100% dynamic Scheme semantics.
-2. **Lush-Style C/C++ Transpiler** ([lib/compiler.scm](file:///home/yann/Projects/litorch/lib/compiler.scm)) — compiles typed Lisp functions and zero-copy PyTorch tensor kernels directly into C++17 shared libraries with `g++ -O3 -march=native`, delivering native C/SIMD speeds (~45–75× faster than Python 3.13) with instant content-hashed `.so` caching.
+1. **Bytecode Compiler & Direct-Threaded Stack VM** ([src/vm.hpp](../src/vm.hpp), [src/vm.cpp](../src/vm.cpp)) — runs automatically on every `define`, `lambda`, `let`, OOP `method`, and `constructor`, giving ~25–50× faster execution than tree-walking and outperforming CPython 3.13 on pure Lisp while keeping 100% dynamic Scheme semantics.
+2. **Lush-Style C/C++ Transpiler** ([lib/compiler.scm](../lib/compiler.scm)) — compiles typed Lisp functions and zero-copy PyTorch tensor kernels directly into C++17 shared libraries with `g++ -O3 -march=native`, delivering native C/SIMD speeds (~45–75× faster than Python 3.13) with instant content-hashed `.so` caching.
 
 ---
 
@@ -57,7 +57,7 @@ Disassembly of (fib-rec n) (params=1, locals=1, upvals=0):
 
 ## 3. Tier 2 — Lush-Style C/C++ Transpiler (`define-native`)
 
-Inspired by Lush's `dhc-make`, [lib/compiler.scm](file:///home/yann/Projects/litorch/lib/compiler.scm) is loaded automatically at startup and transpiles typed Lisp directly into C++17 shared libraries, compiling with `g++ -O3 -march=native -shared` and hot-loading via `ffi-load-extension`.
+Inspired by Lush's `dhc-make`, [lib/compiler.scm](../lib/compiler.scm) is loaded automatically at startup and transpiles typed Lisp directly into C++17 shared libraries, compiling with `g++ -O3 -march=native -shared` and hot-loading via `ffi-load-extension`.
 
 ### Defining Single Native Functions (`define-native`)
 ```scheme
@@ -69,7 +69,7 @@ Inspired by Lush's `dhc-make`, [lib/compiler.scm](file:///home/yann/Projects/lit
 ```
 - Leading docstrings are automatically attached via `set-doc!` so `(help fib-native)` and `(doc fib-native)` work just like normal Scheme functions.
 - Generated `.cpp` and `.so` artifacts are cached by 64-bit FNV-1a content hash in `build/native_cache/` (`*native-cache-dir*`). Re-running unchanged definitions loads from cache in **< 1 ms**.
-- **Fast scalar compiles**: Functions that do not reference `tensor` include the lightweight [include/litorch_ffi_core.hpp](file:///home/yann/Projects/litorch/include/litorch_ffi_core.hpp) (no `<torch/torch.h>`), compiling in ~0.1 s even on a cold cache. Functions using `tensor` automatically include [include/litorch_ffi.hpp](file:///home/yann/Projects/litorch/include/litorch_ffi.hpp) and link `libtorch`.
+- **Fast scalar compiles**: Functions that do not reference `tensor` include the lightweight [include/litorch_ffi_core.hpp](../include/litorch_ffi_core.hpp) (no `<torch/torch.h>`), compiling in ~0.1 s even on a cold cache. Functions using `tensor` automatically include [include/litorch_ffi.hpp](../include/litorch_ffi.hpp) and link `libtorch`.
 
 ### Mutually Recursive Modules (`define-native-module`)
 Compile multiple functions (including mutually recursive ones or shared helpers that GCC can inline) into one `.so`:
@@ -209,7 +209,7 @@ Other character escapes: `>` → `_gt_`, `<` → `_lt_`, `*` → `_star`, `+` �
   }()"))
 ```
 
-*(See [lib/nnlib/data_mnist.scm](file:///home/yann/Projects/litorch/lib/nnlib/data_mnist.scm) for a real-world example loading binary MNIST IDX files directly into normalized `torch::Tensor`s via `c-inline`.)*
+*(See [lib/nnlib/data_mnist.scm](../lib/nnlib/data_mnist.scm) for a real-world example loading binary MNIST IDX files directly into normalized `torch::Tensor`s via `c-inline`.)*
 
 ### Backpropagating Through Custom Native Kernels (`define-native-autograd` & `autograd-function`)
 
@@ -267,3 +267,8 @@ Other character escapes: `>` → `_gt_`, `<` → `_lt_`, `*` → `_star`, `+` �
 - `(c-source-string 'fn-name)` — returns the generated C++17 source as a string (or `#f`).
 - `*native-cache-dir*` — directory storing cached `.cpp` and `.so` artifacts (default `"build/native_cache"`).
 - `*native-verbose*` — set `(setq *native-verbose* #t)` to log each cold compilation and `g++` command.
+
+<!-- doc-nav -->
+---
+
+← Previous: [Module & Package System](packages.md) · [Documentation Index](README.md) · Next: [C & C++ FFI](ffi.md) →

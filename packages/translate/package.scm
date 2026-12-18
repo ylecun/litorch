@@ -1,0 +1,6 @@
+((name . "translate")
+ (version . "1.0.0")
+ (description . "Bidirectional PyTorch <-> LiTorch AST translators (`torch->litorch`, `litorch->torch`, `eval-pytorch`)")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("py_compat")))

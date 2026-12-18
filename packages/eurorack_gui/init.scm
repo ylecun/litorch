@@ -23,6 +23,7 @@
 ;;   ((Application) 'run)
 
 (import "modular")
+(import "audio")
 (import "gui")
 
 (define *euro-has-music*
@@ -399,6 +400,100 @@
           ((is-a? mod (dict-ref (car xs) 'class)) (car xs))
           (else (loop (cdr xs))))))
 
+;; ==================== Differentiable Autograd Sound-Match Helpers ====================
+
+(define (%euro-signal-rank mod)
+  "Topological signal-flow rank (0..7) across all 26 Eurorack module classes for acyclic matrix discovery."
+  (cond
+    ((or (is-a? mod Clock) (is-a? mod StepSequencer) (is-a? mod MidiToCV)
+         (is-a? mod SampleAndHold) (is-a? mod Quantizer) (is-a? mod SlewLimiter)
+         (is-a? mod LFO) (is-a? mod ADSR) (is-a? mod Attenuverter)) 0)
+    ((is-a? mod NoiseGen) 1)
+    ((or (is-a? mod VCO) (is-a? mod SuperSaw) (is-a? mod KarplusStrong)) 2)
+    ((or (is-a? mod RingMod) (is-a? mod Wavefolder) (is-a? mod Crossfader) (is-a? mod Mixer)) 3)
+    ((or (is-a? mod SVF) (is-a? mod LadderFilter) (is-a? mod OnePoleFilter) (is-a? mod CombFilter)) 4)
+    ((is-a? mod VCA) 5)
+    ((or (is-a? mod OverdriveFX) (is-a? mod DelayFX) (is-a? mod ChorusFX)) 6)
+    (else 7)))
+
+(define (%euro-param-bounds pname)
+  "Return musical `(cons lo hi)` clamping bounds for any trainable Eurorack module parameter."
+  (case pname
+    ((voct)        (cons -3.0 3.0))
+    ((fine)        (cons -0.15 0.15))
+    ((pw)          (cons 0.08 0.92))
+    ((fm-amt)      (cons 0.0 1.2))
+    ((detune)      (cons 0.0 0.08))
+    ((mix)         (cons 0.0 1.0))
+    ((level)       (cons 0.0 2.0))
+    ((damping)     (cons 0.05 0.98))
+    ((decay)       (cons 0.02 1.2))
+    ((drive)       (cons 0.3 5.0))
+    ((fold)        (cons 0.3 8.0))
+    ((offset)      (cons -1.0 1.0))
+    ((sym)         (cons -0.8 0.8))
+    ((cutoff-voct) (cons -3.5 6.2))
+    ((q)           (cons 0.4 10.0))
+    ((res)         (cons 0.0 0.92))
+    ((attack)      (cons 0.001 0.12))
+    ((sustain)     (cons 0.0 1.0))
+    ((release)     (cons 0.01 0.8))
+    ((gain)        (cons 0.05 2.0))
+    ((bias)        (cons -0.5 0.5))
+    ((rate)        (cons 0.1 20.0))
+    ((depth)       (cons 0.0 1.0))
+    ((depth-ms)    (cons 0.2 12.0))
+    ((rise)        (cons 0.001 0.3))
+    ((fall)        (cons 0.001 0.3))
+    ((scale)       (cons -2.0 2.0))
+    ((time-ms)     (cons 2.0 380.0))
+    ((feedback)    (cons -0.88 0.88))
+    ((damp)        (cons 0.05 0.95))
+    ((g1 g2 g3 g4) (cons -2.0 2.0))
+    ((master)      (cons 0.1 2.0))
+    (else          (cons -4.0 4.0))))
+
+(define (%euro-clone-module-at-sr mod new-sr)
+  "Clone any mounted EurorackModule at `new-sr`, copying all continuous params & discrete modes."
+  (let* ((spec  (eurorack-find-spec-for-module mod))
+         (clone (if spec ((dict-ref spec 'factory) new-sr) #f)))
+    (when clone
+      (for-each
+        (lambda (kv)
+          (let* ((pname (car kv))
+                 (src-p (cdr kv))
+                 (dst-p (try (clone 'param pname) (catch _ #f))))
+            (when (and dst-p (tensor? dst-p))
+              (no-grad
+                (dst-p 'copy! ((src-p 'detach) 'to (dst-p 'dtype)))))))
+        (field mod 'param-alist))
+      (cond
+        ((is-a? mod VCO)
+         (clone 'set-wave! (field mod 'wave))
+         (clone 'set-fm-mode! (field mod 'fm-mode)))
+        ((is-a? mod LFO)         (clone 'set-wave! (field mod 'wave)))
+        ((is-a? mod SVF)         (set-field! clone 'default-out (field mod 'default-out)))
+        ((is-a? mod VCA)         (set-field! clone 'exp-mode? (field mod 'exp-mode?)))
+        ((is-a? mod Quantizer)
+         (clone 'set-scale! (field mod 'scale-name)))
+        ((is-a? mod Clock)
+         (clone 'set-bpm!    (field mod 'bpm))
+         (clone 'set-subdiv! (field mod 'subdiv)))
+        (else #f)))
+    clone))
+
+(define (%euro-load-sound-file path)
+  "Load a WAV sound file directly via `audio-load`, or transcode MP3/FLAC/OGG/AIFF via ffmpeg if available."
+  (try
+    (audio-load path)
+    (catch wav-err
+      (let* ((tmp-wav (format "/tmp/litorch_match_in_~a.wav" (inexact->exact (floor (* 1000.0 (time-ms))))))
+             (cmd (format "ffmpeg -y -v error -i ~s -ac 1 -ar 16000 -sample_fmt s16 ~s" path tmp-wav))
+             (res (shell-exec cmd)))
+        (if (and (= (car res) 0) (file-exists? tmp-wav))
+            (audio-load tmp-wav)
+            (error (format "Could not load sound file ~s: ~a" path wav-err)))))))
+
 ;; ==================== Eurorack Studio GUI Class ====================
 
 (define-class EurorackStudio ()
@@ -437,8 +532,14 @@
     (mod-counter (make-dict))
     ;; Qt Widgets
     win root rack-canvas mat-canvas scope-canvas kbd-canvas
-    cb-cat cb-mod cb-preset cb-out cb-mat-mode
-    lbl-status lbl-pin sld-pin sld-vol chk-audio
+    cb-cat cb-mod cb-preset cb-out cb-mat-mode cb-match-mode
+    lbl-status lbl-target lbl-pin sld-pin sld-vol chk-audio
+    ;; Differentiable Autograd Sound-Match state (16 kHz x 4096 samples = 0.256 s)
+    (match-sr 16000.0)
+    (match-len 4096)
+    (target-wav #f)
+    (target-f0 #f)
+    (target-label "Built-in Reference Synth")
     (timer #f)
     (in-tick? #f)
     (tick-count 0)
@@ -1288,6 +1389,307 @@
           (setq peak-level 0.0 last-scope-samples '())
           (tensor-zeros (list block-size) 'dtype 'float32))))
 
+  ;; ==================== Differentiable Autograd Sound Matching ====================
+
+  (method (load-target-wav! path)
+    "Load a target sound file (WAV, or MP3/FLAC/OGG via ffmpeg), prepare a 16 kHz matching window, and estimate F0."
+    (try
+      (let* ((loaded  (%euro-load-sound-file path))
+             (raw     (car loaded))
+             (orig-sr (cadr loaded))
+             (prep    (modular-prepare-target raw orig-sr match-sr match-len))
+             (f0      (modular-estimate-f0 prep match-sr))
+             ;; Short display basename
+             (bname   (let loop ((i (- (string-length path) 1)))
+                        (cond ((< i 0) path)
+                              ((eq? (string-ref path i) #\/) (substring path (+ i 1) (string-length path)))
+                              (else (loop (- i 1)))))))
+        (setq target-wav prep
+              target-f0 f0
+              target-label (format "~a (~a Hz)" bname (if f0 (inexact->exact (round f0)) "unpitched")))
+        (when lbl-target
+          (lbl-target.set-text! (string-append "Target: " target-label)))
+        (when lbl-status
+          (lbl-status.set-text!
+            (format "Loaded target ~s (~a Hz -> ~a samples @ ~a Hz, f0=~a Hz). Click 'Autograd Match!' to approximate."
+                    bname orig-sr match-len (inexact->exact match-sr)
+                    (if f0 (inexact->exact (round f0)) "N/A"))))
+        #t)
+      (catch err
+        (when lbl-status
+          (lbl-status.set-text! (format "Failed to load sound file: ~a" err)))
+        #f)))
+
+  (method (%ensure-default-target!)
+    ;; Built-in reference timbre (resonant filtered saw + wavefold + envelope) when no file is loaded yet
+    (let* ((r (Rack match-sr))
+           (g-on (inexact->exact (round (* 0.72 match-len))))
+           (gate (tensor-cat (list (tensor-ones (list g-on))
+                                   (tensor-zeros (list (- match-len g-on)))) 0))
+           (ext  (list (cons 'adsr (list (cons 'gate gate))))))
+      (r 'add! 'vco1 (VCO 0.0 'saw 0.42 0.0 match-sr))
+      (r 'add! 'fold (Wavefolder 2.4 0.05 1.0))
+      (r 'add! 'lad  (LadderFilter 620.0 0.52 2.0 match-sr))
+      (r 'add! 'adsr (ADSR 0.008 0.08 0.55 0.09 match-sr))
+      (r 'add! 'vca  (VCA 1.0 0.0 #f))
+      (r 'patch! 'vco1 'saw 'fold 'in     0.85)
+      (r 'patch! 'fold 'out 'lad  'in     0.80)
+      (r 'patch! 'vco1 'saw 'lad  'in     0.35)
+      (r 'patch! 'adsr 'out 'lad  'cutoff 0.55)
+      (r 'patch! 'lad  'out 'vca  'in     1.0)
+      (r 'patch! 'adsr 'out 'vca  'cv     1.0)
+      (let ((y (no-grad (audio-normalize (r 'render-out match-len 'vca 'out ext) 0.80))))
+        (setq target-wav y
+              target-f0 (voct->hz 0.0)
+              target-label "Built-in Reference (262 Hz)")
+        (when lbl-target
+          (lbl-target.set-text! (string-append "Target: " target-label))))))
+
+  (method (preview-target!)
+    "Play the currently loaded target sound through AudioOut and display it on the oscilloscope."
+    (when (not target-wav) (self '%ensure-default-target!))
+    (no-grad
+      (let* ((ds '())
+             (tn (car (target-wav 'shape)))
+             (step (max 1 (quotient tn 128))))
+        (for (i 0 (- tn 1) step)
+          (setq ds (cons ((target-wav 'select 0 i) 'item) ds)))
+        (setq last-scope-samples (reverse ds)
+              peak-level (((tensor-abs target-wav) 'max) 'item))
+        (self 'redraw-scope!))
+      (when (and audio-out audio-enabled?)
+        (let* ((play-sig (audio-resample target-wav match-sr sr))
+               (n (car (play-sig 'shape))))
+          (let loop ((i 0))
+            (when (< i n)
+              (let ((end (min n (+ i 512))))
+                (audio-out 'push! (* master-vol (play-sig 'slice 0 i end))))
+              (loop (+ i 512)))))))
+    (when lbl-status
+      (lbl-status.set-text! (string-append "Previewing target: " target-label)))
+    self)
+
+  (method (autograd-match! . rest)
+    "Optimize the mounted Eurorack modules (and optionally the full pin matrix) via Adam gradient descent
+to approximate `target-wav` using multi-resolution STFT + temporal envelope loss.
+Usage: `(studio 'autograd-match! [nsteps=36] [full-matrix?=(combo-selection)])`
+Returns `(list init-loss final-loss n-mod-params n-pin-params)`."
+    (when (not target-wav) (self '%ensure-default-target!))
+    ;; If the rack is empty, auto-load Preset 0 so there is a voice to optimize
+    (when (null? (field rack 'modules))
+      (self 'load-preset! 0))
+    (unless (and out-mod (assq out-mod (field rack 'modules)))
+      (let ((ms (field rack 'modules)))
+        (setq out-mod (car (car (reverse ms))) out-jack 'out)))
+
+    (let* ((nsteps       (if (>= (length rest) 1) (list-ref rest 0) 36))
+           (full-matrix? (if (>= (length rest) 2)
+                             (list-ref rest 1)
+                             (and cb-match-mode (= (cb-match-mode.current-index) 0))))
+           (dsr          match-sr)
+           (N            match-len)
+           (g-on         (inexact->exact (round (* 0.75 N))))
+           (gate         (tensor-cat (list (tensor-ones (list g-on))
+                                           (tensor-zeros (list (- N g-on)))) 0))
+           (opt-rack     (Rack dsr))
+           (mod-pairs    '())  ; list of (mname live-mod opt-mod)
+           (ext-inputs   '())  ; external gate injection for every ADSR
+           (mod-params   '())  ; list of (mname pname param-tensor)
+           (pin-params   '())  ; list of (sn sj dn dj gain-tensor)
+           (warmed-osc?  #f)
+           (prev-in-tick in-tick?))
+
+      ;; Pause real-time timer callback while optimizing
+      (setq in-tick? #t)
+
+      ;; 1. Clone every mounted module into `opt-rack` at `match-sr`
+      (for-each
+        (lambda (mp)
+          (let* ((mname (car mp))
+                 (lmod  (cdr mp))
+                 (omod  (%euro-clone-module-at-sr lmod dsr)))
+            (when omod
+              (opt-rack 'add! mname omod)
+              (setq mod-pairs (cons (list mname lmod omod) mod-pairs))
+              ;; Warm-start the primary oscillator pitch to detected target F0
+              (when (and target-f0 (not warmed-osc?)
+                         (or (is-a? omod VCO) (is-a? omod SuperSaw) (is-a? omod KarplusStrong)))
+                (setq warmed-osc? #t)
+                (omod 'set-param! 'voct (hz->voct target-f0)))
+              ;; Inject clean single-note gate into every ADSR so note envelope matches target window
+              (when (is-a? omod ADSR)
+                (setq ext-inputs (cons (cons mname (list (cons 'gate gate))) ext-inputs)))
+              ;; Collect continuous trainable parameters (skip StepSequencer pattern & redundant `fine`
+              ;; since `voct` already tunes pitch continuously without double-stepping!)
+              (unless (is-a? omod StepSequencer)
+                (for-each
+                  (lambda (kv)
+                    (unless (eq? (car kv) 'fine)
+                      (setq mod-params (cons (list mname (car kv) (cdr kv)) mod-params))))
+                  (field omod 'param-alist))))))
+        (field rack 'modules))
+      (setq mod-pairs  (reverse mod-pairs)
+            mod-params (reverse mod-params))
+
+      ;; Helper to check if a module is a clock/sequencer (bypassed during single-note timbre match)
+      (define (is-seq-src? mname)
+        (let ((e (assq mname (field rack 'modules))))
+          (and e (or (is-a? (cdr e) Clock) (is-a? (cdr e) StepSequencer)))))
+
+      ;; 2. Wire cables into `opt-rack` as learnable pin tensors!
+      (if full-matrix?
+          ;; Mode 1: Make every acyclic forward primary Audio/CV pin cell in the rack learnable!
+          (let ((nr (vector-length mat-rows))
+                (nc (vector-length mat-cols)))
+            ;; Preserve non-seq active cables that may not appear in current primary view
+            (let ((seen-keys (make-dict)))
+              (for* (r 0 nr)
+                (for* (c 0 nc)
+                  (let* ((ri (vector-ref mat-rows r))
+                         (ci (vector-ref mat-cols c))
+                         (sn (list-ref ri 1)) (sj (list-ref ri 2))
+                         (dn (list-ref ci 1)) (dj (list-ref ci 2))
+                         (sm (cdr (assq sn (field rack 'modules))))
+                         (dm (cdr (assq dn (field rack 'modules))))
+                         (g0 (self '%cable-gain sn sj dn dj))
+                         (key (format "~a:~a->~a:~a" sn sj dn dj))
+                         ;; Acyclic forward signal-flow cells, excluding clock/seq triggers & raw pitch destabilizers
+                         (fwd? (and (not (eq? sn dn))
+                                    (not (is-seq-src? sn))
+                                    (not (is-seq-src? dn))
+                                    (< (%euro-signal-rank sm) (%euro-signal-rank dm))
+                                    (not (and (eq? dj 'v/oct) (< (abs g0) 0.02))))))
+                    (when (and fwd? (not (dict-has? seen-keys key)))
+                      (dict-set! seen-keys key #t)
+                      (let ((pt (eurorack-param g0 #t)))
+                        (opt-rack 'patch! sn sj dn dj pt)
+                        (setq pin-params (cons (list sn sj dn dj pt) pin-params)))))))
+              ;; Also keep any existing non-seq active cables not covered above
+              (for-each
+                (lambda (cb)
+                  (let* ((sn (list-ref cb 0)) (sj (list-ref cb 1))
+                         (dn (list-ref cb 2)) (dj (list-ref cb 3))
+                         (g0 (let ((gv (list-ref cb 4))) (if (tensor? gv) ((gv 'detach) 'item) gv)))
+                         (key (format "~a:~a->~a:~a" sn sj dn dj)))
+                    (when (and (not (dict-has? seen-keys key)) (not (is-seq-src? sn)) (>= (abs g0) 0.02))
+                      (dict-set! seen-keys key #t)
+                      (let ((pt (eurorack-param g0 #t)))
+                        (opt-rack 'patch! sn sj dn dj pt)
+                        (setq pin-params (cons (list sn sj dn dj pt) pin-params))))))
+                (field rack 'cables))))
+          ;; Mode 0: Optimize all currently active non-sequencer cables alongside all module knobs!
+          (for-each
+            (lambda (cb)
+              (let* ((sn (list-ref cb 0)) (sj (list-ref cb 1))
+                     (dn (list-ref cb 2)) (dj (list-ref cb 3))
+                     (g0 (let ((gv (list-ref cb 4))) (if (tensor? gv) ((gv 'detach) 'item) gv))))
+                (when (and (not (is-seq-src? sn)) (>= (abs g0) 0.02))
+                  (let ((pt (eurorack-param g0 #t)))
+                    (opt-rack 'patch! sn sj dn dj pt)
+                    (setq pin-params (cons (list sn sj dn dj pt) pin-params))))))
+            (field rack 'cables)))
+      (setq pin-params (reverse pin-params))
+
+      ;; 3. Run Adam gradient descent with multi-resolution STFT + RMS envelope loss!
+      ;; Use a gentler LR for pitch (`voct`) & short-timescale `attack` so harmonics stay locked!
+      (let* ((slow-params (filter (lambda (mp) (memq (cadr mp) '(voct attack))) mod-params))
+             (fast-params (filter (lambda (mp) (not (memq (cadr mp) '(voct attack)))) mod-params))
+             (fast-tensors (append (map caddr fast-params)
+                                   (map (lambda (pp) (list-ref pp 4)) pin-params)))
+             (slow-tensors (map caddr slow-params))
+             (opt-fast     (if (pair? fast-tensors) (optim-adam fast-tensors 0.045) #f))
+             (opt-slow     (if (pair? slow-tensors) (optim-adam slow-tensors 0.006) #f))
+             (prox-l1      (if full-matrix? 0.008 0.0))
+             (l0           0.0)
+             (l1           0.0))
+        (when lbl-status
+          (lbl-status.set-text!
+            (format "Autograd Matching ~a (~a params: ~a module knobs + ~a matrix pins)..."
+                    target-label (+ (length fast-tensors) (length slow-tensors))
+                    (length mod-params) (length pin-params))))
+        (try ((Application) 'process-events) (catch _ #f))
+
+        (for* (step 0 nsteps)
+          (opt-rack 'reset!)
+          (when opt-fast (optim-zero-grad! opt-fast))
+          (when opt-slow (optim-zero-grad! opt-slow))
+          (let* ((pred (opt-rack 'render-out N out-mod out-jack ext-inputs))
+                 (loss (synth-match-loss pred target-wav '(128 256 512) 1.5)))
+            (when (= step 0) (setq l0 (loss 'item)))
+            (setq l1 (loss 'item))
+            (loss 'backward!)
+            (when opt-fast (optim-step! opt-fast))
+            (when opt-slow (optim-step! opt-slow))
+
+            ;; Clamp module parameters to stable musical ranges after each step
+            (no-grad
+              (for-each
+                (lambda (mp)
+                  (let* ((pname (cadr mp))
+                         (pt    (caddr mp))
+                         (b     (%euro-param-bounds pname))
+                         (v     (%euro-clamp (pt 'item) (car b) (cdr b))))
+                    (pt 'copy! (tensor (list v) 'dtype 'float32))))
+                mod-params)
+              ;; Clamp & optional proximal L1 sparsity on matrix pin gains
+              (for-each
+                (lambda (pp)
+                  (let* ((pt (list-ref pp 4))
+                         (v  (pt 'item))
+                         (av (abs v))
+                         (nv (if (> prox-l1 0.0)
+                                 (if (<= av prox-l1)
+                                     0.0
+                                     (%euro-clamp (* (if (> v 0.0) 1.0 -1.0) (- av prox-l1)) -1.0 1.0))
+                                 (%euro-clamp v -1.0 1.0))))
+                    (pt 'copy! (tensor (list nv) 'dtype 'float32))))
+                pin-params))
+
+            (when (and (> step 0) (= (modulo step 8) 0))
+              (when lbl-status
+                (lbl-status.set-text!
+                  (format "Autograd Match ~a/~a | Loss: ~a -> ~a"
+                          step nsteps
+                          (/ (round (* l0 1000.0)) 1000.0)
+                          (/ (round (* l1 1000.0)) 1000.0))))
+              (try ((Application) 'process-events) (catch _ #f)))))
+
+        ;; 4. Copy all learned module parameters & matrix pin gains back to the live Eurorack!
+        (no-grad
+          (for-each
+            (lambda (mp)
+              (let* ((mname (car mp))
+                     (pname (cadr mp))
+                     (opt-p (caddr mp))
+                     (lmod  (cdr (assq mname (field rack 'modules))))
+                     (b     (%euro-param-bounds pname))
+                     (val   (%euro-clamp (opt-p 'item) (car b) (cdr b))))
+                (lmod 'set-param! pname val)))
+            mod-params)
+          (let ((active-pins 0))
+            (for-each
+              (lambda (pp)
+                (let* ((sn (list-ref pp 0)) (sj (list-ref pp 1))
+                       (dn (list-ref pp 2)) (dj (list-ref pp 3))
+                       (g  ((list-ref pp 4) 'item))
+                       (gc (if (and full-matrix? (< (abs g) 0.05)) 0.0 (%euro-clamp g -1.0 1.0))))
+                  (rack 'set-cable-gain! sn sj dn dj gc)
+                  (when (>= (abs gc) 0.05) (setq active-pins (+ active-pins 1)))))
+              pin-params)
+            (rack 'reset!)
+            (setq in-tick? prev-in-tick)
+            (self '%update-pin-label!)
+            (self 'redraw-all!)
+            (when lbl-status
+              (lbl-status.set-text!
+                (format "Matched ~a | Loss ~a -> ~a | Tuned ~a knobs & ~a pins!"
+                        target-label
+                        (/ (round (* l0 1000.0)) 1000.0)
+                        (/ (round (* l1 1000.0)) 1000.0)
+                        (length mod-params)
+                        active-pins)))
+            (list l0 l1 (length mod-params) active-pins))))))
+
   ;; ==================== Build Qt 6 Window Layout ====================
 
   (method (%populate-module-combo! cat-idx)
@@ -1363,6 +1765,32 @@
         (bar1.add (Label "Vol:"))
         (bar1.add sld-vol))
       (root.add bar1 0))
+
+    ;; ---- Second Bar: Differentiable Autograd Sound-Match Studio ----
+    (let ((bar2 (HBox))
+          (btn-wav  (Button "Load Sound File..."))
+          (btn-prev (Button "Preview Target"))
+          (btn-opt  (Button "Autograd Match!")))
+      (setq cb-match-mode (ComboBox "Match: Knobs + Full Matrix Discovery"
+                                    "Match: Active Knobs + Pin Gains")
+            lbl-target    (Label "Target: Built-in Reference (262 Hz)"))
+      (btn-opt.set-style! "background: #1d4ed8; color: #f8fafc; font-weight: bold; padding: 3px 10px;")
+      (lbl-target.set-style! "color: #38bdf8; font-family: monospace;")
+      (btn-wav.on-click
+        (lambda ()
+          (let ((p (win 'open-file-dialog "Load Target Sound File" ""
+                        "Audio Files (*.wav *.mp3 *.flac *.ogg *.aiff);;WAV Audio (*.wav);;All Files (*)")))
+            (when (and (string? p) (> (string-length p) 0))
+              (self 'load-target-wav! p)))))
+      (btn-prev.on-click (lambda () (self 'preview-target!)))
+      (btn-opt.on-click  (lambda () (self 'autograd-match!)))
+      (bar2.add (Label "Sound Match (Autograd):"))
+      (bar2.add btn-wav)
+      (bar2.add btn-prev)
+      (bar2.add cb-match-mode)
+      (bar2.add btn-opt)
+      (bar2.add lbl-target 1)
+      (root.add bar2 0))
 
     ;; ---- Eurorack Skiff Canvas ----
     (setq rack-canvas (Canvas rack-w rack-h))

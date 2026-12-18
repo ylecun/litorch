@@ -1,15 +1,16 @@
-# Neural Music Systems in LiTorch (`lib/neural_synth.scm` & `lib/jazz_composer.scm`)
+# Neural Music Systems in LiTorch (`packages/neural_synth`, `packages/jazz_composer` & `packages/jazz_chords`)
 
-LiTorch includes two composable deep learning music systems running natively on Intel Arc `xpu`, CUDA, or CPU:
+LiTorch includes three composable deep learning music packages running natively on Intel Arc `xpu`, NVIDIA `cuda`, Apple Silicon `mps`, or `cpu`:
 
-1. **Causal À Trous ConvNet Neural Synthesizer** ([lib/neural_synth.scm](file:///home/yann/Projects/litorch/lib/neural_synth.scm))
-2. **Bebop & Hardbop Piano-Roll Jazz Composition System** ([lib/jazz_composer.scm](file:///home/yann/Projects/litorch/lib/jazz_composer.scm)) + **Meta Hybrid Demucs & MIDI Extractor** ([scripts/extract_jazz_pianoroll.py](file:///home/yann/Projects/litorch/scripts/extract_jazz_pianoroll.py))
+1. **Causal À Trous ConvNet Neural Synthesizer** ([packages/neural_synth](../packages/neural_synth/init.scm))
+2. **Bebop & Hardbop Piano-Roll Jazz Composition System** ([packages/jazz_composer](../packages/jazz_composer/init.scm)) + **Meta Hybrid Demucs & MIDI Extractor** ([scripts/extract_jazz_pianoroll.py](../scripts/extract_jazz_pianoroll.py))
+3. **Jazz Chord Progressions Corpus Dataset & Causal Transformer Predictor** ([packages/jazz_chords](../packages/jazz_chords/init.scm)) + **Dataset Builder** ([scripts/build_jazz_chords_dataset.py](../scripts/build_jazz_chords_dataset.py))
 
-The two systems plug directly into each other so composed bebop/hardbop piano rolls render straight through the trained Neural Synthesizer (Tenor Sax / Muted Trumpet + Rhodes EP + Upright Bass).
+All three packages plug directly into one another: `JazzChordPredictor` generates new chord charts (`tokens->chart`), `JazzPianoRollPredictor` composes 3-track bebop/hardbop piano rolls over those changes, and `NeuralSynth` renders the solo horn, Rhodes EP, and upright bass straight to audio.
 
 ---
 
-## 1. Causal À Trous ConvNet Neural Synthesizer (`lib/neural_synth.scm`)
+## 1. Causal À Trous ConvNet Neural Synthesizer (`packages/neural_synth`)
 
 Load with:
 ```scheme
@@ -48,7 +49,7 @@ Every audio sample $t$ is conditioned on four explicit musical control streams:
 
 ---
 
-## 2. Bebop & Hardbop Jazz Composition System (`lib/jazz_composer.scm`)
+## 2. Bebop & Hardbop Jazz Composition System (`packages/jazz_composer`)
 
 Load with:
 ```scheme
@@ -62,7 +63,7 @@ Load with:
 - **Built-In Bebop & Hardbop Standards (8 tunes)**: *Bebop Blues in F*, *Bb Rhythm Changes*, *Confirmation*, *Autumn Leaves*, *Blue Bossa*, *Tune Up*, *Giant Steps*, and *Modal Hardbop* — transposed across keys with idiomatic bebop scales, enclosures, rootless voicings, and chromatic walking bass.
 
 ### Extracting Real Bebop/Hardbop Recordings via Meta Demucs + Pitch Tracking
-Use [scripts/extract_jazz_pianoroll.py](file:///home/yann/Projects/litorch/scripts/extract_jazz_pianoroll.py) to build a custom training corpus from real jazz audio recordings (`.wav`, `.flac`, `.mp3`) or MIDI files (`.mid`):
+Use [scripts/extract_jazz_pianoroll.py](../scripts/extract_jazz_pianoroll.py) to build a custom training corpus from real jazz audio recordings (`.wav`, `.flac`, `.mp3`) or MIDI files (`.mid`):
 
 ```bash
 # Separate audio with Meta Hybrid Demucs (torchaudio HDEMUCS_HIGH_MUSDB_PLUS),
@@ -82,3 +83,75 @@ python3 scripts/extract_jazz_pianoroll.py path/to/bebop_collection/ -o data/jazz
 # Compose over Giant Steps with Muted Trumpet solo
 ./litorch examples/audio/jazz_composer_demo.scm --standard "Giant Steps" --solo-inst trumpet --play
 ```
+
+---
+
+## 3. Jazz Chord Progressions Corpus Dataset & Predictor (`packages/jazz_chords`)
+
+Built from Carey Bunks' [Jazz-Chord-Progressions-Corpus](https://github.com/carey-bunks/Jazz-Chord-Progressions-Corpus) (**2,614 jazz standards**, 230,308 bar-aligned tokens, 140-token canonical chord vocabulary, leak-free title-grouped `train`/`val`/`test` splits of 2,237 / 189 / 188 songs).
+
+Load with:
+```scheme
+(import "jazz_chords")
+```
+
+### Rebuild / Convert Raw Corpus
+```bash
+python3 scripts/build_jazz_chords_dataset.py --raw-dir data/jazz_chords_raw/SongDB --out-dir data/jazz_chords
+```
+
+### Dataset Files (`data/jazz_chords/`)
+- **Native LibTorch `.pt` tensors** (load in milliseconds via `tensor-load`):
+  - `train_tokens.pt`, `val_tokens.pt`, `test_tokens.pt` (`int64` packed bar-delimited token streams)
+  - `train_rel_tokens.pt`, `val_rel_tokens.pt`, `test_rel_tokens.pt` (key-normalized to C / Roman-numeral mode)
+  - `train_offsets.pt`, `val_offsets.pt`, `test_offsets.pt` (`[N_songs, 3]`: `(start, length, key_pc)`)
+  - `transpose_table.pt` (`[12, 140]` O(1) GPU/XPU 12-key transposition augmentation table)
+  - `chord_chroma.pt` (`[140, 12]` `float32` pitch-class chroma lookup table)
+- **LiTorch S-expression catalogs**: `vocab.scm` (140-token canonical jazz chord vocab), `songs_meta.scm` (all 2,614 song titles, composers, keys, time signatures, bars, splits), and `songs_charts.scm` (beat-annotated charts compatible with `packages/jazz_composer`).
+
+### API Reference (`packages/jazz_chords`)
+- **`(JazzChordsDataset [dir="data/jazz_chords"] ['mode 'absolute|'relative] ['device 'cpu])`**:
+  - `(ds 'summary)`, `(ds 'to! dev)`
+  - `(ds 'sample-batch split batch-size seq-len ['augment-keys? #t] ['device dev])` → `(list bx by)` (`[B, T]` `int64`)
+  - `(ds 'transpose-tokens ids-tensor semitones)` — O(1) 12-key transposition on `device`
+  - `(ds 'str->token s)` / `(ds 'token->str id)` / `(ds 'encode str-list)` / `(ds 'decode id-list)` — accepts canonical symbols (`"Dm7"`, `"Cmaj7"`) and common aliases (`"FM7"`, `"C#m7"`, `"Fo7"`, `"|"`)
+  - `(ds 'format-bars id-list [bars-per-line=4])` — Real Book style 4-bars-per-line formatting
+  - `(ds 'tokens->chart id-list [beats-per-bar=4])` — converts any generated progression directly to a beat-annotated `((beats . "Chord") ...)` chart ready for `packages/jazz_composer`
+  - `(ds 'find-songs query)` / `(ds 'find-composer query)` / `(ds 'get-song-tokens meta)` / `(ds 'get-song-chart title-query)`
+- **`(JazzChordPredictor vocab-size ['block-size 128] ['n-layer 4] ['n-head 4] ['n-embd 192] ['dropout 0.1] ['norm 'rmsnorm] ['mlp 'swiglu] ['device 'cpu])`**:
+  - Built on `GPT` with Pre-RMSNorm + SwiGLU blocks and a weight-tied LM head
+  - `(model 'loss idx targets)` — cross-entropy training loss
+  - `(model 'evaluate ds split ['batches 20] ['batch-size 16] ['seq-len 96])` → `(list mean-loss perplexity top1-acc top5-acc)`
+  - `(model 'predict-next ds prompt-tokens [k=8])` → top-`k` `(token-str probability)` predictions
+  - `(model 'generate-progression ds prompt-tokens ['max-tokens 96] ['max-bars 32] ['temperature 0.85] ['topk 12])` → autoregressive progression stopping on `<EOS>` or `max-bars`
+- **`(jazz-chords-train! model ds ['steps 300] ['batch-size 32] ['seq-len 96] ['lr 3e-3] ['min-lr 3e-4] ['augment-keys? #t] ['log-every 50] ['save-dir #f])`** — AdamW + `CosineLRScheduler` + grad clipping + 12-key augmentation loop.
+
+### Interactive Example & Bridge to `jazz_composer`
+```scheme
+(import "jazz_chords")
+(define dev   (torch-default-device))
+(define ds    (JazzChordsDataset "data/jazz_chords" 'mode 'absolute 'device dev))
+(define model (JazzChordPredictor (field ds 'vocab-size) 'device dev))
+
+(jazz-chords-train! model ds 'steps 200 'batch-size 32 'augment-keys? #t)
+(println (model 'predict-next ds '("<BOS>" "<TS_4_4>" "<BAR>" "Dm7" "<BAR>" "G7" "<BAR>") 5))
+
+;; Generate a new 16-bar progression and convert to a jazz_composer chart!
+(define toks  (model 'generate-progression ds '("<BOS>" "<TS_4_4>" "<BAR>" "Dm7" "<BAR>" "G7") 'max-bars 16))
+(println (ds 'format-bars toks 4))
+(define chart (ds 'tokens->chart toks 4))
+```
+
+### Quick Start CLI
+```bash
+# Train a Causal Transformer (`JazzChordPredictor`) on 2,614 jazz standards with 12-key augmentation
+./litorch examples/audio/jazz_chords_demo.scm --steps 250
+
+# Train in key-invariant (Roman-numeral / transposed-to-C) mode
+./litorch examples/audio/jazz_chords_demo.scm --mode relative --steps 250
+```
+
+<!-- doc-nav -->
+---
+
+← Previous: [Differentiable Eurorack](modular.md) · [Documentation Index](README.md) · [Examples Catalog](../examples/README.md) →

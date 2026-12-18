@@ -1,6 +1,6 @@
-# Hardware Acceleration Guide (CPU, Intel Arc GPU / XPU, CUDA, and OpenVINO NPU)
+# Hardware Acceleration Guide (CPU, Intel Arc XPU, NVIDIA CUDA, Apple MPS & OpenVINO NPU)
 
-LiTorch is designed so that **regular CPU users** get a clean, zero-extra-dependency build by default (`make`), while users on **Intel Core Ultra** systems (or NVIDIA CUDA machines) can optionally enable **Intel Arc GPU (XPU)** training and **OpenVINO NPU/GPU/CPU** inference.
+LiTorch is designed so that **regular CPU users** get a clean, zero-extra-dependency build by default (`make`), while users on **Intel Core Ultra** systems, **NVIDIA CUDA** machines, or **Apple Silicon Macs** can train natively on GPU (`xpu`, `cuda`, `mps`) and optionally accelerate inference on **Intel OpenVINO NPU/GPU/CPU**.
 
 ---
 
@@ -10,15 +10,16 @@ From the LiTorch REPL or CLI:
 
 ```scheme
 (torch-version)           ; e.g. "2.7.1"
-(torch-devices)           ; e.g. (cpu) or (cpu xpu) or (cpu cuda)
-(torch-default-device)    ; 'cuda -> 'xpu -> 'cpu
+(torch-devices)           ; e.g. (cpu), (cpu xpu), (cpu cuda), or (cpu mps)
+(torch-default-device)    ; 'cuda -> 'xpu -> 'mps -> 'cpu
 (torch-xpu-available?)    ; #t if Intel Arc XPU is compiled in and driver detects GPU
 (torch-xpu-device-count)  ; integer count of detected XPU devices
 (torch-cuda-available?)   ; #t if NVIDIA CUDA is available
+(torch-mps-available?)    ; #t if Apple Silicon Metal (MPS) GPU is available on macOS
 (torch-mkldnn-available?) ; #t if Intel oneDNN (MKL-DNN) CPU JIT kernels are active
 (torch-openmp-available?) ; #t if OpenMP multithreading is enabled
 (torch-num-threads)       ; active CPU thread count
-(display (torch-config))  ; full libtorch build, MKL, oneDNN, AVX2/XPU/CUDA config
+(display (torch-config))  ; full libtorch build, MKL, oneDNN, AVX2/XPU/CUDA/MPS config
 ```
 
 To inspect **live oneDNN CPU ISA dispatch** (confirming AVX2 / Intel DL Boost / AVX-VNNI kernels at runtime):
@@ -40,7 +41,7 @@ All acceleration features are **completely optional and switchable**:
 | `make -j$(nproc) NATIVE_ARCH=1` | Add `-march=native` when compiling the `litorch` binary itself (`define-native` always uses `-march=native`) |
 | `make openvino` | Build the optional **OpenVINO** inference extension (`build/liblitorch_ov.so`) |
 
-A convenience helper script is provided in [scripts/setup_intel_accel.sh](file:///home/yann/Projects/litorch/scripts/setup_intel_accel.sh):
+A convenience helper script is provided in [scripts/setup_intel_accel.sh](../scripts/setup_intel_accel.sh):
 ```bash
 ./scripts/setup_intel_accel.sh --openvino      # Install optional OpenVINO C++ SDK into .opt/openvino & build liblitorch_ov.so
 ./scripts/setup_intel_accel.sh --xpu           # Install optional PyTorch 2.7.1+xpu into .opt/torch-xpu & build with USE_XPU=1
@@ -72,13 +73,13 @@ sudo apt install -y libze-intel-gpu1 intel-opencl-icd
 (define c-cpu (c 'to 'cpu))
 ```
 
-In [examples/neural/lenet_mnist.scm](file:///home/yann/Projects/litorch/examples/neural/lenet_mnist.scm), the **Train Dev** dropdown automatically includes `xpu (Intel Arc GPU)` whenever `(torch-xpu-available?)` is `#t` and lets you move LeNet-5 between `cpu` and `xpu` live!
+In [examples/neural/lenet_mnist.scm](../examples/neural/lenet_mnist.scm), the **Train Dev** dropdown automatically includes `xpu (Intel Arc GPU)` whenever `(torch-xpu-available?)` is `#t` and lets you move LeNet-5 between `cpu` and `xpu` live!
 
 ---
 
 ## 4. OpenVINO Inference Extension (Intel NPU / Arc GPU / CPU)
 
-Because PyTorch/`libtorch` does not natively execute autograd on Intel NPUs, LiTorch provides an optional C++17 **OpenVINO** extension ([src/openvino_ext.cpp](file:///home/yann/Projects/litorch/src/openvino_ext.cpp), [lib/openvino.scm](file:///home/yann/Projects/litorch/lib/openvino.scm)) that compiles and runs models directly on **Intel NPU (`/dev/accel/accel0`)**, **Intel Arc GPU**, or **CPU** — either from `.onnx`/`.xml` files or **built directly from live LiTorch PyTorch weights**.
+Because PyTorch/`libtorch` does not natively execute autograd on Intel NPUs, LiTorch provides an optional C++17 **OpenVINO** extension ([src/openvino_ext.cpp](../src/openvino_ext.cpp), [lib/openvino.scm](../lib/openvino.scm)) that compiles and runs models directly on **Intel NPU (`/dev/accel/accel0`)**, **Intel Arc GPU**, or **CPU** — either from `.onnx`/`.xml` files or **built directly from live LiTorch PyTorch weights**.
 
 ### Linux Userspace NPU Driver (Intel Core Ultra / Lunar Lake / Meteor Lake)
 1. Ensure `/dev/accel/accel0` exists (Linux kernel `intel_vpu` driver) and is accessible by your user.
@@ -121,3 +122,35 @@ Loading `lib/openvino.scm` is safe on all machines: if `build/liblitorch_ov.so` 
 (define npu-net  (OVModel ov-graph (ov-best-device)))
 (define logits   (npu-net (tensor-randn '(1 1 28 28))))
 ```
+
+---
+
+## 5. Apple Silicon GPU (`mps`) on macOS
+
+On Apple Silicon Macs (M1 / M2 / M3 / M4), LiTorch compiles natively with Apple Clang against Homebrew dependencies and PyTorch's Metal Performance Shaders (**MPS**) backend—no extra build flags are needed:
+
+```bash
+# Automated Homebrew + PyTorch + LiTorch build:
+bash scripts/setup_macos.sh
+```
+
+### Using `'mps` in LiTorch
+```scheme
+(os-platform)              ; => 'macos
+(torch-mps-available?)     ; => #t on Apple Silicon macOS
+(torch-devices)            ; => (cpu mps)
+(torch-default-device)     ; => 'mps
+
+(define a (tensor-randn '(1024 1024) 'device 'mps))
+(define b (tensor-randn '(1024 1024) 'device 'mps))
+(define c (a 'matmul b))
+(torch-mps-synchronize!)   ; wait for Metal command buffer before benchmarking
+(define c-cpu (c 'to 'cpu))
+```
+
+> **Tip:** Prefer `float32` (or `float16`/`bfloat16` via `with-autocast`) on Apple MPS; Metal does not support `float64` tensors. All `lib/nnlib` modules (`(net 'to! 'mps)`) and `(torch-default-device)` automatically select `'mps` on Apple Silicon Macs.
+
+<!-- doc-nav -->
+---
+
+← Previous: [Numerical Optimization](optim.md) · [Documentation Index](README.md) · Next: [Tensor Image Processing](image.md) →

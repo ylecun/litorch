@@ -1,10 +1,11 @@
-;; Automated test suite for `lib/dwim.scm` (DWIM Antigravity code synthesis)
+;; Automated test suite for `packages/dwim` (DWIM Antigravity code synthesis)
 ;;
 ;; Uses a deterministic mock `*dwim-backend*` so `make test` runs offline and
 ;; instantaneously while exercising the full macro-expansion, compile-context,
 ;; markdown-fence stripping, defensive lambda/define unwrapping, retry-on-syntax-error,
 ;; `define-dwim`, and inspection pipeline.
 
+(import "dwim")
 (println "=== Running test_dwim.scm ===")
 
 (define *mock-calls* 0)

@@ -1,0 +1,7 @@
+((name . "gl3d")
+ (version . "1.0.0")
+ (description . "Hardware-accelerated Qt 6 + OpenGL 3.3 Core 3D Scene viewer & PyTorch tensor heightfields")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("gui"))
+ (native-so . "build/liblitorch_gl3d.so"))

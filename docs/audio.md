@@ -1,6 +1,6 @@
 # Audio & Speech Processing Library (`lib/audio.scm`)
 
-LiTorch ships with a comprehensive audio and speech DSP library in [lib/audio.scm](file:///home/yann/Projects/litorch/lib/audio.scm), combining vectorized PyTorch tensor transforms (`nn-conv1d`, `tensor-unfold`, `fft-rfft`/`irfft`, `tensor-polar`/`angle`) with compiled native C++17 kernels (`define-native-module`) for sequential recurrences (IIR/biquads, Levinson-Durbin LPC, TD-PSOLA, COLA overlap-add, Schroeder reverb, and dependency-free binary WAV I/O).
+LiTorch ships with a comprehensive audio and speech DSP library in [lib/audio.scm](../lib/audio.scm), combining vectorized PyTorch tensor transforms (`nn-conv1d`, `tensor-unfold`, `fft-rfft`/`irfft`, `tensor-polar`/`angle`) with compiled native C++17 kernels (`define-native-module`) for sequential recurrences (IIR/biquads, Levinson-Durbin LPC, TD-PSOLA, COLA overlap-add, Schroeder reverb, and dependency-free binary WAV I/O).
 
 Load it with:
 ```scheme
@@ -93,7 +93,12 @@ Load it with:
 ```
 
 ## Included Interactive Example
-See [examples/audio/audio_demo.scm](file:///home/yann/Projects/litorch/examples/audio/audio_demo.scm) for an end-to-end audio & speech DSP showcase with a live Qt 6 Time-Domain CQT scalogram, LPC-18 formant envelope plot, Real Cepstrum pitch plot, TD-PSOLA & Phase Vocoder pitch shifting, and one-click Play buttons:
+See [examples/audio/audio_demo.scm](../examples/audio/audio_demo.scm) for an end-to-end audio & speech DSP showcase with a live Qt 6 Time-Domain CQT scalogram, LPC-18 formant envelope plot, Real Cepstrum pitch plot, TD-PSOLA & Phase Vocoder pitch shifting, and one-click Play buttons:
 ```bash
 ./litorch examples/audio/audio_demo.scm
 ```
+
+<!-- doc-nav -->
+---
+
+← Previous: [Camera & FFmpeg Video I/O](video.md) · [Documentation Index](README.md) · Next: [Remote Interpreters & RPC](remote.md) →

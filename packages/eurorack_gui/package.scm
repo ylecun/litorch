@@ -1,0 +1,7 @@
+((name . "eurorack_gui")
+ (version . "1.0.0")
+ (description . "Interactive Eurorack Studio Qt 6 GUI with module rack, VCS3/MatrixBrute pin matrix & gradient sound matching")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("gui" "modular"))
+ (native-so . "build/liblitorch_qt.so"))

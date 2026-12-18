@@ -1,0 +1,7 @@
+((name . "ide")
+ (version . "1.0.0")
+ (description . "Self-hosted LiTorch Qt 6 IDE with Emacs/Standard/Vim modes, live REPL, Preferences, Translator & Inspector")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("gui" "translate" "dwim"))
+ (native-so . "build/liblitorch_qt.so"))

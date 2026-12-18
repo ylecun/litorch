@@ -75,7 +75,7 @@ All procedures capture the **lexical environment** where they were defined, not 
 - `(quote datum)` / `'datum`
 - `(quasiquote template)` / `` `template `` — supports nested quasiquotes, `,expr`, `,@list-expr`, and vector templates.
 - `(define-macro (name args...) body...)` — receives unevaluated syntax arguments, returns a transformed S-expression which is immediately evaluated in the caller's environment.
-- **Infix Mathematical Expressions** ([lib/infix.scm](file:///home/yann/Projects/litorch/lib/infix.scm), loaded automatically):
+- **Infix Mathematical Expressions** ([lib/infix.scm](../lib/infix.scm), loaded automatically):
   - **Curly-brace reader sugar**: `{(a+b)*c}`, `{W @ x + b}`, `{sin(x)**2 + cos(x)**2}`, `{t[1:4, :] * 2 + 1}`, `{t[(t > 0) & (t < 5)]}`, `{x.grad}`
   - **String macro**: `(infix "(a+b)*c")` → expands at compile time to `(* (+ a b) c)`
   - **Unquoted S-expr macro**: `(infix (a + b) * c)` or `(infix learning-rate * grad + bias)` (great for hyphenated Scheme names & nested Lisp calls)
@@ -185,7 +185,7 @@ Documentation can be written directly inside `.scm` files where objects are defi
 | `(doc symb)` / `(doc Class method)` | Return the docstring as a string, or `'()` if undocumented |
 | `(set-doc! target str)` | Attach or update documentation for a symbol, function, macro, primitive, or class |
 
-Built-in documentation for all core forms, primitives, PyTorch ops, FFI, GC, and compiler tools is loaded automatically from [lib/docs.scm](file:///home/yann/Projects/litorch/lib/docs.scm).
+Built-in documentation for all core forms, primitives, PyTorch ops, FFI, GC, and compiler tools is loaded automatically from [lib/docs.scm](../lib/docs.scm).
 
 ---
 
@@ -197,3 +197,8 @@ Loaded automatically unless `--no-prelude` is passed:
 - PyTorch macro: `(no-grad body...)` (expands to `(with-no-grad (lambda () body...))`)
 - Library loader & search path: `*load-path*` (defaults to `LITORCH_PATH`, `lib`, all subdirectories under `lib` such as `lib/nnlib`, and `<exe-dir>/lib`), `(load path)` (searches current directory → directory of the currently loading file → `*load-path*`, auto-appending `.scm`), `(libload path)` / `(import path)` (load-once), `(resolve-load-path name)`, and `(add-load-path! dir ['recursive])` (alias `addpath`)
 - Test helpers: `(assert-equal actual expected [msg])`, `(assert-near actual expected tol [msg])`
+
+<!-- doc-nav -->
+---
+
+← Start: [Tutorial](tutorial.md) · [Documentation Index](README.md) · Next: [Object / Class System](oop.md) →

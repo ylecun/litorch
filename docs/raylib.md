@@ -1,6 +1,6 @@
-# raylib 5.5 Game Engine Interface (`lib/raylib.scm`)
+# raylib 5.5 Game Engine Interface (`packages/raylib`)
 
-LiTorch includes a native C++17 binding to **[raylib 5.5](https://www.raylib.com/)** (`src/raylib_ext.cpp` → `build/liblitorch_raylib.so`) paired with an ergonomic OOP & functional Scheme wrapper (`lib/raylib.scm`).
+LiTorch includes a native C++17 binding to **[raylib 5.5](https://www.raylib.com/)** (`src/raylib_ext.cpp` → `build/liblitorch_raylib.so`) paired with an ergonomic OOP & functional Scheme wrapper (`packages/raylib`).
 
 Because **LiTorch owns the main loop**, you get fast 60+ FPS OpenGL 2D/3D rendering, hardware sprites, custom GLSL shaders, gamepads, and audio—with **direct PyTorch Tensor interoperability** for procedural textures, 3D heightmaps, synthesized sound, and RL/JEPA visual observations.
 
@@ -65,7 +65,7 @@ make raylib
 
 ---
 
-## OOP Classes (`lib/raylib.scm`)
+## OOP Classes (`packages/raylib`)
 
 - **`RlImage`**: CPU image (works headlessly without an OpenGL window). Constructors accept file paths, PyTorch Tensors, solid color `(w h col)`, or procedural generators (`'checked`, `'perlin`, `'cellular`, `'gradient`). Methods: `'size`, `'copy`, `'resize!`, `'crop!`, `'flip-h!`, `'flip-v!`, `'rotate!`, `'save!`, `'->tensor`, `'->texture`, `'unload!`.
 - **`RlTexture`**: GPU `Texture2D`. Constructors accept file paths, `RlImage`, or PyTorch Tensors. Methods: `'size`, `'set-filter!` (`'point`, `'bilinear`, `'trilinear`, `'anisotropic`), `'update-tensor!`, `'draw`, `'draw-ex`, `'draw-centered`, `'draw-pro`, `'unload!`.
@@ -102,3 +102,8 @@ make raylib
 ## Demo
 
 See [`examples/graphics/raylib_demo.scm`](../examples/graphics/raylib_demo.scm) for a full 60 FPS interactive demo combining a 3D PyTorch heightmap terrain, a live GPU-streamed PyTorch plasma texture on a spinning torus knot, 3D mouse ray-picking with PyTorch-synthesized FM audio, a custom GLSL post-processing shader, and a Picture-in-Picture Vision FBO read back as a PyTorch Tensor every frame.
+
+<!-- doc-nav -->
+---
+
+← Previous: [MuJoCo Physics & Robotics](mujoco.md) · [Documentation Index](README.md) · Next: [Real-Time Audio & MIDI](music.md) →

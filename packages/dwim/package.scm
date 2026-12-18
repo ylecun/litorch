@@ -1,0 +1,6 @@
+((name . "dwim")
+ (version . "1.0.0")
+ (description . "DWIM ('Do What I Mean') compile-time natural-language code synthesis via Antigravity")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

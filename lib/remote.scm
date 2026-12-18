@@ -260,6 +260,46 @@ Methods:
                     ((car ws) 'send-call fn-sym (car xs))
                     (dispatch (cdr ws) (cdr xs) (cons (car ws) active)))))))))
 
+  (method (set-all! sym val)
+    "Broadcast binding `sym = val` (including PyTorch Tensors) to every worker in parallel."
+    (for-each (lambda (w) (remote-send-set! (field w 'conn) sym val)) workers)
+    (for-each (lambda (w) (w 'recv)) workers)
+    #t)
+
+  (method (all-gather sym)
+    "Gather global symbol `sym` from every worker in parallel, returning a list of values."
+    (for-each (lambda (w) (remote-send-get! (field w 'conn) sym)) workers)
+    (map (lambda (w) (w 'recv)) workers))
+
+  (method (all-reduce-tensors tensors . rest)
+    "Reduce a list of per-worker Tensors (or lists of Tensors) via `'mean` (default) or `'sum`."
+    (let* ((op (if (pair? rest) (car rest) 'mean))
+           (nw (length tensors)))
+      (when (= nw 0) (error "WorkerPool.all-reduce-tensors: empty list"))
+      (let ((reduce-one
+              (lambda (ts)
+                (let loop ((xs (cdr ts)) (acc ((car ts) 'clone)))
+                  (if (null? xs)
+                      (if (eq? op 'mean) (/ acc (* 1.0 nw)) acc)
+                      (loop (cdr xs) (+ acc (car xs))))))))
+        (if (pair? (car tensors))
+            (let ((nparams (length (car tensors))))
+              (let loop ((i 0) (acc '()))
+                (if (>= i nparams)
+                    (reverse acc)
+                    (loop (+ i 1)
+                          (cons (reduce-one (map (lambda (lst) (list-ref lst i)) tensors)) acc)))))
+            (reduce-one tensors)))))
+
+  (method (all-reduce! sym . rest)
+    "Collective all-reduce: gather Tensor (or list of Tensors) bound to `sym` across all workers,
+reduce via `'mean` (default) or `'sum`, and broadcast the reduced result back to `sym` on every worker."
+    (let* ((op      (if (pair? rest) (car rest) 'mean))
+           (vals    (self 'all-gather sym))
+           (reduced (self 'all-reduce-tensors vals op)))
+      (self 'set-all! sym reduced)
+      reduced))
+
   (method (close)
     "Gracefully close all workers in the pool."
     (for-each (lambda (w) (w 'close)) workers)

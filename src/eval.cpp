@@ -1,7 +1,10 @@
 #include "eval.hpp"
 #include "debug.hpp"
+#include "platform.hpp"
+#include "trace.hpp"
 #include "reader.hpp"
 #include "remote.hpp"
+#include "torch_hooks.hpp"
 #include "vm.hpp"
 
 #include <algorithm>
@@ -357,8 +360,18 @@ void print_help_overview() {
               << "  (apropos \"keyword\")      List all matching symbols and one-line summaries\n"
               << "  (doc symb)               Return docstring as a string (or () if undocumented)\n"
               << "  (set-doc! 'symb \"...\")   Attach documentation to a symbol from any .scm file\n\n"
-              << "Topics (try (help <topic>)):\n"
-              << "  language   oop   compiler   tensor   nnlib   ffi   gui   remote   openvino   gc\n\n"
+              << "Standard Library Topics (core runtime & lib/) — try (help <topic>):\n"
+              << "  Language & VM  : language   oop   packages   match   compiler   ffi   gc\n"
+              << "  DL & Systems   : tensor   nnlib   jepa   optim   data   profile   openvino   remote\n"
+              << "  Vision & Audio : image   video   audio\n\n"
+              << "Bundled Package Topics (packages/, via (import \"<pkg>\") or ./lipip):\n"
+              << "  Compiler & AI  : dl_compiler (dl_opt, shape_verify, ad_compile)   sym   control   prob   z3\n"
+              << "                   gofai   lean   proof_world_model   trace   dwim   translate   faiss\n"
+              << "  IDE & GUI      : ide   gui\n"
+              << "  3D & CAD       : gl3d   opencsg   cgal\n"
+              << "  Sim & Games    : mujoco   raylib\n"
+              << "  Audio & Music  : music   modular   eurorack_gui   analog_synth\n"
+              << "                   neural_synth   jazz_composer   jazz_chords\n\n"
               << "Writing docstrings in .scm files:\n"
               << "  (define (f x) \"Docstring here.\" (* x x))\n"
               << "  (define PI 3.14159 \"Docstring for a variable.\")\n"
@@ -1908,19 +1921,18 @@ ReplEventHook get_repl_event_hook() {
 Interpreter::Interpreter(bool load_prelude) : global_env_(make_rc<EnvObj>(nullptr)) {
     register_builtins(global_env_.get());
     register_ffi(global_env_.get());
-    register_tensor(global_env_.get());
+    register_torch_loader(global_env_.get());
     register_remote(global_env_.get());
     register_debug(global_env_.get());
+    register_trace(global_env_.get());
     global_env_->enable_prim_tracking();
 
     if (load_prelude) {
         std::string exe_dir;
         {
-            char buf[4096];
-            ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-            if (n > 0) {
-                buf[n] = '\0';
-                exe_dir = std::filesystem::path(buf).parent_path().string();
+            std::string exe = get_executable_path();
+            if (!exe.empty()) {
+                exe_dir = std::filesystem::path(exe).parent_path().string();
             }
         }
         auto try_load_lib = [&](const std::string& rel_a, const std::string& rel_b) {
@@ -1941,9 +1953,9 @@ Interpreter::Interpreter(bool load_prelude) : global_env_(make_rc<EnvObj>(nullpt
         try_load_lib("lib/prelude.scm", "../lib/prelude.scm");
         try_load_lib("lib/docs.scm", "../lib/docs.scm");
         try_load_lib("lib/compiler.scm", "../lib/compiler.scm");
-        try_load_lib("lib/dwim.scm", "../lib/dwim.scm");
         try_load_lib("lib/pretty.scm", "../lib/pretty.scm");
         try_load_lib("lib/infix.scm", "../lib/infix.scm");
+        try_load_lib("lib/match.scm", "../lib/match.scm");
         try_load_lib("lib/pkg.scm", "../lib/pkg.scm");
     }
 }

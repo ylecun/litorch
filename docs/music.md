@@ -1,14 +1,16 @@
-# Linux Music Systems Interface — Real-Time Audio & MIDI (`lib/music.scm`)
+# Real-Time Music Systems Interface — Audio & MIDI (`packages/music`)
 
-LiTorch provides a low-latency Linux audio & MIDI interface ([src/music_linux.cpp](file:///home/yann/Projects/litorch/src/music_linux.cpp) → `build/liblitorch_music.so`, wrapped in OOP Scheme by [lib/music.scm](file:///home/yann/Projects/litorch/lib/music.scm)).
+LiTorch provides a low-latency cross-platform audio & MIDI interface wrapped in OOP Scheme by [packages/music](../packages/music/init.scm), automatically dispatching by `(os-platform)`:
+- **Linux**: PipeWire / ALSA PCM + ALSA Sequencer MIDI ([src/music_linux.cpp](../src/music_linux.cpp) → `build/liblitorch_music.so`)
+- **macOS**: CoreAudio + CoreMIDI ([src/music_macos.cpp](../src/music_macos.cpp) → `build/liblitorch_music_macos.so`)
 
 Load it with:
 ```scheme
 (import "music")
 ```
 
-## Why ALSA PCM + ALSA Sequencer on Modern Linux (PipeWire)?
-On modern Linux desktops (running **PipeWire** + WirePlumber), targeting **ALSA PCM** (`"default"` / `"pipewire"`) and **ALSA Sequencer (`snd_seq`)** gives the best combination of portability, low latency, and zero extra dependencies:
+## Platform Backends: PipeWire/ALSA (Linux) & CoreAudio/CoreMIDI (macOS)
+On modern Linux desktops (running **PipeWire** + WirePlumber), targeting **ALSA PCM** (`"default"` / `"pipewire"`) and **ALSA Sequencer (`snd_seq`)** gives low latency and zero extra dependencies. On **macOS**, `packages/music` automatically loads the native **CoreAudio** (`AudioUnit` / `HAL`) and **CoreMIDI** backend—built automatically by `bash scripts/setup_macos.sh`—exposing the exact same `AudioOut`, `AudioIn`, `MidiPort`, and `PolySynth` API.
 - **Native PipeWire integration**: `"default"` / `"pipewire"` PCM streams directly into PipeWire in 32-bit float (`FLOAT_LE`) with configurable period latency (e.g. 256 frames ≈ 5.3 ms at 48 kHz), and virtual ALSA Sequencer ports (`LiTorch`) automatically appear in **PipeWire / `qpwgraph`**, **`aconnect`**, DAWs (Ardour, Reaper, Bitwig), softsynths (FluidSynth, Vital, Surge XT, Yoshimi), and USB MIDI controllers (including PipeWire's MIDI 2.0/UMP bridge).
 - **Bare-metal fallback**: works without any sound server directly on hardware (`"hw:0,0"`) or `"null"` for headless CI/testing.
 - **Zero-callback GC safety**: uses a C++ background ring buffer (`AudioOut` async mode) or chunked streaming so Scheme's single-threaded refcounted GC never runs inside a hard real-time audio callback thread.
@@ -52,8 +54,13 @@ On modern Linux desktops (running **PipeWire** + WirePlumber), targeting **ALSA 
 ---
 
 ## Example
-Run the included polyphonic synth + MIDI demo ([examples/audio/music_synth_demo.scm](file:///home/yann/Projects/litorch/examples/audio/music_synth_demo.scm)):
+Run the included polyphonic synth + MIDI demo ([examples/audio/music_synth_demo.scm](../examples/audio/music_synth_demo.scm)):
 ```bash
 ./litorch examples/audio/music_synth_demo.scm            # plays Am7 -> Dm7 -> G7 -> Cmaj7 via PipeWire/ALSA & MIDI
 ./litorch examples/audio/music_synth_demo.scm --midi-in  # play live from any USB MIDI keyboard (patch in qpwgraph/aconnect)
 ```
+
+<!-- doc-nav -->
+---
+
+← Previous: [raylib 5.5 Game Engine](raylib.md) · [Documentation Index](README.md) · Next: [Differentiable Eurorack](modular.md) →

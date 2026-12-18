@@ -440,8 +440,8 @@ Both `load` and `import` search in this order (and automatically append `.scm` i
 ;; Importing built-in libraries (no need to write "lib/..." or ".scm"):
 (import "nnlib")       ; loads lib/nnlib/nnlib.scm once
 (import "optim")       ; loads lib/optim.scm once
-(import "faiss")       ; loads lib/faiss.scm once
-(import "gui")         ; loads lib/gui.scm once
+(import "faiss")       ; loads packages/faiss once
+(import "gui")         ; loads packages/gui once
 (import "image")       ; loads lib/image.scm once
 (import "audio")       ; loads lib/audio.scm once
 
@@ -1031,7 +1031,7 @@ In fact, much of LiTorch itself is built on homoiconicity:
 - **`{W @ x + b}`** (`lib/infix.scm`) and **`[2:6, ::-1]`** slicing are Lisp macros expanding into standard prefix calls.
 - **`for` and `while`** are plain macros in `lib/prelude.scm`.
 - **Colon reader macros** (`define-colon-macro`) let you define REPL shorthand like `:p obj`.
-- **`(dwim "...")`** (`lib/dwim.scm`) is a compile-time macro that inspects the enclosing function signature and local variables (`%compile-context`) and emits real VM-compiled code directly in place.
+- **`(dwim "...")`** (`packages/dwim`) is a compile-time macro that inspects the enclosing function signature and local variables (`%compile-context`) and emits real VM-compiled code directly in place.
 
 ### 12.2 Interspersing Scheme and Bare-Metal C++17 in the Same File
 
@@ -1043,7 +1043,7 @@ In LiTorch, **Scheme and C++17 live side by side in the same `.scm` file** — e
 - Use **`define-native-autograd`** to write both the fused C++17 forward and backward passes in one self-contained Lisp form, registered directly as a native `torch::autograd::Function` with zero interpreter callbacks during backprop.
 - Inspect the exact generated C++ anytime with `(c-source my-fn)`.
 
-This is not a toy escape hatch—LiTorch's own MNIST loader ([data_mnist.scm](../lib/nnlib/data_mnist.scm)), streaming ImageNet-1k Parquet reader ([data_imagenet.scm](../lib/nnlib/data_imagenet.scm)), zero-dependency Hugging Face `.safetensors` reader ([hub.scm](../lib/nnlib/hub.scm)), and differentiable Eurorack BPTT synthesizer filters ([modular_dsp.scm](../lib/modular_dsp.scm)) are all written directly in `.scm` files this way.
+This is not a toy escape hatch—LiTorch's own MNIST loader ([data_mnist.scm](../lib/nnlib/data_mnist.scm)), streaming ImageNet-1k Parquet reader ([data_imagenet.scm](../lib/nnlib/data_imagenet.scm)), zero-dependency Hugging Face `.safetensors` reader ([hub.scm](../lib/nnlib/hub.scm)), and differentiable Eurorack BPTT synthesizer filters ([modular_dsp.scm](../packages/modular/modular_dsp.scm)) are all written directly in `.scm` files this way.
 
 ### 12.3 Live Non-Blocking Interactivity & Hot-Patching Running Objects
 
@@ -1221,7 +1221,7 @@ In LiTorch, **Qt 6 windows run concurrently with the REPL** — you can edit wid
 (define res (pool 'map (lambda (i) `(square-t ,(tensor-full '(4) (* 1.0 (+ i 1)))))))
 (pool 'close!)
 
-;; DWIM ("Do What I Mean") code synthesis (`lib/dwim.scm`)
+;; DWIM ("Do What I Mean") code synthesis (`packages/dwim`)
 (define (fibo n)
   (dwim "return the n-th Fibonacci number using an iterative loop"))
 ```

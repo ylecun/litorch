@@ -29,7 +29,7 @@
 ;;   QT_QPA_PLATFORM=offscreen ./litorch examples/neural/lenet_mnist_gui.scm --smoke-test
 ;; (For a minimalist terminal-only version without GUI, see `examples/neural/lenet_mnist.scm`.)
 
-(load "lib/gui.scm")
+(import "gui")
 (load "lib/openvino.scm")
 (load "lib/nnlib/nnlib.scm")
 (load "lib/nnlib/data_mnist.scm")

@@ -1,0 +1,7 @@
+((name . "gui")
+ (version . "1.0.0")
+ (description . "Qt 6 OOP GUI toolkit with non-blocking Live REPL event multiplexing, Canvas, Sprites, Plots")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ())
+ (native-so . "build/liblitorch_qt.so"))

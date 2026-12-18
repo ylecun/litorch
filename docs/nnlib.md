@@ -14,17 +14,17 @@ All classes include inline docstrings so you can inspect any module live in the 
 
 | File | Classes & Functions |
 |---|---|
-| [lib/nnlib/nnlib.scm](file:///home/yann/Projects/litorch/lib/nnlib/nnlib.scm) | Umbrella loader importing all submodules in order |
-| [lib/nnlib/core.scm](file:///home/yann/Projects/litorch/lib/nnlib/core.scm) | `Module`, `Sequential`, `ModuleList`, `Residual`, `Identity`, `Flatten` |
-| [lib/nnlib/layers.scm](file:///home/yann/Projects/litorch/lib/nnlib/layers.scm) | `Linear`, `Conv1d`, `Conv2d` (`Conv2D`), `Conv3d` (`Conv3D`), `ConvTranspose2d`, `Embedding`, `Dropout` |
-| [lib/nnlib/activations.scm](file:///home/yann/Projects/litorch/lib/nnlib/activations.scm) | `ReLU`, `LeakyReLU`, `GELU`, `SiLU`, `ELU`, `Tanh`, `Sigmoid`, `Softmax`, `LogSoftmax`, `Softplus` |
-| [lib/nnlib/pooling.scm](file:///home/yann/Projects/litorch/lib/nnlib/pooling.scm) | `MaxPool1d`, `AvgPool1d`, `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d`, `MaxPool3d`, `AvgPool3d` |
-| [lib/nnlib/norm.scm](file:///home/yann/Projects/litorch/lib/nnlib/norm.scm) | `LayerNorm`, `RMSNorm`, `BatchNorm1d`, `BatchNorm2d`, `GroupNorm` |
-| [lib/nnlib/attention.scm](file:///home/yann/Projects/litorch/lib/nnlib/attention.scm) | `MultiHeadAttention`, `CausalSelfAttention`, `MLP`, `SwiGLUMLP`, `TransformerBlock`, `TransformerEncoderBlock` |
-| [lib/nnlib/tokenizer.scm](file:///home/yann/Projects/litorch/lib/nnlib/tokenizer.scm) | `Tokenizer`, `CharTokenizer`, `WordTokenizer` |
-| [lib/nnlib/models.scm](file:///home/yann/Projects/litorch/lib/nnlib/models.scm) | `LeNet5`, `ResBlock2d`, `Bottleneck2d`, `ResNet` (`ResNet18`/`34`/`50`/`101`), `ResNeXt` (`ResNeXt50`/`101`), `LayerNorm2d`, `ConvNeXtBlock`, `ConvNeXt` (`ConvNeXtTiny`/`Small`/`Base`), `ViT` (`ViTTiny`/`Small`/`Base`), `InvertedResidual`, `MobileNetV2`, `VGG` (`VGG11`/`16`), `UNetDoubleConv`, `UNet`, `MixerBlock`, `MLPMixer`, `GPT` (`GPT2`) |
-| [lib/nnlib/train.scm](file:///home/yann/Projects/litorch/lib/nnlib/train.scm) | `DataLoader`, `Trainer`, `CosineLRScheduler`, `clip-grad-norm!`, `classification-accuracy`, `classification-error`, `evaluate-classifier` |
-| [lib/nnlib/data_mnist.scm](file:///home/yann/Projects/litorch/lib/nnlib/data_mnist.scm) | Native C++17 MNIST downloader & IDX loader (`load-idx-images`, `load-idx-labels`, `load-mnist-dataset`) |
+| [lib/nnlib/nnlib.scm](../lib/nnlib/nnlib.scm) | Umbrella loader importing all submodules in order |
+| [lib/nnlib/core.scm](../lib/nnlib/core.scm) | `Module`, `Sequential`, `ModuleList`, `Residual`, `Identity`, `Flatten` |
+| [lib/nnlib/layers.scm](../lib/nnlib/layers.scm) | `Linear`, `Conv1d`, `Conv2d` (`Conv2D`), `Conv3d` (`Conv3D`), `ConvTranspose2d`, `Embedding`, `Dropout` |
+| [lib/nnlib/activations.scm](../lib/nnlib/activations.scm) | `ReLU`, `LeakyReLU`, `GELU`, `SiLU`, `ELU`, `Tanh`, `Sigmoid`, `Softmax`, `LogSoftmax`, `Softplus` |
+| [lib/nnlib/pooling.scm](../lib/nnlib/pooling.scm) | `MaxPool1d`, `AvgPool1d`, `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d`, `MaxPool3d`, `AvgPool3d` |
+| [lib/nnlib/norm.scm](../lib/nnlib/norm.scm) | `LayerNorm`, `RMSNorm`, `BatchNorm1d`, `BatchNorm2d`, `GroupNorm` |
+| [lib/nnlib/attention.scm](../lib/nnlib/attention.scm) | `MultiHeadAttention`, `CausalSelfAttention`, `MLP`, `SwiGLUMLP`, `TransformerBlock`, `TransformerEncoderBlock` |
+| [lib/nnlib/tokenizer.scm](../lib/nnlib/tokenizer.scm) | `Tokenizer`, `CharTokenizer`, `WordTokenizer` |
+| [lib/nnlib/models.scm](../lib/nnlib/models.scm) | `LeNet5`, `ResBlock2d`, `Bottleneck2d`, `ResNet` (`ResNet18`/`34`/`50`/`101`), `ResNeXt` (`ResNeXt50`/`101`), `LayerNorm2d`, `ConvNeXtBlock`, `ConvNeXt` (`ConvNeXtTiny`/`Small`/`Base`), `ViT` (`ViTTiny`/`Small`/`Base`), `InvertedResidual`, `MobileNetV2`, `VGG` (`VGG11`/`16`), `UNetDoubleConv`, `UNet`, `MixerBlock`, `MLPMixer`, `GPT` (`GPT2`) |
+| [lib/nnlib/train.scm](../lib/nnlib/train.scm) | `DataLoader`, `Trainer`, `CosineLRScheduler`, `clip-grad-norm!`, `classification-accuracy`, `classification-error`, `evaluate-classifier` |
+| [lib/nnlib/data_mnist.scm](../lib/nnlib/data_mnist.scm) | Native C++17 MNIST downloader & IDX loader (`load-idx-images`, `load-idx-labels`, `load-mnist-dataset`) |
 
 ---
 
@@ -231,15 +231,15 @@ Wrap any `EBM` (plus optional negative-sampling `Inferencer`) and plug directly 
 ---
 
 ## 6. Examples Powered by `lib/nnlib`
-- [examples/neural/oop_nn.scm](file:///home/yann/Projects/litorch/examples/neural/oop_nn.scm) — `Sequential` MLP learning XOR.
-- [examples/neural/lenet_mnist.scm](file:///home/yann/Projects/litorch/examples/neural/lenet_mnist.scm) — Minimalist terminal `LeNet5` + `DataLoader` + `Trainer` printing per-epoch train/test loss and error rates.
-- [examples/neural/lenet_mnist_gui.scm](file:///home/yann/Projects/litorch/examples/neural/lenet_mnist_gui.scm) — Full interactive Qt 6 hyperparameter dashboard for `LeNet5` on MNIST with Intel Arc `xpu` switching and OpenVINO inference.
-- [examples/neural/gpt2_text.scm](file:///home/yann/Projects/litorch/examples/neural/gpt2_text.scm) — `CharTokenizer` + `GPT` + `CosineLRScheduler` + `Trainer` trained on Shakespeare text.
-- [examples/neural/ebm_demo.scm](file:///home/yann/Projects/litorch/examples/neural/ebm_demo.scm) — Multi-modal continuous `EBM` (unit circle), discrete `JointEmbeddingEBM` (Gibbs NLL), and `LatentEBM`.
-- [examples/neural/ctp_jepa_demo.scm](file:///home/yann/Projects/litorch/examples/neural/ctp_jepa_demo.scm) — Self-supervised `CTPJEPA` (EMA + `CausalTransformerPredictor` + VICReg + linear probe) and `ActionConditionedCTPJepa` latent-space MPC / CEM planning.
-- [examples/neural/associative_memory_demo.scm](file:///home/yann/Projects/litorch/examples/neural/associative_memory_demo.scm) — Differentiable `AssociativeMemory` with configurable similarities/normalizations, autograd training, and 50k-slot FAISS top-$m$ retrieval benchmark.
-- [examples/neural/imagenet_train.scm](file:///home/yann/Projects/litorch/examples/neural/imagenet_train.scm) — Streaming ImageNet-1k Parquet trainer & evaluator (`ResNet18/34/50`, `ResNeXt50`, `ConvNeXtTiny`, `ViTTiny`, `MobileNetV2`, `VGG11`) with automatic Intel Arc `xpu` acceleration and Top-1/Top-5 metrics.
-- [examples/neural/imagenet_retrieval_demo.scm](file:///home/yann/Projects/litorch/examples/neural/imagenet_retrieval_demo.scm) — ImageNet-1k `ResNet18` visual embedding extraction, FAISS `Flat`/`HNSW32` retrieval, differentiable `AssociativeMemory` metric learning, and visual contact-sheet PNG output.
+- [examples/neural/oop_nn.scm](../examples/neural/oop_nn.scm) — `Sequential` MLP learning XOR.
+- [examples/neural/lenet_mnist.scm](../examples/neural/lenet_mnist.scm) — Minimalist terminal `LeNet5` + `DataLoader` + `Trainer` printing per-epoch train/test loss and error rates.
+- [examples/neural/lenet_mnist_gui.scm](../examples/neural/lenet_mnist_gui.scm) — Full interactive Qt 6 hyperparameter dashboard for `LeNet5` on MNIST with Intel Arc `xpu` switching and OpenVINO inference.
+- [examples/neural/gpt2_text.scm](../examples/neural/gpt2_text.scm) — `CharTokenizer` + `GPT` + `CosineLRScheduler` + `Trainer` trained on Shakespeare text.
+- [examples/neural/ebm_demo.scm](../examples/neural/ebm_demo.scm) — Multi-modal continuous `EBM` (unit circle), discrete `JointEmbeddingEBM` (Gibbs NLL), and `LatentEBM`.
+- [examples/neural/ctp_jepa_demo.scm](../examples/neural/ctp_jepa_demo.scm) — Self-supervised `CTPJEPA` (EMA + `CausalTransformerPredictor` + VICReg + linear probe) and `ActionConditionedCTPJepa` latent-space MPC / CEM planning.
+- [examples/neural/associative_memory_demo.scm](../examples/neural/associative_memory_demo.scm) — Differentiable `AssociativeMemory` with configurable similarities/normalizations, autograd training, and 50k-slot FAISS top-$m$ retrieval benchmark.
+- [examples/neural/imagenet_train.scm](../examples/neural/imagenet_train.scm) — Streaming ImageNet-1k Parquet trainer & evaluator (`ResNet18/34/50`, `ResNeXt50`, `ConvNeXtTiny`, `ViTTiny`, `MobileNetV2`, `VGG11`) with automatic Intel Arc `xpu` acceleration and Top-1/Top-5 metrics.
+- [examples/neural/imagenet_retrieval_demo.scm](../examples/neural/imagenet_retrieval_demo.scm) — ImageNet-1k `ResNet18` visual embedding extraction, FAISS `Flat`/`HNSW32` retrieval, differentiable `AssociativeMemory` metric learning, and visual contact-sheet PNG output.
 
 ---
 
@@ -321,3 +321,8 @@ Module
 ```
 
 Supported presets (`(hf-list-pretrained)`): `'resnet18`, `'resnet34`, `'resnet50`, `'resnet101`, `'resnext50`, `'resnext101`, `'convnext-tiny`, `'convnext-small`, `'convnext-base`, `'vit-tiny`, `'vit-small`, `'vit-base`.
+
+<!-- doc-nav -->
+---
+
+← Previous: [PyTorch Tensors](tensors.md) · [Documentation Index](README.md) · Next: [Numerical Optimization](optim.md) →

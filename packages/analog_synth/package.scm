@@ -1,0 +1,6 @@
+((name . "analog_synth")
+ (version . "1.0.0")
+ (description . "Polyphonic Minimoog / EMS VCS3-inspired analog synthesizer with MIDI & real-time audio")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("music")))

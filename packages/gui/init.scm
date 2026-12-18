@@ -112,7 +112,8 @@
     (qt-widget-set-layout! handle (lay 'handle))
     self)
   (method (update!) "Schedule a repaint of this widget." (qt-widget-update! handle) self)
-  (method (set-focus!) "Give keyboard focus to this widget." (qt-widget-set-focus! handle) self))
+  (method (set-focus!) "Give keyboard focus to this widget." (qt-widget-set-focus! handle) self)
+  (method (save-screenshot! path) "Grab a rendered PNG/JPG screenshot of this widget." (qt-widget-save-screenshot! handle path)))
 
 (define-class Window (Widget)
   "Top-level application window with dialog helpers."
@@ -131,7 +132,10 @@
     (apply qt-file-dialog-open handle args))
   (method (save-file-dialog . args)
     "Show a file save dialog, returning selected path string or ()."
-    (apply qt-file-dialog-save handle args)))
+    (apply qt-file-dialog-save handle args))
+  (method (color-dialog . args)
+    "Show a Qt color picker dialog `(win 'color-dialog initial-hex [title])`, returning \"#rrggbb\" or ()."
+    (apply qt-color-dialog handle args)))
 
 ;; ==================== Standard Controls ====================
 
@@ -173,6 +177,78 @@
   (method (set-text! s) "Replace text content." (qt-text-edit-set-text! handle s) self)
   (method (append! s) "Append a paragraph of text." (qt-text-edit-append! handle s) self)
   (method (set-readonly! b) "Set read-only mode (#t or #f)." (qt-text-edit-set-readonly! handle b) self))
+
+(define-class Splitter (Widget)
+  "Resizable horizontal or vertical split-pane container."
+  (fields (children '()))
+  (constructor args
+    "Create a Splitter: `(Splitter ['horizontal|'vertical])`."
+    (setq handle (apply qt-splitter-new args)))
+  (method (add widget)
+    "Add a child Widget to this splitter pane."
+    (setq children (cons widget children))
+    (qt-splitter-add! handle (widget 'handle))
+    self)
+  (method (set-sizes! sizes)
+    "Set relative pixel sizes of splitter panes (list of ints)."
+    (qt-splitter-set-sizes! handle sizes)
+    self))
+
+(define-class CodeEditor (Widget)
+  "IDE code editor (`QPlainTextEdit`) with line-number gutter, Lisp syntax highlighting,
+live matching parenthesis highlighting, and Scheme-interceptable key events (for Emacs/Standard modes)."
+  (constructor args
+    "Create a CodeEditor: `(CodeEditor [line-numbers?=#t] [lisp-highlight?=#t])`."
+    (setq handle (apply qt-code-editor-new args)))
+  (method (text) "Return full buffer text." (qt-code-editor-text handle))
+  (method (set-text! s) "Replace full buffer text." (qt-code-editor-set-text! handle s) self)
+  (method (append! s) "Append a line/paragraph of text." (qt-code-editor-append! handle s) self)
+  (method (clear!) "Clear all text." (qt-code-editor-clear! handle) self)
+  (method (set-readonly! b) "Enable or disable read-only mode." (qt-code-editor-set-readonly! handle b) self)
+  (method (set-line-numbers! b) "Show or hide line-number gutter." (qt-code-editor-set-line-numbers! handle b) self)
+  (method (set-font-size! pt) "Set monospace font size in points." (qt-code-editor-set-font-size! handle pt) self)
+  (method (set-font! family . rest)
+    "Set editor font family and optional point size: `(ed 'set-font! \"DejaVu Sans Mono\" [12])`."
+    (apply qt-code-editor-set-font! handle family rest) self)
+  (method (font-family) "Return current font family name." (qt-code-editor-font-family handle))
+  (method (font-size) "Return current font size in points." (qt-code-editor-font-size handle))
+  (method (set-colors! gutter-bg gutter-border gutter-fg gutter-active-fg cur-line-bg paren-bg paren-fg)
+    "Customize gutter, current-line, and matching-paren colors live."
+    (qt-code-editor-set-colors! handle gutter-bg gutter-border gutter-fg gutter-active-fg cur-line-bg paren-bg paren-fg)
+    self)
+  (method (set-syntax-colors! kw builtin type num sym colon str cmt)
+    "Customize Lisp syntax highlighter palette live and rehighlight immediately."
+    (qt-code-editor-set-syntax-colors! handle kw builtin type num sym colon str cmt)
+    self)
+  (method (set-wrap! b) "Enable or disable soft word wrap." (qt-code-editor-set-wrap! handle b) self)
+  (method (cursor-pos) "Return 0-based character offset of cursor." (qt-code-editor-cursor-pos handle))
+  (method (set-cursor-pos! pos . rest)
+    "Move cursor to character offset `pos`; optional `[keep-anchor?=#f]` to extend selection."
+    (apply qt-code-editor-set-cursor-pos! handle pos rest) self)
+  (method (cursor-line) "Return 1-based cursor line number." (qt-code-editor-cursor-line handle))
+  (method (cursor-col) "Return 1-based cursor column number." (qt-code-editor-cursor-col handle))
+  (method (selection-start) "Return start offset of current selection." (qt-code-editor-selection-start handle))
+  (method (selection-end) "Return end offset of current selection." (qt-code-editor-selection-end handle))
+  (method (selected-text) "Return currently selected text." (qt-code-editor-selected-text handle))
+  (method (set-selection! a b) "Select text range `[a, b)`." (qt-code-editor-set-selection! handle a b) self)
+  (method (insert! s) "Insert text at current cursor position." (qt-code-editor-insert! handle s) self)
+  (method (replace-range! a b s) "Replace text range `[a, b)` with string `s`." (qt-code-editor-replace-range! handle a b s) self)
+  (method (scroll-to-bottom!) "Scroll viewport to bottom." (qt-code-editor-scroll-bottom! handle) self)
+  (method (undo!) (qt-code-editor-action! handle "undo") self)
+  (method (redo!) (qt-code-editor-action! handle "redo") self)
+  (method (copy!) (qt-code-editor-action! handle "copy") self)
+  (method (cut!)  (qt-code-editor-action! handle "cut") self)
+  (method (paste!) (qt-code-editor-action! handle "paste") self)
+  (method (select-all!) (qt-code-editor-action! handle "select-all") self)
+  (method (on-key-press cb)
+    "Intercept keypresses: `(lambda (key text ctrl? alt? shift?) -> consumed?)`."
+    (qt-code-editor-on-key-press! handle cb) self)
+  (method (on-cursor-change cb)
+    "Register `(lambda (pos line col) ...)` callback on cursor movement."
+    (qt-code-editor-on-cursor-change! handle cb) self)
+  (method (on-change cb)
+    "Register 0-arg callback invoked when buffer text changes."
+    (qt-code-editor-on-change! handle cb) self))
 
 (define-class CheckBox (Widget)
   "Boolean toggle checkbox with label."

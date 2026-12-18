@@ -1,24 +1,38 @@
-;; lib/music.scm — Linux Real-Time Audio & MIDI Music System Interface
+;; lib/music.scm — Cross-Platform Real-Time Audio & MIDI Music System Interface
 ;;
 ;; Load via: (import "music")
 ;;
-;; Backed by `build/liblitorch_music.so` (ALSA PCM + ALSA Sequencer MIDI), which integrates
-;; natively with PipeWire ("default"/"pipewire" PCM + PipeWire's automatic ALSA Sequencer
-;; MIDI 1.0/2.0 bridge in qpwgraph/DAWs) while also working directly on bare ALSA hardware
-;; (`hw:0,0`) or `"null"` (headless testing).
+;; Automatically detects the host OS via `(os-platform)` and loads the appropriate
+;; machine-dependent native backend:
+;;   - Linux : `build/liblitorch_music.so`       (ALSA PCM + ALSA Sequencer / PipeWire bridge)
+;;   - macOS : `build/liblitorch_music_macos.so` (CoreAudio AudioQueue + CoreMIDI)
 ;;
 ;; Classes:
 ;;   AudioOut  — Low-latency float32 PCM output (blocking or background ring-buffer async)
 ;;   AudioIn   — Low-latency float32 PCM capture returning PyTorch tensors
-;;   MidiPort  — Bidirectional ALSA Sequencer MIDI port (appears in aconnect / qpwgraph)
+;;   MidiPort  — Bidirectional MIDI port (ALSA Sequencer on Linux / CoreMIDI on macOS)
 ;;   MidiOut   — Output-focused MidiPort subclass
 ;;   MidiIn    — Input-focused MidiPort subclass
 
+(define *music-os* (try (os-platform) (catch _ 'linux)))
+
+(define *music-backend*
+  (cond ((eq? *music-os* 'macos) 'coreaudio-coremidi)
+        ((eq? *music-os* 'linux) 'alsa-pipewire)
+        (else 'unknown)))
+
+(define (music-backend)
+  "Return the active OS audio/MIDI backend symbol (`'alsa-pipewire` on Linux, `'coreaudio-coremidi` on macOS)."
+  *music-backend*)
+
 (unless (try (begin music-midi-ports #t) (catch e #f))
-  (let ((cand (or (resolve-load-path "build/liblitorch_music.so")
-                  (and (file-exists? "build/liblitorch_music.so") "build/liblitorch_music.so")
-                  (and (file-exists? "../build/liblitorch_music.so") "../build/liblitorch_music.so")
-                  (error "lib/music.scm: build/liblitorch_music.so not found — run `make music`"))))
+  (let* ((so-rel (cond ((eq? *music-os* 'macos) "build/liblitorch_music_macos.so")
+                       ((eq? *music-os* 'linux) "build/liblitorch_music.so")
+                       (else (error "lib/music.scm: unsupported OS platform:" *music-os*))))
+         (cand   (or (resolve-load-path so-rel)
+                     (and (file-exists? so-rel) so-rel)
+                     (and (file-exists? (string-append "../" so-rel)) (string-append "../" so-rel))
+                     (error (format "lib/music.scm: ~a not found — run `make music`" so-rel)))))
     (ffi-load-extension cand)))
 
 ;; ==================== 1. Musical Pitch, Note Names, Scales & Chords ====================
@@ -117,19 +131,21 @@ Optional [quality='maj ('min/'dim/'aug/'maj7/'min7/'dom7/'dim7/'sus2/'sus4/'add9
 ;; ==================== 2. Device & MIDI Port Discovery Helpers ====================
 
 (define (music-print-devices)
-  "Print all available ALSA / PipeWire PCM audio devices and ALSA Sequencer MIDI ports."
-  (println "=== Audio PCM Devices (ALSA / PipeWire) ===")
-  (for-each (lambda (d)
-              (println (format "  ~a  [~a]  ~a" (car d) (cadr d) (caddr d))))
-            (music-audio-devices))
-  (println "\n=== MIDI Sequencer Ports (ALSA / PipeWire Bridge) ===")
-  (for-each (lambda (p)
-              (let ((rw (string-append (if (list-ref p 4) "R" "-")
-                                       (if (list-ref p 5) "W" "-"))))
-                (println (format "  ~a:~a  [~a]  ~a : ~a"
-                                 (list-ref p 0) (list-ref p 1) rw
-                                 (list-ref p 2) (list-ref p 3)))))
-            (music-midi-ports)))
+  "Print all available PCM audio devices and MIDI ports for the active OS backend."
+  (let ((a-hdr (if (eq? *music-os* 'macos) "CoreAudio" "ALSA / PipeWire"))
+        (m-hdr (if (eq? *music-os* 'macos) "CoreMIDI"  "ALSA / PipeWire Bridge")))
+    (println (format "=== Audio PCM Devices (~a) ===" a-hdr))
+    (for-each (lambda (d)
+                (println (format "  ~a  [~a]  ~a" (car d) (cadr d) (caddr d))))
+              (music-audio-devices))
+    (println (format "\n=== MIDI Ports (~a) ===" m-hdr))
+    (for-each (lambda (p)
+                (let ((rw (string-append (if (list-ref p 4) "R" "-")
+                                         (if (list-ref p 5) "W" "-"))))
+                  (println (format "  ~a:~a  [~a]  ~a : ~a"
+                                   (list-ref p 0) (list-ref p 1) rw
+                                   (list-ref p 2) (list-ref p 3)))))
+              (music-midi-ports))))
 
 (define (music-find-midi-port substr . rest)
   "Find first MIDI port whose client or port name contains `substr` (case-insensitive substring check).

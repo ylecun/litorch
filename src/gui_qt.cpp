@@ -5,10 +5,12 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QColor>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFont>
+#include <QFontDatabase>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImage>
@@ -21,11 +23,19 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QPolygonF>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QScrollBar>
 #include <QSlider>
+#include <QSplitter>
+#include <QSyntaxHighlighter>
+#include <QTextBlock>
+#include <QTextCharFormat>
+#include <QTextCursor>
 #include <QTextEdit>
 #include <QTimer>
 #include <QTransform>
@@ -37,6 +47,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -188,6 +199,16 @@ struct CallbackSlot {
             (void)apply_proc(proc, args, env.get());
         } catch (const std::exception& e) {
             std::cerr << "[LiTorch GUI callback error] " << e.what() << "\n" << std::flush;
+        }
+    }
+
+    bool invoke_bool(const std::vector<Val>& args) {
+        try {
+            Val r = apply_proc(proc, args, env.get());
+            return r.is_truthy();
+        } catch (const std::exception& e) {
+            std::cerr << "[LiTorch GUI callback error] " << e.what() << "\n" << std::flush;
+            return false;
         }
     }
 };
@@ -453,6 +474,350 @@ QImage tensor_to_qimage(const torch::Tensor& input, bool auto_scale) {
     }
     return img;
 }
+
+// ==================== Lisp / LiTorch Syntax Highlighter & Code Editor ====================
+
+class LispSyntaxHighlighter : public QSyntaxHighlighter {
+public:
+    explicit LispSyntaxHighlighter(QTextDocument* doc) : QSyntaxHighlighter(doc) {
+        setPalette("#c678dd", "#61afef", "#e5c07b", "#d19a66",
+                   "#56b6c2", "#e06c75", "#98c379", "#636d83");
+    }
+
+    void setPalette(const QString& kw_c, const QString& builtin_c,
+                    const QString& type_c, const QString& num_c,
+                    const QString& sym_c, const QString& colon_c,
+                    const QString& str_c, const QString& cmt_c) {
+        rules_.clear();
+
+        QTextCharFormat kw_fmt;
+        kw_fmt.setForeground(QColor(kw_c));
+        kw_fmt.setFontWeight(QFont::Bold);
+
+        QTextCharFormat builtin_fmt;
+        builtin_fmt.setForeground(QColor(builtin_c));
+
+        QTextCharFormat type_fmt;
+        type_fmt.setForeground(QColor(type_c));
+
+        QTextCharFormat num_fmt;
+        num_fmt.setForeground(QColor(num_c));
+
+        QTextCharFormat sym_fmt;
+        sym_fmt.setForeground(QColor(sym_c));
+
+        QTextCharFormat colon_fmt;
+        colon_fmt.setForeground(QColor(colon_c));
+        colon_fmt.setFontWeight(QFont::Bold);
+
+        QTextCharFormat str_fmt;
+        str_fmt.setForeground(QColor(str_c));
+
+        QTextCharFormat cmt_fmt;
+        cmt_fmt.setForeground(QColor(cmt_c));
+        cmt_fmt.setFontItalic(true);
+
+        // Keywords & special forms
+        const QStringList kws = {
+            "define", "define-class", "define-method", "define-macro", "define-native",
+            "define-native-module", "define-native-autograd", "lambda", "let", "let\\*",
+            "if", "cond", "else", "when", "unless", "case", "begin", "set!", "setq",
+            "for", "for\\*", "while", "and", "or", "not", "quote", "quasiquote",
+            "import", "from-import", "load", "export", "no-grad", "try", "catch",
+            "fields", "constructor", "method", "super", "self", "assert", "break", "dwim"
+        };
+        for (const auto& kw : kws) {
+            rules_.push_back({QRegularExpression(QString("(?<=[\\s(\\[])%1(?=[\\s)\\]\\n]|$)").arg(kw)), kw_fmt});
+        }
+        // PyTorch / nnlib / optim prefixes
+        rules_.push_back({QRegularExpression("(?<=[\\s(\\[])(tensor-[a-zA-Z0-9_?!-]+|nn-[a-zA-Z0-9_?!-]+|optim-[a-zA-Z0-9_?!-]+|linalg-[a-zA-Z0-9_?!-]+|fft-[a-zA-Z0-9_?!-]+|torch-[a-zA-Z0-9_?!-]+)"), builtin_fmt});
+        // PascalCase classes (Module, Linear, Conv2d, Window, ...)
+        rules_.push_back({QRegularExpression("(?<=[\\s(\\[])[A-Z][A-Za-z0-9_]*(?=[\\s)\\]\\n\\.]|$)"), type_fmt});
+        // Booleans & numbers
+        rules_.push_back({QRegularExpression("(?<=[\\s(\\[])#[tf](?=[\\s)\\]\\n]|$)"), num_fmt});
+        rules_.push_back({QRegularExpression("(?<=[\\s(\\[,])-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?(?=[\\s)\\]\\n,]|$)"), num_fmt});
+        // Quoted symbols & colon meta-commands
+        rules_.push_back({QRegularExpression("'[A-Za-z0-9_?!+\\-*/<>=.:]+"), sym_fmt});
+        rules_.push_back({QRegularExpression("(?<=^|[\\s(\\[])(:[A-Za-z0-9_?!-]+)"), colon_fmt});
+        // Strings & line comments (applied last so they override keywords inside strings/comments)
+        rules_.push_back({QRegularExpression("\"([^\"\\\\]|\\\\.)*\""), str_fmt});
+        rules_.push_back({QRegularExpression(";[^\\n]*"), cmt_fmt});
+
+        rehighlight();
+    }
+
+protected:
+    void highlightBlock(const QString& text) override {
+        for (const auto& r : rules_) {
+            auto it = r.re.globalMatch(text);
+            while (it.hasNext()) {
+                auto m = it.next();
+                setFormat(m.capturedStart(), m.capturedLength(), r.fmt);
+            }
+        }
+    }
+
+private:
+    struct Rule { QRegularExpression re; QTextCharFormat fmt; };
+    std::vector<Rule> rules_;
+};
+
+class LiTorchCodeEditor : public QPlainTextEdit {
+public:
+    std::shared_ptr<CallbackSlot> on_key_cb;
+    std::shared_ptr<CallbackSlot> on_cursor_cb;
+    std::shared_ptr<CallbackSlot> on_change_cb;
+
+    explicit LiTorchCodeEditor(bool show_line_nums = true, bool lisp_hl = true, QWidget* parent = nullptr)
+        : QPlainTextEdit(parent), show_line_numbers_(show_line_nums) {
+        QFont f("Monospace", 11);
+        f.setStyleHint(QFont::TypeWriter);
+        f.setFixedPitch(true);
+        setFont(f);
+        setTabStopDistance(QFontMetricsF(f).horizontalAdvance(' ') * 2.0);
+        setLineWrapMode(QPlainTextEdit::NoWrap);
+
+        gutter_ = new Gutter(this);
+        if (lisp_hl) {
+            highlighter_ = new LispSyntaxHighlighter(document());
+        }
+
+        connect(this, &QPlainTextEdit::blockCountChanged, this, [this](int) { updateGutterWidth(); });
+        connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect& rect, int dy) {
+            if (dy) gutter_->scroll(0, dy);
+            else gutter_->update(0, rect.y(), gutter_->width(), rect.height());
+            if (rect.contains(viewport()->rect())) updateGutterWidth();
+        });
+        connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this]() {
+            updateExtraHighlights();
+            if (on_cursor_cb) {
+                QTextCursor c = textCursor();
+                on_cursor_cb->invoke({Val::make_int(c.position()),
+                                      Val::make_int(c.blockNumber() + 1),
+                                      Val::make_int(c.positionInBlock() + 1)});
+            }
+        });
+        connect(this, &QPlainTextEdit::textChanged, this, [this]() {
+            if (on_change_cb) on_change_cb->invoke({});
+        });
+
+        updateGutterWidth();
+        updateExtraHighlights();
+    }
+
+    void setShowLineNumbers(bool on) {
+        show_line_numbers_ = on;
+        gutter_->setVisible(on);
+        updateGutterWidth();
+    }
+
+    void setFontSizePt(int pt) {
+        QFont f = font();
+        f.setPointSize(std::max(6, std::min(48, pt)));
+        setFont(f);
+        setTabStopDistance(QFontMetricsF(f).horizontalAdvance(' ') * 2.0);
+        updateGutterWidth();
+        gutter_->update();
+    }
+
+    void setEditorFont(const QString& family, int pt) {
+        QFont f(family, pt > 0 ? std::max(6, std::min(48, pt)) : font().pointSize());
+        f.setStyleHint(QFont::TypeWriter);
+        f.setFixedPitch(true);
+        setFont(f);
+        setTabStopDistance(QFontMetricsF(f).horizontalAdvance(' ') * 2.0);
+        updateGutterWidth();
+        gutter_->update();
+    }
+
+    QString fontFamily() const { return font().family(); }
+    int fontSizePt() const { return font().pointSize(); }
+
+    void setEditorColors(const QColor& gutterBg, const QColor& gutterBorder,
+                         const QColor& gutterFg, const QColor& gutterActiveFg,
+                         const QColor& curLineBg, const QColor& parenMatchBg,
+                         const QColor& parenMatchFg) {
+        gutter_bg_        = gutterBg;
+        gutter_border_    = gutterBorder;
+        gutter_fg_        = gutterFg;
+        gutter_active_fg_ = gutterActiveFg;
+        cur_line_bg_      = curLineBg;
+        paren_match_bg_   = parenMatchBg;
+        paren_match_fg_   = parenMatchFg;
+        gutter_->update();
+        updateExtraHighlights();
+    }
+
+    void setSyntaxColors(const QString& kw_c, const QString& builtin_c,
+                         const QString& type_c, const QString& num_c,
+                         const QString& sym_c, const QString& colon_c,
+                         const QString& str_c, const QString& cmt_c) {
+        if (highlighter_) {
+            highlighter_->setPalette(kw_c, builtin_c, type_c, num_c, sym_c, colon_c, str_c, cmt_c);
+        }
+    }
+
+    int gutterWidth() const {
+        if (!show_line_numbers_) return 0;
+        int digits = 1;
+        int mx = std::max(1, blockCount());
+        while (mx >= 10) { mx /= 10; ++digits; }
+        return 14 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * std::max(3, digits);
+    }
+
+    void paintGutter(QPaintEvent* ev) {
+        if (!show_line_numbers_) return;
+        QPainter p(gutter_);
+        p.fillRect(ev->rect(), gutter_bg_);
+        p.setPen(gutter_border_);
+        p.drawLine(gutter_->width() - 1, ev->rect().top(), gutter_->width() - 1, ev->rect().bottom());
+
+        QTextBlock block = firstVisibleBlock();
+        int blockNum = block.blockNumber();
+        int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+        int bottom = top + qRound(blockBoundingRect(block).height());
+        int curBlock = textCursor().blockNumber();
+
+        while (block.isValid() && top <= ev->rect().bottom()) {
+            if (block.isVisible() && bottom >= ev->rect().top()) {
+                p.setPen(blockNum == curBlock ? gutter_active_fg_ : gutter_fg_);
+                p.drawText(0, top, gutter_->width() - 7, fontMetrics().height(),
+                           Qt::AlignRight, QString::number(blockNum + 1));
+            }
+            block = block.next();
+            top = bottom;
+            bottom = top + qRound(blockBoundingRect(block).height());
+            ++blockNum;
+        }
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* e) override {
+        QPlainTextEdit::resizeEvent(e);
+        QRect cr = contentsRect();
+        gutter_->setGeometry(QRect(cr.left(), cr.top(), gutterWidth(), cr.height()));
+    }
+
+    void keyPressEvent(QKeyEvent* e) override {
+        if (on_key_cb) {
+            auto mods = e->modifiers();
+            bool ctrl  = (mods & Qt::ControlModifier) != 0;
+            bool alt   = (mods & Qt::AltModifier) != 0;
+            bool shift = (mods & Qt::ShiftModifier) != 0;
+            bool consumed = on_key_cb->invoke_bool({
+                Val::make_int(e->key()),
+                make_string(e->text().toStdString()),
+                Val::make_bool(ctrl),
+                Val::make_bool(alt),
+                Val::make_bool(shift)
+            });
+            if (consumed) {
+                e->accept();
+                return;
+            }
+        }
+        QPlainTextEdit::keyPressEvent(e);
+    }
+
+private:
+    class Gutter : public QWidget {
+    public:
+        explicit Gutter(LiTorchCodeEditor* ed) : QWidget(ed), ed_(ed) {}
+        QSize sizeHint() const override { return QSize(ed_->gutterWidth(), 0); }
+    protected:
+        void paintEvent(QPaintEvent* ev) override { ed_->paintGutter(ev); }
+    private:
+        LiTorchCodeEditor* ed_;
+    };
+
+    void updateGutterWidth() {
+        setViewportMargins(gutterWidth(), 0, 0, 0);
+    }
+
+    static int findMatchingParen(const QString& txt, int pos, QChar openC, QChar closeC, bool forward) {
+        int n = txt.size();
+        int depth = 0;
+        bool inStr = false;
+        if (forward) {
+            for (int i = pos; i < n; ++i) {
+                QChar c = txt[i];
+                if (c == '"' && (i == 0 || txt[i - 1] != '\\')) inStr = !inStr;
+                if (inStr) continue;
+                if (c == openC) ++depth;
+                else if (c == closeC) { --depth; if (depth == 0) return i; }
+            }
+        } else {
+            for (int i = pos; i >= 0; --i) {
+                QChar c = txt[i];
+                if (c == '"' && (i == 0 || txt[i - 1] != '\\')) inStr = !inStr;
+                if (inStr) continue;
+                if (c == closeC) ++depth;
+                else if (c == openC) { --depth; if (depth == 0) return i; }
+            }
+        }
+        return -1;
+    }
+
+    void updateExtraHighlights() {
+        QList<QTextEdit::ExtraSelection> extra;
+        // 1. Subtle current-line highlight
+        if (!isReadOnly()) {
+            QTextEdit::ExtraSelection lineSel;
+            lineSel.format.setBackground(cur_line_bg_);
+            lineSel.format.setProperty(QTextFormat::FullWidthSelection, true);
+            lineSel.cursor = textCursor();
+            lineSel.cursor.clearSelection();
+            extra.append(lineSel);
+        }
+        // 2. Live matching parenthesis / bracket highlight
+        QString txt = toPlainText();
+        int pos = textCursor().position();
+        int checkPos = -1;
+        QChar ch;
+        if (pos > 0 && pos - 1 < txt.size() && (txt[pos - 1] == ')' || txt[pos - 1] == ']')) {
+            checkPos = pos - 1;
+            ch = txt[checkPos];
+        } else if (pos < txt.size() && (txt[pos] == '(' || txt[pos] == '[')) {
+            checkPos = pos;
+            ch = txt[checkPos];
+        }
+        if (checkPos >= 0) {
+            int match = -1;
+            if (ch == '(') match = findMatchingParen(txt, checkPos, '(', ')', true);
+            else if (ch == '[') match = findMatchingParen(txt, checkPos, '[', ']', true);
+            else if (ch == ')') match = findMatchingParen(txt, checkPos, '(', ')', false);
+            else if (ch == ']') match = findMatchingParen(txt, checkPos, '[', ']', false);
+
+            QColor bg = (match >= 0) ? paren_match_bg_ : QColor("#5e242a");
+            QColor fg = (match >= 0) ? paren_match_fg_ : QColor("#ff6b6b");
+            auto addCharSel = [&](int idx) {
+                QTextEdit::ExtraSelection s;
+                s.format.setBackground(bg);
+                s.format.setForeground(fg);
+                s.format.setFontWeight(QFont::Bold);
+                QTextCursor c = textCursor();
+                c.setPosition(idx);
+                c.setPosition(idx + 1, QTextCursor::KeepAnchor);
+                s.cursor = c;
+                extra.append(s);
+            };
+            addCharSel(checkPos);
+            if (match >= 0) addCharSel(match);
+        }
+        setExtraSelections(extra);
+    }
+
+    bool show_line_numbers_ = true;
+    Gutter* gutter_ = nullptr;
+    LispSyntaxHighlighter* highlighter_ = nullptr;
+    QColor gutter_bg_{"#181c24"};
+    QColor gutter_border_{"#2c323f"};
+    QColor gutter_fg_{"#5c6370"};
+    QColor gutter_active_fg_{"#e5c07b"};
+    QColor cur_line_bg_{"#232834"};
+    QColor paren_match_bg_{"#2c4f5e"};
+    QColor paren_match_fg_{"#61efce"};
+};
 
 }  // namespace
 
@@ -1254,6 +1619,258 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         QString filter = (args.size() >= 3) ? QString::fromStdString(args[2].to_display()) : "";
         QString res = QFileDialog::getSaveFileName(parent, title, "", filter);
         return res.isEmpty() ? Val::nil() : make_string(res.toStdString());
+    });
+
+    // ==================== Widget Screenshot & Stdout Capture ====================
+    def("qt-widget-save-screenshot!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* w = unwrap_qobj<QWidget>(args.at(0), "qt-widget-save-screenshot!");
+        bool ok = w->grab().save(QString::fromStdString(args.at(1).to_display()));
+        return Val::make_bool(ok);
+    });
+    def("qt-global-env", [env](const std::vector<Val>&, EnvObj* call_env) -> Val {
+        EnvObj* root = call_env ? call_env : env;
+        while (root && root->parent()) root = root->parent();
+        return Val::borrow(root);
+    });
+    def("qt-capture-stdout-call", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        std::ostringstream oss;
+        auto* old_cout = std::cout.rdbuf(oss.rdbuf());
+        try {
+            Val res = apply_proc(args.at(0), {}, call_env);
+            std::cout.flush();
+            std::cout.rdbuf(old_cout);
+            return vec_to_list({Val::make_bool(true), std::move(res), make_string(oss.str())});
+        } catch (const std::exception& e) {
+            std::cout.flush();
+            std::cout.rdbuf(old_cout);
+            return vec_to_list({Val::make_bool(false), make_string(e.what()), make_string(oss.str())});
+        }
+    });
+
+    // ==================== Splitter ====================
+    def("qt-splitter-new", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        ensure_app();
+        Qt::Orientation orient = Qt::Horizontal;
+        if (!args.empty() && args[0].is_symbol() && args[0].as_symbol()->name() == "vertical") {
+            orient = Qt::Vertical;
+        }
+        return wrap_qobj(new QSplitter(orient), "QSplitter");
+    });
+    def("qt-splitter-add!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* sp = unwrap_qobj<QSplitter>(args.at(0), "qt-splitter-add!");
+        auto* w = unwrap_qobj<QWidget>(args.at(1), "qt-splitter-add!");
+        sp->addWidget(w);
+        return Val::make_void();
+    });
+    def("qt-splitter-set-sizes!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* sp = unwrap_qobj<QSplitter>(args.at(0), "qt-splitter-set-sizes!");
+        auto xs = list_to_vec(args.at(1), "qt-splitter-set-sizes!");
+        QList<int> sizes;
+        for (const auto& v : xs) sizes.append(static_cast<int>(v.as_number()));
+        sp->setSizes(sizes);
+        return Val::make_void();
+    });
+
+    // ==================== CodeEditor (QPlainTextEdit + Gutter + Lisp Highlighter) ====================
+    def("qt-code-editor-new", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        ensure_app();
+        bool show_nums = (args.size() >= 1) ? args[0].is_truthy() : true;
+        bool lisp_hl   = (args.size() >= 2) ? args[1].is_truthy() : true;
+        return wrap_qobj(new LiTorchCodeEditor(show_nums, lisp_hl), "LiTorchCodeEditor");
+    });
+    def("qt-code-editor-text", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-text"));
+        return make_string(ed->toPlainText().toStdString());
+    });
+    def("qt-code-editor-set-text!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-text!"));
+        ed->setPlainText(QString::fromStdString(args.at(1).to_display()));
+        return Val::make_void();
+    });
+    def("qt-code-editor-append!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-append!"));
+        ed->appendPlainText(QString::fromStdString(args.at(1).to_display()));
+        return Val::make_void();
+    });
+    def("qt-code-editor-clear!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-clear!"));
+        ed->clear();
+        return Val::make_void();
+    });
+    def("qt-code-editor-set-readonly!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-readonly!"));
+        ed->setReadOnly(args.at(1).is_truthy());
+        return Val::make_void();
+    });
+    def("qt-code-editor-set-line-numbers!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-line-numbers!"));
+        ed->setShowLineNumbers(args.at(1).is_truthy());
+        return Val::make_void();
+    });
+    def("qt-code-editor-set-font-size!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-font-size!"));
+        ed->setFontSizePt(static_cast<int>(args.at(1).as_int()));
+        return Val::make_void();
+    });
+    def("qt-code-editor-set-font!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-font!"));
+        QString fam = QString::fromStdString(args.at(1).to_display());
+        int pt = (args.size() >= 3) ? static_cast<int>(args[2].as_int()) : -1;
+        ed->setEditorFont(fam, pt);
+        return Val::make_void();
+    });
+    def("qt-code-editor-font-family", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-font-family"));
+        return make_string(ed->fontFamily().toStdString());
+    });
+    def("qt-code-editor-font-size", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-font-size"));
+        return Val::make_int(ed->fontSizePt());
+    });
+    def("qt-code-editor-set-colors!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-colors!"));
+        auto col = [&](size_t idx, const char* def_c) {
+            return (idx < args.size()) ? QColor(QString::fromStdString(args[idx].to_display())) : QColor(def_c);
+        };
+        ed->setEditorColors(col(1, "#181c24"), col(2, "#2c323f"), col(3, "#5c6370"),
+                            col(4, "#e5c07b"), col(5, "#232834"), col(6, "#2c4f5e"), col(7, "#61efce"));
+        return Val::make_void();
+    });
+    def("qt-code-editor-set-syntax-colors!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-syntax-colors!"));
+        auto str = [&](size_t idx, const char* def_c) {
+            return (idx < args.size()) ? QString::fromStdString(args[idx].to_display()) : QString(def_c);
+        };
+        ed->setSyntaxColors(str(1, "#c678dd"), str(2, "#61afef"), str(3, "#e5c07b"),
+                            str(4, "#d19a66"), str(5, "#56b6c2"), str(6, "#e06c75"),
+                            str(7, "#98c379"), str(8, "#636d83"));
+        return Val::make_void();
+    });
+    def("qt-list-monospace-fonts", [](const std::vector<Val>&, EnvObj*) -> Val {
+        ensure_app();
+        std::vector<Val> out;
+        out.push_back(make_string("Monospace"));
+        QStringList seen;
+        seen << "Monospace";
+        for (const QString& fam : QFontDatabase::families()) {
+            if (QFontDatabase::isFixedPitch(fam) && !seen.contains(fam)) {
+                seen << fam;
+                out.push_back(make_string(fam.toStdString()));
+            }
+        }
+        return vec_to_list(out);
+    });
+    def("qt-color-dialog", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        ensure_app();
+        QWidget* parent = (!args.empty() && args[0].is_pointer())
+            ? unwrap_qobj<QWidget>(args[0], "qt-color-dialog") : nullptr;
+        QColor init = (args.size() >= 2) ? QColor(QString::fromStdString(args[1].to_display())) : QColor("#1e222a");
+        QString title = (args.size() >= 3) ? QString::fromStdString(args[2].to_display()) : "Choose Color";
+        QColor chosen = QColorDialog::getColor(init, parent, title);
+        return chosen.isValid() ? make_string(chosen.name().toStdString()) : Val::nil();
+    });
+    def("qt-code-editor-set-wrap!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-wrap!"));
+        ed->setLineWrapMode(args.at(1).is_truthy() ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
+        return Val::make_void();
+    });
+    def("qt-code-editor-cursor-pos", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-cursor-pos"));
+        return Val::make_int(ed->textCursor().position());
+    });
+    def("qt-code-editor-set-cursor-pos!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-cursor-pos!"));
+        int pos = static_cast<int>(args.at(1).as_int());
+        bool keep_anchor = (args.size() >= 3) ? args[2].is_truthy() : false;
+        int len = ed->toPlainText().size();
+        pos = std::max(0, std::min(pos, len));
+        QTextCursor c = ed->textCursor();
+        c.setPosition(pos, keep_anchor ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+        ed->setTextCursor(c);
+        ed->ensureCursorVisible();
+        return Val::make_void();
+    });
+    def("qt-code-editor-cursor-line", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-cursor-line"));
+        return Val::make_int(ed->textCursor().blockNumber() + 1);
+    });
+    def("qt-code-editor-cursor-col", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-cursor-col"));
+        return Val::make_int(ed->textCursor().positionInBlock() + 1);
+    });
+    def("qt-code-editor-selection-start", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-selection-start"));
+        return Val::make_int(ed->textCursor().selectionStart());
+    });
+    def("qt-code-editor-selection-end", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-selection-end"));
+        return Val::make_int(ed->textCursor().selectionEnd());
+    });
+    def("qt-code-editor-selected-text", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-selected-text"));
+        QString s = ed->textCursor().selectedText();
+        s.replace(QChar(0x2029), QLatin1Char('\n'));  // Qt uses U+2029 for paragraph separators
+        return make_string(s.toStdString());
+    });
+    def("qt-code-editor-set-selection!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-set-selection!"));
+        int len = ed->toPlainText().size();
+        int a = std::max(0, std::min(static_cast<int>(args.at(1).as_int()), len));
+        int b = std::max(0, std::min(static_cast<int>(args.at(2).as_int()), len));
+        QTextCursor c = ed->textCursor();
+        c.setPosition(a);
+        c.setPosition(b, QTextCursor::KeepAnchor);
+        ed->setTextCursor(c);
+        ed->ensureCursorVisible();
+        return Val::make_void();
+    });
+    def("qt-code-editor-insert!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-insert!"));
+        ed->insertPlainText(QString::fromStdString(args.at(1).to_display()));
+        return Val::make_void();
+    });
+    def("qt-code-editor-replace-range!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-replace-range!"));
+        int len = ed->toPlainText().size();
+        int a = std::max(0, std::min(static_cast<int>(args.at(1).as_int()), len));
+        int b = std::max(0, std::min(static_cast<int>(args.at(2).as_int()), len));
+        QTextCursor c = ed->textCursor();
+        c.setPosition(a);
+        c.setPosition(b, QTextCursor::KeepAnchor);
+        c.insertText(QString::fromStdString(args.at(3).to_display()));
+        ed->setTextCursor(c);
+        return Val::make_void();
+    });
+    def("qt-code-editor-scroll-bottom!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-scroll-bottom!"));
+        if (auto* sb = ed->verticalScrollBar()) sb->setValue(sb->maximum());
+        return Val::make_void();
+    });
+    def("qt-code-editor-action!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-action!"));
+        std::string act = args.at(1).to_display();
+        if (act == "undo") ed->undo();
+        else if (act == "redo") ed->redo();
+        else if (act == "copy") ed->copy();
+        else if (act == "cut") ed->cut();
+        else if (act == "paste") ed->paste();
+        else if (act == "select-all") ed->selectAll();
+        return Val::make_void();
+    });
+    def("qt-code-editor-on-key-press!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-on-key-press!"));
+        ed->on_key_cb = std::make_shared<CallbackSlot>(args.at(1), call_env);
+        return Val::make_void();
+    });
+    def("qt-code-editor-on-cursor-change!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-on-cursor-change!"));
+        ed->on_cursor_cb = std::make_shared<CallbackSlot>(args.at(1), call_env);
+        return Val::make_void();
+    });
+    def("qt-code-editor-on-change!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        auto* ed = static_cast<LiTorchCodeEditor*>(unwrap_qobj<QWidget>(args.at(0), "qt-code-editor-on-change!"));
+        ed->on_change_cb = std::make_shared<CallbackSlot>(args.at(1), call_env);
+        return Val::make_void();
     });
 
     // Automatically initialize QApplication & install the non-blocking REPL event hook on load!

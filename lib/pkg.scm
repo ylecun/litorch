@@ -160,6 +160,7 @@
               (if (directory? local-pk) (list local-pk) '())
               (if (directory? *package-dir*) (list *package-dir*) '())
               *load-path*
+              (if (directory? "packages") (list "packages") '())
               (if (and exe-pkgs (directory? exe-pkgs)) (list exe-pkgs) '())))))
 
 (define (resolve-package-path name)
@@ -697,7 +698,16 @@ Forms:
                                     s ver s (%pkg-alist-ref reg 'alias s)))))
                 s))
              ((eq? kind 'local)
-              (let ((src (%path-join (%pkg-repo-root) (%pkg-alist-ref reg 'path ""))))
+              (let* ((repo   (%pkg-repo-root))
+                     (so-rel (%pkg-alist-ref reg 'native-so #f))
+                     (setup  (%pkg-alist-ref reg 'setup-script #f))
+                     (so-p   (and so-rel (%path-join repo so-rel)))
+                     (src    (%path-join repo (%pkg-alist-ref reg 'path ""))))
+                (when (and setup (or (and so-p (not (regular-file? so-p))) upgrade?))
+                  (println (format "[lipip] Running native setup for package '~a' via ~a ..." s setup))
+                  (%pkg-exec-checked! (format "cd ~a && bash ~a"
+                                              (%pkg-shell-quote repo) (%pkg-shell-quote setup))
+                                      (format "install-package (~a)" s)))
                 (%pkg-install-impl src dest-root upgrade? editable? no-deps? visited)))
              ((or (eq? kind 'git) (eq? kind 'url))
               (let ((url (%pkg-alist-ref reg 'url "")))
@@ -745,16 +755,17 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
        (error (format "uninstall-package: package '~a' is not installed." s))))))
 
 (define (list-packages . opts)
-  "List user-installed and built-in LiTorch packages. Pass `'quiet? #t` to return data without printing."
-  (let* ((cfg    (%pkg-parse-opts opts '((quiet? . #f))))
-         (quiet? (dict-ref cfg 'quiet? #f))
-         (user   (%pkg-db-read))
-         (reg    (%pkg-load-registry))
-         (builtins (filter (lambda (e) (eq? (%pkg-alist-ref e 'kind 'builtin) 'builtin)) reg)))
+  "List user-installed, bundled (`packages/`), and core (`lib/`) LiTorch packages. Pass `'quiet? #t` to return data without printing."
+  (let* ((cfg      (%pkg-parse-opts opts '((quiet? . #f))))
+         (quiet?   (dict-ref cfg 'quiet? #f))
+         (user     (%pkg-db-read))
+         (reg      (%pkg-load-registry))
+         (builtins (filter (lambda (e) (eq? (%pkg-alist-ref e 'kind 'builtin) 'builtin)) reg))
+         (bundled  (filter (lambda (e) (eq? (%pkg-alist-ref e 'kind 'builtin) 'local)) reg)))
     (unless quiet?
       (println (format "User-installed packages (~a):" *package-dir*))
       (if (null? user)
-          (println "  (none — try `(install-package \"vecmath\")` or `./lipip install <pkg>`)")
+          (println "  (none — try `(install-package \"gui\")` or `./lipip install <pkg>`)")
           (for-each
             (lambda (e)
               (println (format "  ~a (~a)~a  — ~a"
@@ -763,7 +774,7 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
                                (if (%pkg-alist-ref e 'editable #f) " [editable]" "")
                                (%pkg-alist-ref e 'description ""))))
             user))
-      (println "\nBuilt-in LiTorch packages:")
+      (println "\nCore LiTorch libraries (lib/):")
       (for-each
         (lambda (e)
           (let* ((so-rel (%pkg-alist-ref e 'native-so #f))
@@ -776,8 +787,22 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
                              (%pkg-alist-ref e 'version "1.0.0")
                              status
                              (%pkg-alist-ref e 'description "")))))
-        builtins))
-    (list (cons 'installed user) (cons 'builtin builtins))))
+        builtins)
+      (println "\nBundled LiTorch packages (packages/):")
+      (for-each
+        (lambda (e)
+          (let* ((so-rel (%pkg-alist-ref e 'native-so #f))
+                 (status (if so-rel
+                             (if (regular-file? (%path-join (%pkg-repo-root) so-rel))
+                                 "ready" "needs setup")
+                             "ready")))
+            (println (format "  ~a (~a) [~a]  — ~a"
+                             (%pkg-alist-ref e 'name "")
+                             (%pkg-alist-ref e 'version "1.0.0")
+                             status
+                             (%pkg-alist-ref e 'description "")))))
+        bundled))
+    (list (cons 'installed user) (cons 'bundled bundled) (cons 'builtin builtins))))
 
 (define (search-packages query . opts)
   "Search the LiTorch package registry for packages matching `query` (case-insensitive)."

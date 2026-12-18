@@ -1,0 +1,6 @@
+((name . "shape_verify")
+ (version . "1.0.0")
+ (description . "Z3-powered static symbolic tensor shape verifier, counterexample synthesizer & backwards shape solver")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("z3")))

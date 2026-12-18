@@ -1,6 +1,6 @@
 # PyTorch Tensor Class & Deep Learning Reference
 
-LiTorch provides a first-class `Tensor` class backed directly by PyTorch's C++ library (`libtorch`, [src/tensor.hpp](file:///home/yann/Projects/litorch/src/tensor.hpp), [src/tensor.cpp](file:///home/yann/Projects/litorch/src/tensor.cpp)). All `c10::Error` exceptions from PyTorch are converted cleanly into catchable `LispError`s (`(try ... (catch err ...))`).
+LiTorch provides a first-class `Tensor` class backed directly by PyTorch's C++ library (`libtorch`, [src/tensor.hpp](../src/tensor.hpp), [src/tensor.cpp](../src/tensor.cpp)). All `c10::Error` exceptions from PyTorch are converted cleanly into catchable `LispError`s (`(try ... (catch err ...))`).
 
 ---
 
@@ -238,3 +238,8 @@ All accept `(t [dim] [keepdim])` unless noted:
 - `(torch-xpu-available?)`, `(torch-xpu-device-count)`, `(torch-xpu-synchronize! [dev-idx])` (Intel Arc GPU / XPU)
 - `(torch-mkldnn-available?)`, `(torch-openmp-available?)`
 - `(torch-num-threads)`, `(torch-set-num-threads! n)`
+
+<!-- doc-nav -->
+---
+
+← Previous: [Pattern Matching & DL Systems](systems.md) · [Documentation Index](README.md) · Next: [nnlib Deep Learning](nnlib.md) →

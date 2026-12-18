@@ -1,5 +1,6 @@
 #include "builtins.hpp"
 #include "eval.hpp"
+#include "platform.hpp"
 #include "gc.hpp"
 #include "reader.hpp"
 #include "vm.hpp"
@@ -1467,12 +1468,20 @@ void register_builtins(EnvObj* env) {
 
     def_builtin(env, "executable-dir", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("executable-dir", args, 0);
-        char buf[4096];
-        ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-        if (n <= 0) return Val::make_bool(false);
-        buf[n] = '\0';
-        std::filesystem::path p(buf);
+        std::string exe = get_executable_path();
+        if (exe.empty()) return Val::make_bool(false);
+        std::filesystem::path p(exe);
         return make_string(p.parent_path().string());
+    });
+
+    def_builtin(env, "os-platform", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("os-platform", args, 0);
+        return make_symbol(platform_name());
+    });
+
+    def_builtin(env, "host-arch", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("host-arch", args, 0);
+        return make_symbol(host_arch_name());
     });
 
     def_builtin(env, "getenv", [](const std::vector<Val>& args, EnvObj*) -> Val {

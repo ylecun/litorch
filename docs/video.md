@@ -1,8 +1,9 @@
-# V4L2 Live Camera & FFmpeg Video I/O (`lib/video.scm`)
+# Live Camera (V4L2 / AVFoundation) & FFmpeg Video I/O (`lib/video.scm`)
 
-LiTorch provides a unified native C++17 video capture and decoding/encoding extension (`src/video_ext.cpp` → `build/liblitorch_video.so`) paired with an OOP library (`lib/video.scm`) that delivers frames directly as PyTorch `Tensor`s (`[H, W, 3]` `uint8` or `[3, H, W]` `float32` in `[0, 1]`, on `cpu` or `xpu`):
+LiTorch provides a unified native C++17 video capture and decoding/encoding extension paired with an OOP library ([lib/video.scm](../lib/video.scm)) that automatically selects the host OS backend via `(os-platform)` and delivers frames directly as PyTorch `Tensor`s (`[H, W, 3]` `uint8` or `[3, H, W]` `float32` in `[0, 1]`, on `cpu`, `xpu`, `cuda`, or `mps`):
 
-- **Linux V4L2 (`Camera`)**: low-latency DMA `mmap` ring-buffer streaming with a dedicated background capture thread (always returns the freshest frame with zero stale queue lag), automatic pixel format negotiation (`NV12`, `YUYV`, `UYVY`, `YU12`/`YV12`, `MJPG` via `libjpeg`, `RGB24`, `BGR24`, `GREY`), and hardware camera controls (`exposure`, `gain`, `brightness`, `focus`, `white-balance`, ...).
+- **Linux V4L2 (`Camera`, `src/video_ext.cpp` → `build/liblitorch_video.so`)**: low-latency DMA `mmap` ring-buffer streaming with a dedicated background capture thread (always returns the freshest frame with zero stale queue lag), automatic pixel format negotiation (`NV12`, `YUYV`, `UYVY`, `YU12`/`YV12`, `MJPG` via `libjpeg`, `RGB24`, `BGR24`, `GREY`), and hardware camera controls (`exposure`, `gain`, `brightness`, `focus`, `white-balance`, ...).
+- **macOS AVFoundation (`Camera`, `src/video_macos.mm` → `build/liblitorch_video_macos.so`)**: native macOS webcam & Continuity Camera capture delivering RGB tensors via the exact same `Camera` API (built automatically by `bash scripts/setup_macos.sh` alongside Homebrew `ffmpeg`).
 - **FFmpeg (`VideoReader` & `VideoWriter`)**: native `libavformat`/`libavcodec`/`libswscale` decoding of `.mp4`, `.mkv`, `.avi`, `.webm`, `.mov`, `.gif`, and `rtsp://`/`http://` streams (single frames, stacked 4D `[T, 3, H, W]` batches, on-the-fly resizing, timestamp seeking), plus hardware/H.264 video encoding directly from PyTorch tensors.
 
 ---
@@ -104,3 +105,8 @@ make -j$(nproc) video          # or: make USE_XPU=1 video
 | `(vw.write! frame)` / `(vw.write-batch! frames-4d)` / `(vw.close!)` | Encode `[H,W,3]`/`[3,H,W]` or 4D `[T,...]` PyTorch Tensors and finalize file. |
 | `(video-open source ...)` | Opens a `Camera` for `"/dev/videoN"` or integer index, else a `VideoReader`. |
 | `(video-read-all path ...)` / `(video-write-tensor path frames-4d ...)` | One-line video file ↔ 4D PyTorch Tensor helpers. |
+
+<!-- doc-nav -->
+---
+
+← Previous: [Tensor Image Processing](image.md) · [Documentation Index](README.md) · Next: [Audio & Speech DSP](audio.md) →

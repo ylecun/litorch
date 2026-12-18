@@ -1,17 +1,17 @@
 # Qt 6 OOP GUI Toolkit & Live REPL Guide
 
-LiTorch ships with an object-oriented GUI toolkit backed by **Qt 6** ([src/gui_qt.cpp](file:///home/yann/Projects/litorch/src/gui_qt.cpp) → `build/liblitorch_qt.so`) wrapped in idiomatic Scheme classes ([lib/gui.scm](file:///home/yann/Projects/litorch/lib/gui.scm)).
+LiTorch ships with an object-oriented GUI toolkit backed by **Qt 6** ([src/gui_qt.cpp](../src/gui_qt.cpp) → `build/liblitorch_qt.so`) wrapped in idiomatic Scheme classes ([packages/gui](../packages/gui/init.scm)).
 
 Load it with:
 ```scheme
-(load "lib/gui.scm")
+(import "gui")
 ```
 
 ---
 
 ## 1. Non-Blocking Live REPL + Reactive GUI
 
-When `lib/gui.scm` loads `build/liblitorch_qt.so`, the extension automatically creates the `QApplication` singleton and registers a non-blocking event pump via `litorch::set_repl_event_hook()`.
+When `packages/gui` loads `build/liblitorch_qt.so`, the extension automatically creates the `QApplication` singleton and registers a non-blocking event pump via `litorch::set_repl_event_hook()`.
 
 While the interactive GNU Readline REPL waits for your next keystroke at `litorch> `, it calls `poll()` on `stdin` with a 10 ms timeout and pumps `QCoreApplication::processEvents()` on the same thread:
 - **In the interactive REPL**: You do **not** need to call `(app 'run)`. Windows, buttons, sliders, keyboard/mouse handlers, and 60 FPS `Timer`s are immediately live while you keep typing in the REPL—with zero multithreading races against the reference-counting GC.
@@ -21,7 +21,7 @@ While the interactive GNU Readline REPL waits for your next keystroke at `litorc
 
 ---
 
-## 2. Class Hierarchy & Reference (`lib/gui.scm`)
+## 2. Class Hierarchy & Reference (`packages/gui`)
 
 ```text
 Application
@@ -145,7 +145,7 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
 
 ## 3. Included GUI Examples
 
-1. **Qt 6 Widgets, Timed Drawings & Callbacks Showcase** ([examples/graphics/qt_widgets_demo.scm](file:///home/yann/Projects/litorch/examples/graphics/qt_widgets_demo.scm)):
+1. **Qt 6 Widgets, Timed Drawings & Callbacks Showcase** ([examples/graphics/qt_widgets_demo.scm](../examples/graphics/qt_widgets_demo.scm)):
    Showcases all standard widgets and layouts (`VBox`, `HBox`, `Grid`, `ComboBox`, `LineEdit`, `Slider`, `SpinBox`, `CheckBox`, `ProgressBar`, `Button`, read-only `TextEdit` event log, modal `message-box`), 30 FPS `Timer`-driven 2D vector drawing on `Canvas` (Harmonic Orbit, Lissajous Curve, Bouncing Particles), live scrolling `PlotCanvas`, and Scheme closure callbacks (`on-click`, `on-change`, `on-return`, `on-toggle`, `on-timeout`, `on-mouse-press`/`move`/`release`, `on-key-press`).
    ```bash
    ./litorch examples/graphics/qt_widgets_demo.scm
@@ -156,13 +156,13 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
    litorch> (win 'log! "Hello from REPL!")
    ```
 
-2. **PyTorch Live Tensor Wave Visualizer** ([examples/graphics/gui_tensor_demo.scm](file:///home/yann/Projects/litorch/examples/graphics/gui_tensor_demo.scm)):
+2. **PyTorch Live Tensor Wave Visualizer** ([examples/graphics/gui_tensor_demo.scm](../examples/graphics/gui_tensor_demo.scm)):
    Computes a 2D interference wave field on `libtorch`, renders the RGB `[160, 160, 3]` tensor onto a `Canvas` at 30 FPS, plots a 1D slice on `PlotCanvas`, and exposes live controls.
    ```bash
    ./litorch examples/graphics/gui_tensor_demo.scm --run
    ```
 
-3. **Lunar Lander Arcade Game** ([examples/games/lunar_lander.scm](file:///home/yann/Projects/litorch/examples/games/lunar_lander.scm)):
+3. **Lunar Lander Arcade Game** ([examples/games/lunar_lander.scm](../examples/games/lunar_lander.scm)):
    Complete OOP game (`Particle`, `Terrain`, `Lander`, `LunarLanderGame`) with 60 FPS flight physics, procedural lunar terrain & blinking `LZ-1` pad, exhaust/crash particle system, keyboard controls (`Up`/`W`/`Space`, `Left`/`A`, `Right`/`D`, `R`, `P`, `G`), and an optional PD Autopilot.
    ```bash
    ./litorch examples/games/lunar_lander.scm --run
@@ -174,7 +174,7 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
    litorch> (game 'set-autopilot! #t)
    ```
 
-4. **LeNet-5 MNIST Live Trainer & Hyperparameter Dashboard** ([examples/neural/lenet_mnist_gui.scm](file:///home/yann/Projects/litorch/examples/neural/lenet_mnist_gui.scm)):
+4. **LeNet-5 MNIST Live Trainer & Hyperparameter Dashboard** ([examples/neural/lenet_mnist_gui.scm](../examples/neural/lenet_mnist_gui.scm)):
    Trains a LeNet-5 convolutional neural network on real MNIST (using a `define-native-module` C++17 IDX binary loader and tensor visualization kernels), with dual Train/Test Loss & Accuracy curves, a 10-digit live prediction grid, Conv1 5×5 filter heatmaps, an interactive mouse digit drawing pad with live softmax probabilities, and live hyperparameter controls (Optimizer `Adam`/`AdamW`/`SGD`, Learning Rate, Weight Decay, SGD Momentum, Batch Size, Activation, Pooling, Dropout).
    ```bash
    ./litorch examples/neural/lenet_mnist_gui.scm --run
@@ -186,3 +186,8 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
    litorch> (dash 'set-lr! 0.0005)
    litorch> (dash 'set-optimizer! "SGD")
    ```
+
+<!-- doc-nav -->
+---
+
+← Previous: [LiTorch IDE](ide.md) · [Documentation Index](README.md) · Next: [3D Graphics (OpenGL 3.3)](gl3d.md) →

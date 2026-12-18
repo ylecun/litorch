@@ -1,0 +1,6 @@
+((name . "py_compat")
+ (version . "1.0.0")
+ (description . "Lightweight runtime compatibility helpers for translated PyTorch -> LiTorch code")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

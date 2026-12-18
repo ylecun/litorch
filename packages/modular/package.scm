@@ -1,0 +1,6 @@
+((name . "modular")
+ (version . "1.0.0")
+ (description . "Differentiable Eurorack modular synthesizer (24 audio/CV modules with custom C++17 autograd BPTT kernels)")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

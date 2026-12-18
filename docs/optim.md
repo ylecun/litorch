@@ -84,3 +84,8 @@ It works seamlessly in **two modes**:
 - Interactive trajectory visualizer: [`examples/algorithms/optim_gui_demo.scm`](../examples/algorithms/optim_gui_demo.scm)
 - Terminal benchmark suite: [`examples/algorithms/optim_demo.scm`](../examples/algorithms/optim_demo.scm)
 - Automated tests: [`tests/test_optim.scm`](../tests/test_optim.scm)
+
+<!-- doc-nav -->
+---
+
+← Previous: [nnlib Deep Learning](nnlib.md) · [Documentation Index](README.md) · Next: [Hardware Acceleration & OpenVINO](accelerators.md) →

@@ -1,0 +1,8 @@
+((name . "mujoco")
+ (version . "1.0.0")
+ (description . "Google DeepMind MuJoCo physics & robotics simulation bridged to PyTorch Tensors")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ())
+ (native-so . "build/liblitorch_mujoco.so")
+ (setup-script . "scripts/setup_mujoco.sh"))

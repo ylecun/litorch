@@ -1,5 +1,6 @@
 #include "ffi.hpp"
 #include "eval.hpp"
+#include "torch_hooks.hpp"
 
 #include <cstring>
 #include <cstdlib>
@@ -436,8 +437,35 @@ void register_ffi(EnvObj* env) {
         env->define(name, make_builtin(name, std::move(fn)));
     };
 
+    auto dlopen_with_torch_fallback = [](const char* cpath, int flags, EnvObj* call_env, std::string& err_out) -> void* {
+        void* handle = dlopen(cpath, flags);
+        if (handle) return handle;
+        const char* raw_err = dlerror();
+        std::string first_err = raw_err ? raw_err : "unknown dlopen error";
+        if (cpath && !torch_is_loaded() &&
+            (first_err.find("undefined symbol") != std::string::npos ||
+             first_err.find("Symbol not found") != std::string::npos ||
+             first_err.find("TensorObj") != std::string::npos ||
+             first_err.find("torch") != std::string::npos)) {
+            try {
+                ensure_torch_loaded(call_env);
+                handle = dlopen(cpath, flags);
+                if (handle) return handle;
+                const char* raw_err2 = dlerror();
+                if (raw_err2) {
+                    err_out = raw_err2;
+                    return nullptr;
+                }
+            } catch (...) {
+                // Fall through and report original dlopen error
+            }
+        }
+        err_out = first_err;
+        return nullptr;
+    };
+
     // (ffi-open [path]) — open a shared library, or current process when path is #f / "" / omitted
-    def("ffi-open", [](const std::vector<Val>& args, EnvObj*) -> Val {
+    def("ffi-open", [dlopen_with_torch_fallback](const std::vector<Val>& args, EnvObj* call_env) -> Val {
         if (args.size() > 1) throw LispError("ffi-open: expects 0 or 1 argument");
         std::string path;
         const char* cpath = nullptr;
@@ -449,9 +477,10 @@ void register_ffi(EnvObj* env) {
                 owned = true;
             }
         }
-        void* handle = dlopen(cpath, RTLD_LAZY | RTLD_LOCAL);
+        std::string err;
+        void* handle = dlopen_with_torch_fallback(cpath, RTLD_LAZY | RTLD_LOCAL, call_env, err);
         if (!handle) {
-            throw LispError("ffi-open: failed to open '" + path + "': " + dlerror());
+            throw LispError("ffi-open: failed to open '" + path + "': " + err);
         }
         return Val::adopt(new FFILibObj(handle, path, owned));
     });
@@ -613,14 +642,19 @@ void register_ffi(EnvObj* env) {
     });
 
     // (ffi-load-extension path) — loads a compiled C++ extension .so calling `extern "C" void litorch_init(EnvObj*)`
-    def("ffi-load-extension", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+    def("ffi-load-extension", [dlopen_with_torch_fallback](const std::vector<Val>& args, EnvObj* call_env) -> Val {
         if (args.size() != 1) {
             throw LispError("ffi-load-extension: expects (ffi-load-extension path)");
         }
         std::string path = args[0].as_string()->value();
-        void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (path.find("liblitorch_torch") != std::string::npos) {
+            ensure_torch_loaded(call_env, path);
+            return Val::make_bool(true);
+        }
+        std::string dl_err;
+        void* handle = dlopen_with_torch_fallback(path.c_str(), RTLD_NOW | RTLD_LOCAL, call_env, dl_err);
         if (!handle) {
-            throw LispError("ffi-load-extension: failed to load '" + path + "': " + dlerror());
+            throw LispError("ffi-load-extension: failed to load '" + path + "': " + dl_err);
         }
         using InitFn = void (*)(EnvObj*);
         dlerror();

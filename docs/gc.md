@@ -1,12 +1,12 @@
 # Reference-Counted Garbage Collector & Internals
 
-LiTorch uses an **intrusive reference-counting garbage collector** paired with a **Bacon-Rajan synchronous cycle collector** ([src/gc.hpp](file:///home/yann/Projects/litorch/src/gc.hpp), [src/gc.cpp](file:///home/yann/Projects/litorch/src/gc.cpp)) to deliver **predictable run times** without stop-the-world tracing pauses, while still safely reclaiming cyclic Scheme closures and circular data structures.
+LiTorch uses an **intrusive reference-counting garbage collector** paired with a **Bacon-Rajan synchronous cycle collector** ([src/gc.hpp](../src/gc.hpp), [src/gc.cpp](../src/gc.cpp)) to deliver **predictable run times** without stop-the-world tracing pauses, while still safely reclaiming cyclic Scheme closures and circular data structures.
 
 ---
 
 ## 1. Value Representation (`Val` vs `RcObject`)
 
-Every Lisp value is represented as a **16-byte tagged `Val`** ([src/value.hpp](file:///home/yann/Projects/litorch/src/value.hpp)):
+Every Lisp value is represented as a **16-byte tagged `Val`** ([src/value.hpp](../src/value.hpp)):
 - **Immediates** (`Nil`, `Void`, `Bool`, `Int`, `Float`, `Char`) are stored inline inside `Val` with **zero heap allocation** and **zero refcount traffic**.
 - **Heap objects** inherit from `HeapObject : public RcObject`, carrying an intrusive `int64_t refcount_` (initialized to `1`), Bacon-Rajan color bits, and intrusive doubly-linked purple-buffer pointers.
 - `Val`'s copy/move constructors and destructor automatically call `retain()` and `release()`.
@@ -69,3 +69,8 @@ For latency-critical loops (e.g., real-time control, 60 FPS games, or training l
 (gc-collect-cycles)          ; reclaim any cyclic garbage at a chosen safe point
 (gc-set-auto-cycle! #t)
 ```
+
+<!-- doc-nav -->
+---
+
+← Previous: [C & C++ FFI](ffi.md) · [Documentation Index](README.md) · Next: [Pattern Matching & DL Systems](systems.md) →

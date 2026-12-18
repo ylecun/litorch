@@ -100,7 +100,7 @@ Every contiguous `Tensor` exposes its raw memory via `(t 'data-ptr)` / `(tensor-
 
 Because `litorch` links with `-rdynamic`, native C++ shared libraries loaded via `(ffi-load-extension "path.so")` resolve `litorch::*` and `torch::*` symbols directly.
 
-Include [include/litorch_ffi.hpp](file:///home/yann/Projects/litorch/include/litorch_ffi.hpp) and export `extern "C" void litorch_init(litorch::EnvObj* env)`:
+Include [include/litorch_ffi.hpp](../include/litorch_ffi.hpp) and export `extern "C" void litorch_init(litorch::EnvObj* env)`:
 
 ```cpp
 #include "litorch_ffi.hpp"
@@ -125,7 +125,7 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
 }
 ```
 
-Compile as a shared library (see [examples/core/cpp_ext_sample.cpp](file:///home/yann/Projects/litorch/examples/core/cpp_ext_sample.cpp) and [Makefile](file:///home/yann/Projects/litorch/Makefile)):
+Compile as a shared library (see [examples/core/cpp_ext_sample.cpp](../examples/core/cpp_ext_sample.cpp) and [Makefile](../Makefile)):
 ```bash
 g++ -std=c++17 -O2 -fPIC -shared -Isrc -Iinclude \
     -isystem $TORCH_PREFIX/include -isystem $TORCH_PREFIX/include/torch/csrc/api/include \
@@ -145,7 +145,7 @@ Load from Scheme (always registers bindings into the root global environment):
 
 Loaded automatically at startup, `define-native` transpiles typed Lisp functions (and custom zero-copy PyTorch tensor kernels) directly to C++17, compiles them with `g++ -O3 -march=native -shared` into a content-hashed cache (`build/native_cache/`), and hot-loads them into the live REPL.
 
-- **Lightweight header split**: Scalar/pointer functions include [include/litorch_ffi_core.hpp](file:///home/yann/Projects/litorch/include/litorch_ffi_core.hpp) (no `<torch/torch.h>`, compiling in ~0.1 s); functions referencing `tensor` automatically include [include/litorch_ffi.hpp](file:///home/yann/Projects/litorch/include/litorch_ffi.hpp) and link `libtorch`. Subsequent runs load from cache in < 1 ms.
+- **Lightweight header split**: Scalar/pointer functions include [include/litorch_ffi_core.hpp](../include/litorch_ffi_core.hpp) (no `<torch/torch.h>`, compiling in ~0.1 s); functions referencing `tensor` automatically include [include/litorch_ffi.hpp](../include/litorch_ffi.hpp) and link `libtorch`. Subsequent runs load from cache in < 1 ms.
 - **Supported types**: `int64`, `int32`/`int`, `float64`/`double`, `float32`/`float`, `bool`, `void`, `string`, `pointer`, `f32*`, `f64*`, `i64*`, `i32*`, `tensor`.
 - **Supported forms**: `if`, `cond`, `when`, `unless`, `begin`, `let`, `let*` (with optional typed locals `((acc int64) 0)`), `set!`, `setq`, `while`, `for` (`(for (i start end [step]) ...)`), `return`, `aref`, `aset!`, `tensor-data-f32`/`f64`/`i64`/`i32`, `tensor-numel`, `tensor-size`, `tensor-zeros-f32`/`f64`, standard math (`sin`, `cos`, `exp`, `log`, `sqrt`, `pow`, `min`, `max`, ...), and `(c-inline "raw C++")` (Lush's inline C/C++ escape hatch — Scheme variables `foo-bar` are exposed as `v_foo_bar`; see the full [Inline C/C++ guide in docs/compiler.md](compiler.md#inline-cc-escape-hatch-c-inline)).
 - **Mutually recursive modules**: `(define-native-module ((f ...) ...) ((g ...) ...))` compiles multiple functions into one `.so` with forward prototypes.
@@ -160,3 +160,8 @@ Loaded automatically at startup, `define-native` transpiles typed Lisp functions
     (for (i 0 n)
       (aset! py i (+ (aref py i) (* a (aref px i)))))))
 ```
+
+<!-- doc-nav -->
+---
+
+← Previous: [Compilers & Performance](compiler.md) · [Documentation Index](README.md) · Next: [Reference-Counted GC](gc.md) →

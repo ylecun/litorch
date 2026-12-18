@@ -1,0 +1,6 @@
+((name . "prob")
+ (version . "1.0.0")
+ (description . "Differentiable probabilistic programming: 9 distributions, MAP, SVI, HMC, and Importance Sampling")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

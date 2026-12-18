@@ -136,6 +136,8 @@ public:
     std::vector<SymbolObj*> upvalue_names;
     std::vector<LocalDebugInfo> local_debug;
     std::vector<GlobalCache> global_caches;
+    std::vector<std::string> source_exprs;  // Deduplicated source S-expr strings for execution tracing
+    std::vector<int32_t> pc_to_source;      // Parallel to `code`: index into `source_exprs` (or -1)
 
     uint16_t num_params = 0;
     uint16_t num_locals = 0;
@@ -261,8 +263,9 @@ Val vm_call(VmClosureObj* cl,
             const std::vector<Val>& args,
             InstanceObj* bound_self = nullptr);
 
-// Return human-readable bytecode disassembly of a compiled VmClosureObj.
+// Return human-readable bytecode disassembly of a compiled VmClosureObj or single instruction.
 std::string disassemble_closure(VmClosureObj* cl);
+std::string disassemble_instruction(const ProtoObj* p, size_t pc);
 
 // Return a dict describing the enclosing function/locals during compile-time macro expansion
 // (or #f when not currently expanding a macro inside a compiled function/method).

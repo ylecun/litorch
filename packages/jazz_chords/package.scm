@@ -1,0 +1,6 @@
+((name . "jazz_chords")
+ (version . "1.0.0")
+ (description . "Jazz chord progression modeling, voicings, and accompaniment")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("jazz_composer")))

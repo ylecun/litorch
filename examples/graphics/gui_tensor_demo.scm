@@ -8,7 +8,7 @@
 ;; Or run standalone:
 ;;   ./litorch examples/graphics/gui_tensor_demo.scm --run
 
-(load "lib/gui.scm")
+(import "gui")
 
 (define-class TensorWaveWindow (Window)
   (fields (freq 6.0) (phase 0.0) (animating #t)

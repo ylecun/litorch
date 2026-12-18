@@ -1,0 +1,6 @@
+((name . "dl_opt")
+ (version . "1.0.0")
+ (description . "Homoiconic DL graph optimizer: algebraic/numerical rewrites, DP MatMul, CSE, C++17 fusion & Conv+BN folding")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("sym")))

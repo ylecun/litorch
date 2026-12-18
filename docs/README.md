@@ -1,35 +1,75 @@
 # LiTorch Documentation
 
-**LiTorch** is a C++17 Lisp interpreter and compiler combining Scheme-style lexical scoping, an object/class system, a **two-tier compiler** (an automatic bytecode compiler + direct-threaded stack VM, and a Lush-style C++17 transpiler `define-native`), a simple C/C++ Foreign Function Interface (FFI), a first-class PyTorch (`libtorch`) `Tensor` backend, an interactive Qt 6 GUI toolkit, built-in online documentation (`help`/`doc`/`apropos`), and a deterministic reference-counting garbage collector.
+**LiTorch** is a C++17 Scheme/OOP interpreter and two-tier compiler combining lexical scoping, an object/class system with dot-notation, a direct-threaded bytecode VM, a Lush-style C++17 transpiler (`define-native` & `define-native-autograd`), a C/C++ FFI, a first-class PyTorch (`libtorch`) `Tensor` backend, an interactive Qt 6 GUI toolkit & self-hosted IDE, built-in online documentation (`help`/`doc`/`apropos`), and a deterministic O(1) reference-counting garbage collector.
+
+---
 
 ## Start Here
 
-- **[3-Minute Teaser & Showcase](teaser.md)** — Quick tour of LiTorch's superpowers (or run `./litorch examples/core/teaser.scm`).
-- **[Extensive 16-Chapter Tutorial (Python → PyTorch → LiTorch)](tutorial.md)** — Part I: LiTorch for Python programmers; Part II: LiTorch for PyTorch users (tensors, autograd, `lib/nnlib`, Hugging Face checkpoints, `define-native`/`c-inline`, and homoiconic/live-debugging superpowers); Part III: EBMs, CTP-JEPA, FAISS Associative Memory, GUIs, 3D, and modular audio.
+- **[Friendly Guided Tour (No Lisp or Autograd Needed)](teaser_general.md)** — Gentle walkthrough of Lisp syntax in 60 seconds, tensors, automatic differentiation from scratch, objects/packages, inline C++17 speed, and live interactivity.
+- **[3-Minute Teaser for Python & PyTorch Developers](teaser.md)** — Core design pillars, side-by-side comparison with Python + PyTorch, and 5-second live tour (`./litorch examples/core/teaser.scm`).
+- **[16-Chapter Tutorial (Python → PyTorch → LiTorch)](tutorial.md)** — Part I: LiTorch for Python programmers; Part II: LiTorch for PyTorch users (tensors, autograd, `lib/nnlib`, Hugging Face checkpoints, `define-native`/`c-inline`, homoiconic macros & live debugging); Part III: EBMs, CTP-JEPA, FAISS Associative Memory, GUIs, 3D, and modular audio.
+- **[Examples Catalog (`examples/README.md`)](../examples/README.md)** — 35+ runnable demos organized by domain.
 
-## Manual Chapters
+---
 
-1. **[Language & Standard Library Reference](language.md)** — Syntax, reader, data types, Scheme lexical binding, all special forms, macros, online documentation (`help`, `doc`, `apropos`, `.scm` docstrings), tail-call optimization, and standard builtins/prelude.
-2. **[Python-Style Module & Package System (`lib/pkg.scm` & `lipip`)](packages.md)** — Isolated module namespaces (`(import "nnlib" as 'nn)`, `nn.linear`, `from-import`, `export`, `module-dir`, `reload-module!`) and `pip`-like package manager (`install-package`, `uninstall-package`, `./lipip`).
-3. **[Object / Class System](oop.md)** — `define-class`, `define-method`, inheritance, constructors, `super`, direct field scope & `setq`, callable objects, and introspection.
-3. **[Bytecode Compiler, Stack VM & Lush-Style C Transpiler](compiler.md)** — Automatic bytecode compilation, direct-threaded VM, `disassemble`, `define-native`, `define-native-module`, `c-inline`, zero-copy SIMD PyTorch tensor kernels, `c-source`, caching, and benchmarks.
-4. **[PyTorch Tensor & Deep Learning Reference](tensors.md)** — Tensor creation, OOP method dispatch, indexing, shape ops, math, linear algebra, FFT, `nn` functional layers/losses, autograd, optimizers, and serialization.
-5. **[`lib/nnlib` Neural Network Module Library](nnlib.md)** — Standard composable OOP deep learning modules (`Module`, `Sequential`, `ModuleList`, `Residual`, `Linear`, `Conv1d`/`Conv2D`/`Conv3D`, `LayerNorm`, `RMSNorm`, `BatchNorm`, `GroupNorm`, `MultiHeadAttention`, `CausalSelfAttention`, `MLP`, `SwiGLUMLP`, `TransformerBlock`, `CharTokenizer`/`WordTokenizer`, `LeNet5`, `ResBlock2d`, `GPT`/`GPT2`, `CosineLRScheduler`).
-6. **[Hardware Acceleration Guide (CPU / Intel Arc XPU / OpenVINO NPU)](accelerators.md)** — `torch-config`, `oneDNN`/`MKL` verification, switchable Intel Arc GPU (`USE_XPU=1`) builds, and the optional OpenVINO C++ extension (`make openvino`) for NPU/GPU/CPU inference.
-7. **[C & C++ Foreign Function Interface (FFI)](ffi.md)** — Dynamic `dlopen`/`libffi` calls, variadic C functions, raw memory, Lisp-to-C callbacks, zero-copy tensor pointers, native C++ extensions (`include/litorch_ffi.hpp`), and `define-native` overview.
-8. **[Qt 6 OOP GUI Toolkit & Live REPL](gui.md)** — Non-blocking REPL + GUI event multiplexing, widget/layout classes, 2D vector & PyTorch `Tensor` `Canvas`, `Image`/`Sprite`, `PlotCanvas`, `Timer`, keyboard/mouse input, and game/visualizer examples.
-9. **[3D Graphics Library — Qt 6 + OpenGL 3.3 Core (`lib/gl3d.scm`)](gl3d.md)** — Hardware-accelerated `Scene3D` widget (`QOpenGLWidget`) with mouse Orbit/Pan/Zoom, Blinn-Phong & custom GLSL 3.30 shaders, vectorized procedural meshes, live PyTorch tensor heightfields, Wavefront `.obj` loading, `mat4-*` transforms, and `->tensor`/`save!` capture.
-10. **[OpenCSG Programmatic 3D Solid Modeling (`lib/opencsg.scm`)](opencsg.md)** — Native C++17 OpenCSG 1.8.2 + Qt 6 CAD engine with OpenSCAD-style primitives, linear/rotational extrusions, polar/linear arrays, arbitrarily nested DNF booleans (`csg-union`/`csg-difference`/`csg-intersection`), interactive `CSGViewer`, vectorized PyTorch CSG ray-casting, and watertight Surface-Nets binary STL export.
-11. **[CGAL Exact Computational Geometry & 3D Solid Modeling (`lib/cgal.scm`)](cgal.md)** — Native C++17 CGAL 6.x exact B-Rep geometry kernel (`CGALMesh`, `PMP` corefinement + `Nef_polyhedron_3` booleans, 3D convex hull, exact 3D Minkowski sum, plane clipping, isotropic remeshing, simplification, smoothing, subdivision, hole filling, exact volume/centroid/inertia, AABB-tree SDF/raycast into PyTorch tensors, 2D polygon offsetting, STL/OBJ/OFF/PLY I/O, and `csg->cgal` bridge).
-12. **[MuJoCo Physics & Robotics Interface (`lib/mujoco.scm`)](mujoco.md)** — Native C++17 Google DeepMind MuJoCo interface (`MjModel`, `MjSim`, `MjViewer`) with PyTorch Tensor state/controls/Jacobians/mass matrix/contacts, finite-difference LQR linearization (`transition-fd`), deterministic snapshots, and Qt 6 + OpenGL 3D visualization.
-13. **[Tensor Image Processing Library (`lib/image.scm`)](image.md)** — PyTorch-tensor-backed image I/O, color spaces, tone/histograms/Otsu/equalization, differentiable warping (`rotate`, `affine`, `warp-perspective`), convolution, bilateral/median denoising, Sobel/Canny/Harris, morphology, 2D FFT filtering, and SSIM/PSNR metrics.
-14. **[V4L2 Live Camera & FFmpeg Video I/O (`lib/video.scm`)](video.md)** — Low-latency Linux V4L2 camera capture (`Camera`, NV12/YUYV/UYVY/MJPG/RGB24, hardware controls) and native FFmpeg video file/stream decoding & encoding (`VideoReader`, `VideoWriter`) directly to/from PyTorch Tensors (`[H, W, 3]` / `[T, 3, H, W]`).
-12. **[Audio & Speech DSP Library (`lib/audio.scm`)](audio.md)** — Binary WAV I/O, FIR/IIR/RBJ biquads, STFT/ISTFT, Mel/MFCC, Time-Domain Constant-Q Transform (`nn-conv1d`), Real/Power/Complex Cepstrum, Levinson-Durbin LPC & formants, YIN pitch tracking, TD-PSOLA, Phase Vocoder, pitch shifting, and effects.
-13. **[Linux Music Systems Interface (`lib/music.scm`)](music.md)** — Low-latency PipeWire/ALSA PCM audio streaming (`AudioOut`/`AudioIn`), ALSA Sequencer MIDI (`MidiPort`/`MidiOut`/`MidiIn`, patchable in `qpwgraph`/`aconnect`), music theory helpers, and real-time `PolySynth`.
-14. **[Differentiable Eurorack Modular Synthesizer (`lib/modular.scm`)](modular.md)** — Composable, end-to-end differentiable Eurorack `Rack` patchbay & 24 audio/CV modules (`VCO`, `SuperSaw`, `NoiseGen`, `KarplusStrong`, `RingMod`, `Wavefolder`, `SVF`, `LadderFilter`, `ADSR`, `SlewLimiter`, `Quantizer`, `SampleAndHold`, `Clock`, `StepSequencer`, `MidiToCV`, `DelayFX`, `ChorusFX`, `ReverbFX`) powered by custom C++17 `define-native-autograd` BPTT kernels.
-15. **[Neural Music Systems (`lib/neural_synth.scm` & `lib/jazz_composer.scm`)](neural_music.md)** — Causal À Trous ConvNet Neural Synthesizer (pitch/phase sin-cos waves, timbre embeddings, breath/expression, power-of-two onset PE) + Bebop/Hardbop Piano-Roll Jazz Composer (`JazzPianoRollPredictor`) with Meta Hybrid Demucs + CQT/YIN & MIDI extractor (`scripts/extract_jazz_pianoroll.py`).
-16. **[Remote Interpreters & Parallel RPC (`lib/remote.scm`)](remote.md)** — Lush-style `RemoteLiTorch` and `WorkerPool` over local pipes, SSH, and TCP (`--worker`, `--serve`) with bit-exact binary PyTorch `Tensor` serialization and async RPC.
-17. **[Reference-Counted Garbage Collector & Internals](gc.md)** — Tagged `Val` layout, immediate O(1) reclamation, iterative free worklist, Bacon-Rajan cycle collection, profiling, and C++ architecture.
+## Part A — Core Language, Runtime & Standard Library (`lib/`)
+
+Core runtime subsystems and standard libraries shipping directly in `lib/`.
+
+### Core Language, Compiler & Runtime
+1. **[Language & Standard Library Reference](language.md)** — Syntax, reader, data types, Scheme lexical binding, all special forms, macros, `{infix}` math (`lib/infix.scm`), pretty-printer (`lib/pretty.scm`), online documentation (`lib/docs.scm`), tail-call optimization, and standard builtins/prelude (`lib/prelude.scm`).
+2. **[Object / Class System](oop.md)** — `define-class`, `define-method`, dot-notation (`obj.method`), single inheritance, constructors, `super`, direct field scope & `setq`, callable objects, and introspection.
+3. **[Python-Style Module & Package System (`lib/pkg.scm` & `./lipip`)](packages.md)** — Isolated module namespaces (`(import "nnlib" as 'nn)`, `nn.Linear`, `from-import`, `export`, `module-dir`, `reload-module!`), core `lib/` vs. bundled `packages/`, and the `lipip` package manager.
+4. **[Bytecode Compiler, Stack VM & Lush-Style C++17 Transpiler (`lib/compiler.scm`)](compiler.md)** — Automatic bytecode compilation, direct-threaded VM, `disassemble`, `define-native`, `define-native-module`, `define-native-autograd`, `c-inline`, zero-copy SIMD PyTorch tensor kernels, `c-source`, caching, and benchmarks.
+5. **[C & C++ Foreign Function Interface (FFI)](ffi.md)** — Dynamic `dlopen`/`libffi` calls, variadic C functions, raw memory, Lisp-to-C callbacks, zero-copy tensor pointers, and native C++ extensions (`include/litorch_ffi.hpp`).
+6. **[Reference-Counted Garbage Collector & Internals](gc.md)** — Tagged `Val` layout, immediate O(1) reclamation, iterative free worklist, Bacon-Rajan cycle collection, profiling, and C++ architecture.
+7. **[Pattern Matching & Deep Learning Systems (`lib/match.scm`, `lib/data.scm`, `lib/profile.scm`)](systems.md)** — Algebraic `match` (including tensor shape/dtype patterns), zero-GIL multi-threaded C++17 `PrefetchDataLoader`, mixed-precision `with-autocast`, OpenMP `parallel-for`, `WorkerPool` collectives, and VM/model/memory profiling.
+
+### Standard Libraries (`lib/`)
+8. **[PyTorch Tensor & Deep Learning Reference](tensors.md)** — Tensor creation, OOP method dispatch, `[slice]` indexing, shape ops, math, linear algebra, FFT, `nn` functional layers/losses, autograd, optimizers, and serialization.
+9. **[`lib/nnlib` Neural Network Module Library](nnlib.md)** — Composable OOP deep learning modules (`Module`, `Sequential`, `ModuleList`, `Residual`, `Linear`, `Conv1d`/`Conv2D`/`Conv3D`, `LayerNorm`, `RMSNorm`, `BatchNorm`, `GroupNorm`, `MultiHeadAttention`, `CausalSelfAttention`, `SwiGLUMLP`, `TransformerBlock`, `LeNet5`, `ResNet`, `ConvNeXt`, `ViT`, `GPT`/`GPT2`, `EBM`, `CTPJEPA`, `AssociativeMemory`, Hugging Face `.safetensors` Hub, `Trainer`).
+10. **[Numerical Optimization Library (`lib/optim.scm`)](optim.md)** — Strong-Wolfe line search, Polak-Ribière / Fletcher-Reeves / Hager-Zhang Conjugate Gradient, BFGS, L-BFGS, Newton-CG, and Nelder-Mead on arbitrary PyTorch autograd objectives or `Module`s.
+11. **[Hardware Acceleration & OpenVINO (`lib/openvino.scm`)](accelerators.md)** — `torch-config`, `oneDNN`/`MKL`, switchable Intel Arc GPU (`USE_XPU=1`) builds, Apple Silicon **MPS**, CUDA, and the optional OpenVINO C++ extension (`make openvino`) for NPU/GPU/CPU inference.
+12. **[Tensor Image Processing Library (`lib/image.scm`)](image.md)** — PyTorch-tensor-backed image I/O, color spaces, tone/histograms/Otsu/equalization, differentiable warping (`rotate`, `affine`, `warp-perspective`), convolution, bilateral/median denoising, Sobel/Canny/Harris, morphology, 2D FFT filtering, and SSIM/PSNR metrics.
+13. **[Live Camera (V4L2 / AVFoundation) & FFmpeg Video I/O (`lib/video.scm`)](video.md)** — Low-latency Linux V4L2 and macOS AVFoundation camera capture (`Camera`, hardware controls) plus native FFmpeg video file/stream decoding & encoding (`VideoReader`, `VideoWriter`) directly to/from PyTorch Tensors (`[H, W, 3]` / `[T, 3, H, W]`).
+14. **[Audio & Speech DSP Library (`lib/audio.scm`)](audio.md)** — Binary WAV I/O, FIR/IIR/RBJ biquads, STFT/ISTFT, Mel/MFCC, Time-Domain Constant-Q Transform (`nn-conv1d`), Real/Power/Complex Cepstrum, Levinson-Durbin LPC & formants, YIN pitch tracking, TD-PSOLA, Phase Vocoder, pitch shifting, and effects.
+15. **[Remote Interpreters & Parallel RPC (`lib/remote.scm`)](remote.md)** — Lush-style `RemoteLiTorch` and `WorkerPool` over local pipes, SSH, and TCP (`--worker`, `--serve`) with bit-exact binary PyTorch `Tensor` serialization, async RPC, and collective ops (`all-reduce`, `broadcast`).
+
+---
+
+## Part B — Bundled Packages (`packages/`, managed via `./lipip`)
+
+Self-contained optional packages organized under `packages/` with `package.scm` manifests and registered in [`packages/registry.scm`](../packages/registry.scm). Every bundled package is immediately importable (`(import "<name>")` or `(import "<name>" as 'alias)`) and manageable via `./lipip`.
+
+### Homoiconic DL Compiler, Symbolic AI, Reasoning & World Models
+16. **[Homoiconic Deep Learning Compiler Suite (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`)](dl_compiler.md)** — Algebraic/numerical DL graph rewrites, optimal DP MatMul parenthesization, CSE, automatic C++17 autograd kernel fusion (`define-optimized`), `Conv2d+BatchNorm2d` folding, Z3 static symbolic shape verification & backwards shape synthesis (`verify-model-shapes`, `solve-valid-input-shape`), and source-to-source Reverse/Forward AD compiled to zero-tape OpenMP C++17 kernels (`define-native-vjp`, `define-native-jvp`).
+17. **[Symbolic Codegen, Control/MPC, PPL & Z3 SMT (`packages/sym`, `packages/control`, `packages/prob`, `packages/z3`)](advanced_libraries.md)** — Symbolic algebra & differentiation → fused C++17 autograd kernels (`packages/sym`), CEM/MPPI/iLQR/Shooting MPC (`packages/control`), differentiable PPL with SVI & HMC (`packages/prob`), and Microsoft Z3 SMT solver dynamic FFI bridge (`packages/z3`).
+18. **[GOFAI Symbolic & Neuro-Symbolic Inference Engine (`packages/gofai`)](gofai.md)** — Robinson unification with occurs-check, Prolog backward chaining with proof trees, MYCIN forward chaining & differentiable PyTorch soft-logic, AC-3/MRV CSP solver, STRIPS A\* planner, and Minsky Frames.
+19. **[Lean 4 Bridge & Proof World Model (`packages/lean`, `packages/proof_world_model`)](lean.md)** — Persistent Lean 4.x tactic JSON-RPC server (`build/lean_tactic_server`), O(1) branching proof states, CWM-style JSONL proof-trace recording, Best-First proof search, and JEPA Action-Conditioned `ProofWorldModel`.
+20. **[Execution Tracing for Code World Models (`packages/trace`)](tracing.md)** — Zero-overhead C++ VM execution tracer (`trace-run`) recording `(state_t, instruction, state_t1, delta)` JSONL/S-expr trajectories with call stacks, locals, OOP fields, and PyTorch tensor summaries.
+21. **[DWIM Code Synthesis & Bidirectional PyTorch ↔ LiTorch Translators (`packages/dwim`, `packages/translate`, `packages/py_compat`)](translators.md)** — Compile-time natural-language code synthesis via Antigravity (`dwim`/`define-dwim`, `agy login` setup, custom backends), plus 100% local offline PyTorch ↔ LiTorch AST transpilers (`scripts/torch2litorch.py`, `scripts/litorch2torch`), `torch.fx` + `.safetensors` exporter, and in-REPL `(torch->litorch ...)` / `(litorch->torch ...)` / `(eval-pytorch ...)`.
+
+### Vector Search
+22. **[Meta FAISS Vector Similarity Search & Clustering (`packages/faiss`)](faiss.md)** — Native C++17 FAISS indexes (`Flat`, `IVF`, `SQ8`, `PQ`, `HNSW`), K-Means clustering, GPU/CPU search, and integration with `AssociativeMemory`.
+
+### IDE, GUI
+23. **[LiTorch IDE (`packages/ide`)](ide.md)** — Self-hosted split-pane Qt 6 IDE written in LiTorch with Lisp syntax highlighting, live paren matching, **Emacs / Standard / Vim** editing modes, live stdout-capturing REPL, font/theme/color Preferences panel, Object Inspector, and PyTorch/NL Translator window (`./scripts/litorch-ide`).
+24. **[Qt 6 OOP GUI Toolkit & Live REPL (`packages/gui`)](gui.md)** — Non-blocking REPL + GUI event multiplexing, widget/layout classes, `CodeEditor`/`Splitter`, 2D vector & PyTorch `Tensor` `Canvas`, `Image`/`Sprite`, `PlotCanvas`, `Timer`, keyboard/mouse input, and game/visualizer examples.
+
+### 3D Graphics & CAD
+25. **[3D Graphics Library — Qt 6 + OpenGL 3.3 Core (`packages/gl3d`)](gl3d.md)** — Hardware-accelerated `Scene3D` widget (`QOpenGLWidget`) with mouse Orbit/Pan/Zoom, Blinn-Phong & custom GLSL 3.30 shaders, vectorized procedural meshes, live PyTorch tensor heightfields, Wavefront `.obj` loading, `mat4-*` transforms, and `->tensor`/`save!` capture.
+26. **[OpenCSG Programmatic 3D Solid Modeling (`packages/opencsg`)](opencsg.md)** — Native C++17 OpenCSG 1.8.2 + Qt 6 CAD engine with OpenSCAD-style primitives, linear/rotational extrusions, polar/linear arrays, arbitrarily nested DNF booleans (`csg-union`/`csg-difference`/`csg-intersection`), interactive `CSGViewer`, vectorized PyTorch CSG ray-casting, and watertight Surface-Nets binary STL export.
+27. **[CGAL Exact Computational Geometry & B-Rep Solid Modeling (`packages/cgal`)](cgal.md)** — Native C++17 CGAL 6.x exact B-Rep geometry kernel (`CGALMesh`, `PMP` corefinement + `Nef_polyhedron_3` booleans, 3D convex hull, exact 3D Minkowski sum, plane clipping, isotropic remeshing, simplification, smoothing, subdivision, hole filling, exact volume/centroid/inertia, AABB-tree SDF/raycast into PyTorch tensors, 2D polygon offsetting, STL/OBJ/OFF/PLY I/O, and `csg->cgal` bridge).
+
+### Simulation, Robotics, and Game Engines
+28. **[MuJoCo Physics & Robotics Interface (`packages/mujoco`)](mujoco.md)** — Native C++17 Google DeepMind MuJoCo interface (`MjModel`, `MjSim`, `MjViewer`) with PyTorch Tensor state/controls/Jacobians/mass matrix/contacts, finite-difference LQR linearization (`transition-fd`), deterministic snapshots, and Qt 6 + OpenGL 3D visualization.
+29. **[raylib 5.5 Game Engine & PyTorch Tensor Bridge (`packages/raylib`)](raylib.md)** — Native C++17 raylib 5.5 hardware 2D/3D rendering, GLSL shaders, procedural meshes/heightfields, audio, input, and zero-copy RenderTexture ↔ PyTorch Tensor bridges.
+
+### Real-Time Music, Synthesizers & Neural Music
+30. **[Real-Time Music Systems Interface (`packages/music`)](music.md)** — Low-latency PipeWire/ALSA (Linux) & CoreAudio/CoreMIDI (macOS) PCM audio streaming (`AudioOut`/`AudioIn`), MIDI (`MidiPort`/`MidiOut`/`MidiIn`), music theory helpers, and real-time `PolySynth`.
+31. **[Differentiable Eurorack Modular Synthesizer (`packages/modular`, `packages/eurorack_gui`, `packages/analog_synth`)](modular.md)** — Composable, end-to-end differentiable Eurorack `Rack` patchbay & 26 audio/CV modules powered by custom C++17 `define-native-autograd` BPTT kernels, plus the VCS3/MatrixBrute pin-matrix studio GUI and polyphonic analog synth.
+32. **[Neural Music Systems (`packages/neural_synth`, `packages/jazz_composer`, `packages/jazz_chords`)](neural_music.md)** — Causal À Trous ConvNet Neural Synthesizer (`NeuralSynth`), Bebop/Hardbop Piano-Roll Jazz Composer (`JazzPianoRollPredictor`) + Meta Hybrid Demucs extractor, and the 2,614-song Jazz Chord Progressions Corpus & Transformer (`JazzChordsDataset`, `JazzChordPredictor`).
 
 ---
 
@@ -38,36 +78,61 @@
 ### Prerequisites
 - C++17 compiler (`g++` or `clang++`)
 - `libtorch` (PyTorch C++ distribution, C++11 ABI)
-- `libffi` (`ffi.h`, `libffi.so`)
-- GNU `readline` (`readline/readline.h`, `libreadline.so`)
-- Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`) for the optional `build/liblitorch_qt.so` GUI extension
+- `libffi` (`ffi.h`, `libffi.so` / `libffi.dylib`)
+- GNU `readline` (`readline/readline.h`, `libreadline.so` / `libreadline.dylib`)
+- Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`) for the optional `build/liblitorch_qt.so` GUI & IDE extension
 
-### Make Targets
+### Building on Linux
 
 ```bash
-# Build litorch, sample C++ FFI extension, and Qt 6 GUI extension
+# Default build: litorch, sample C++ FFI ext, Qt 6 GUI/GL3D, music, data loader
 make -j$(nproc)
 
 # Override prefix if libtorch/libffi/readline/Qt6 live elsewhere
 make -j$(nproc) TORCH_PREFIX=/path/to/prefix
 
-# Build only the sample C++ FFI extension or Qt 6 GUI extension
-make ext
-make gui
-
-# Build optional OpenVINO extension (for Intel NPU / Arc GPU / CPU inference)
-make openvino
-
-# Build with switchable Intel Arc GPU (XPU) or force CPU-only
+# Switchable Intel Arc GPU (XPU) or pure CPU-only build
 make -j$(nproc) USE_XPU=1
 make -j$(nproc) USE_XPU=0
 
-# Run all automated test suites (8 core suites + optional OpenVINO suite if built)
+# Optional native SDK extensions (each has a helper script in scripts/)
+make openvino   # Intel OpenVINO NPU/GPU/CPU inference (scripts/setup_intel_accel.sh)
+make video      # V4L2 camera + FFmpeg video I/O (scripts/setup_ffmpeg.sh)
+make faiss      # Meta FAISS vector search (scripts/setup_faiss.sh)
+make mujoco     # Google DeepMind MuJoCo robotics (scripts/setup_mujoco.sh)
+make raylib     # raylib 5.5 game engine (scripts/setup_raylib.sh)
+make opencsg    # OpenCSG 1.8.2 solid modeling (scripts/setup_opencsg.sh)
+make cgal       # CGAL 6.x exact B-Rep CAD (scripts/setup_cgal.sh)
+
+# Run automated test suites (53 suites total; skips optional native SDKs if not built)
 make test
 
 # Clean build artifacts
 make clean
 ```
+
+### Building on macOS (Apple Silicon & Intel)
+
+LiTorch supports macOS natively (Apple Clang + Homebrew + PyTorch `libtorch`, including Apple Silicon **MPS** GPU acceleration, Qt 6 GUI/IDE, CoreAudio/CoreMIDI music, and AVFoundation camera + FFmpeg video):
+
+```bash
+# 1. Install Xcode Command Line Tools (if not already installed)
+xcode-select --install
+
+# 2. Automated setup & build (installs Homebrew deps + PyTorch if needed)
+bash scripts/setup_macos.sh
+
+# --- Or build manually ---
+brew install libffi readline qt@6 ffmpeg pkg-config
+pip install torch
+make -j$(sysctl -n hw.ncpu)
+```
+
+> **macOS notes:**
+> - `Makefile` automatically detects `Darwin`, switches to `clang++`, resolves Homebrew GNU `readline` (required over macOS `libedit`), `libffi`, `qt@6`, `ffmpeg`, and `TORCH_PREFIX` from `python3 -c 'import torch; ...'`.
+> - `packages/music` automatically detects `(os-platform)` = `'macos` and loads the CoreAudio/CoreMIDI backend (`build/liblitorch_music_macos.so`).
+> - `lib/video.scm` automatically detects `(os-platform)` = `'macos` and loads the AVFoundation camera + FFmpeg backend (`build/liblitorch_video_macos.so`).
+> - Apple Silicon GPUs can be checked via `(torch-mps-available?)` / `(torch-devices)` and targeted with `(t 'to 'mps)` (see [Hardware Acceleration Guide](accelerators.md#5-apple-silicon-gpu-mps-on-macos)).
 
 A portable `CMakeLists.txt` is also provided for CMake-based builds.
 
@@ -80,6 +145,8 @@ Usage: ./litorch [options] [file.scm [args...]]
 Options:
   -e <expr>       Evaluate Scheme expression(s) and exit
   --no-prelude    Skip loading lib/prelude.scm
+  --worker        Run as a binary RPC child worker (used by RemoteLiTorch)
+  --serve [port]  Start a binary RPC TCP server
   -h, --help      Show help message
 ```
 
@@ -94,62 +161,67 @@ Running `./litorch` on a TTY launches an interactive multiline REPL backed by **
 - **Emacs editing**: `C-a` / `C-e` (start/end of line), `M-b` / `M-f` (word left/right), `C-k` / `C-y` (kill/yank), `C-r` (reverse history search), `Up`/`Down` history navigation.
 - **Persistent history**: saved automatically to `~/.litorch_history`.
 - **Tab completion**: completes all special forms and every symbol currently defined in the global environment (including dynamically loaded FFI/GUI functions and user `define`s).
-- **Multiline balancing**: automatically continues with `.......> ` until all `(...)`, `[...]`, strings, and `#| ... |#` comments are closed.
+- **Multiline balancing**: automatically continues with `.......> ` until all `(...)`, `[...]`, `{...}`, strings, and `#| ... |#` comments are closed.
 - **REPL meta-commands & Interactive Debugger**:
   - `:help` or `:h` or `(help)` — open online help
-  - `:p <obj>` / `(pretty obj)` — pretty-print any object (shows indented source code & metadata for functions, macros, classes; fields for instances; stats & values for tensors)
+  - `:p <obj>` / `(pretty obj)` — pretty-print any object (shows indented source code & metadata for functions, macros, classes, modules; fields for instances; stats & values for tensors)
   - **Extensible Lisp `:cmd` macros**: any `:`-prefixed macro or procedure defined in Lisp (e.g. `(define-macro (:time expr) ...)`) can be invoked at `litorch>` or `break[N]>` without outer parentheses (`:time (fibo 30)`)
   - `(help symb)` / `(help Class method)` / `(apropos "keyword")` — inspect inline docs from `.scm` files and built-ins
   - `(break [msg ...])` or **`Ctrl-C`** during execution — pause execution and enter an interactive `break[N]>` REPL inside the exact current lexical context (with `:locals`, `:bt`, `:up`/`:down`/`:frame`, live `set!`/`setq` write-back, `:c`/`(continue [val])`, and `:abort`)
   - `:gc` — print current `(gc-stats)`
   - `:quit` or `:q` or `Ctrl-D` — exit cleanly
-- **Loading files at runtime**:
+- **Loading files & importing modules at runtime**:
   ```scheme
+  litorch> (import "nnlib" as 'nn)
   litorch> (load "examples/neural/mlp_xor.scm")
   ```
-- **Live GUI multiplexing**: when `lib/gui.scm` is loaded, Readline polls `stdin` while pumping Qt 6 events every 10 ms—so GUI windows remain fully interactive while you continue typing in the REPL.
+- **Live GUI multiplexing**: when `packages/gui` is imported, Readline polls `stdin` while pumping Qt 6 events every 10 ms—so GUI windows remain fully interactive while you continue typing in the REPL.
 
 ### Running Inside Emacs
 To use LiTorch as an inferior Scheme process in Emacs (`M-x run-scheme`):
 ```elisp
-(setq scheme-program-name "/home/yann/Projects/litorch/litorch")
+(setq scheme-program-name "/path/to/litorch/litorch")
 ```
 
 ---
 
 ## Repository Layout
 
+### C++17 Runtime & Native Extensions (`src/`, `include/`)
+
 | Path | Description |
 |---|---|
 | `src/gc.{hpp,cpp}` | Intrusive reference-counting GC + Bacon-Rajan cycle collector |
-| `src/value.{hpp,cpp}` | Tagged `Val` and all `HeapObject` subclasses (`Cons`, `Env`, `Closure`, `Proto`, `VmClosure`, `Box`, `Class`, `Instance`, `Super`, etc.) |
-| `src/reader.{hpp,cpp}` | S-expression lexer/parser and REPL parenthesis balancer |
+| `src/value.{hpp,cpp}` | Tagged `Val` and all `HeapObject` subclasses (`Cons`, `Env`, `Closure`, `Proto`, `VmClosure`, `Box`, `Class`, `Instance`, `Super`, `Module`, etc.) |
+| `src/reader.{hpp,cpp}` | S-expression lexer/parser (`[...]`, `{...}`, dot-notation) and REPL parenthesis balancer |
 | `src/eval.{hpp,cpp}` | Scheme lexical evaluator with trampoline TCO, macros, OOP dispatch, online `(help)`/`(doc)`, and REPL event hook |
-| `src/vm.{hpp,cpp}` | Bytecode compiler, direct-threaded stack VM, fused local superinstructions, named-`let` jump loops, and `disassemble` |
-| `src/builtins.{hpp,cpp}` | Core Scheme primitives, OOP builtins, GC introspection, `set-doc!`/`apropos`, `disassemble`, and OS/hash helpers |
+| `src/vm.{hpp,cpp}` | Bytecode compiler, direct-threaded stack VM, fused local superinstructions, named-`let` jump loops, profiler hooks, and `disassemble` |
+| `src/trace.{hpp,cpp}` | Zero-overhead C++ VM execution tracer producing CWM JSONL/S-expr state trajectories |
+| `src/debug.{hpp,cpp}` | Interactive `(break)` / `Ctrl-C` lexical debugger (`:locals`, `:bt`, `:up`/`:down`, `:c`) |
+| `src/builtins.{hpp,cpp}` | Core Scheme primitives, OOP builtins, GC introspection, `set-doc!`/`apropos`, `disassemble`, `os-platform`, and OS/hash helpers |
 | `src/ffi.{hpp,cpp}` | Dynamic C FFI (`dlopen`/`libffi`, callbacks) and C++ extension loader |
-| `src/tensor.{hpp,cpp}` | `TensorObj`, `OptimizerObj`, and full `libtorch` backend interface |
+| `src/tensor.{hpp,cpp}` | `TensorObj`, `OptimizerObj`, AMP autocast, and full `libtorch` backend interface (CPU/XPU/CUDA/MPS) |
 | `src/remote.{hpp,cpp}` | Binary RPC wire protocol, local/SSH/TCP transports, `--worker` & `--serve` modes |
-| `src/gui_qt.cpp` | Qt 6 C++ GUI extension (`build/liblitorch_qt.so`) |
-| `src/gl3d_qt.cpp` | Qt 6 OpenGL 3.3 Core 3D rendering extension (`build/liblitorch_gl3d.so`) |
-| `src/openvino_ext.cpp` | Optional OpenVINO C++17 inference extension (`build/liblitorch_ov.so`) for NPU/GPU/CPU |
-| `src/main.cpp` | CLI driver (`--worker`, `--serve`), and GNU Readline interactive REPL |
-| `include/litorch_ffi_core.hpp` | Lightweight zero-torch C++ FFI header used by pure-C++ `define-native` modules |
-| `include/litorch_ffi.hpp` | Full single-header C++ FFI (including `torch::Tensor`) for native `.so` extensions |
-| `lib/prelude.scm` | Standard Scheme prelude (`load` search path, `libload`/`import`, `cadr`, `iota`, `zip`, `no-grad`, assertions) |
-| `lib/docs.scm` | Built-in online documentation registry powering `(help)` and `(apropos)` |
-| `lib/compiler.scm` | Lush-style C++17 transpiler (`define-native`, `define-native-module`, `c-inline`, `c-source`) |
-| `lib/dwim.scm` | Antigravity-powered `dwim` / `define-dwim` natural-language code synthesis with disk cache |
-| `lib/pretty.scm` | Universal pretty-printer (`pretty`, `pprint`, `pretty-string`, `pretty-code`, `:p`) |
-| `lib/infix.scm` | Infix math & PyTorch macro (`infix`, `infix-expand`, `{...}` curly-brace reader sugar) |
-| `lib/gui.scm` | Scheme OOP GUI class library (`Window`, `VBox`, `Canvas`, `Image`/`Sprite`, `PlotCanvas`, `Timer`, ...) |
-| `lib/gl3d.scm` | Hardware-accelerated Qt 6 + OpenGL 3.3 Core 3D library (`Scene3D`, procedural meshes, `mesh-surface`, `.obj`, `mat4-*`) |
-| `lib/image.scm` | Comprehensive PyTorch-tensor image processing library (color, filters, edges, warping, morphology, FFT, SSIM) |
-| `lib/audio.scm` | Audio & speech DSP library (WAV I/O, FIR/IIR/biquads, STFT, Time-Domain CQT, Cepstrum, LPC, YIN, TD-PSOLA, pitch shift) |
-| `lib/music.scm` | Linux real-time audio & MIDI interface (`AudioOut`, `AudioIn`, `MidiPort`/`MidiOut`/`MidiIn`, `PolySynth`, scales/chords) |
-| `lib/remote.scm` | Lush-style remote interpreter & parallel worker pool (`RemoteLiTorch`, `WorkerPool`) |
-| `lib/nnlib/` | Standard deep learning module library (`Module`, `Sequential`, `Conv1d/2D/3D`, `TransformerBlock`, `GPT`, `LeNet5`, ...) |
-| `lib/openvino.scm` | Optional Scheme OOP wrapper (`OVModel`, `ov-info`, `ov-best-device`) for OpenVINO NPU/GPU/CPU |
-| `scripts/setup_intel_accel.sh` | Optional helper script to install/build PyTorch XPU and OpenVINO C++ SDK |
-| `examples/` | Categorized demos: `core/`, `neural/`, `control/`, `algorithms/`, `graphics/`, `audio/`, `games/`, and shared sprite `assets/` (see [`examples/README.md`](../examples/README.md)) |
-| `tests/` | `test_scheme.scm`, `test_oop.scm`, `test_help.scm`, `test_gc.scm`, `test_ffi.scm`, `test_tensor.scm`, `test_infix.scm`, `test_nnlib.scm`, `test_ebm.scm`, `test_native.scm`, `test_break.scm`, `test_dwim.scm`, `test_pretty.scm`, `test_remote.scm`, `test_gui.scm`, `test_image.scm`, `test_audio.scm`, `test_openvino.scm` |
+| `src/dataloader_ext.cpp` | Zero-GIL multi-threaded C++17 `PrefetchDataLoader` extension |
+| `src/gui_qt.cpp`, `src/gl3d_qt.cpp` | Qt 6 GUI & OpenGL 3.3 Core 3D rendering extensions (`liblitorch_qt.so`, `liblitorch_gl3d.so`) |
+| `src/opencsg_ext.cpp`, `src/cgal_ext.cpp` | OpenCSG 1.8.2 & CGAL 6.x B-Rep solid modeling extensions |
+| `src/raylib_ext.cpp`, `src/mujoco_ext.cpp`, `src/faiss_ext.cpp` | Optional raylib 5.5, MuJoCo robotics, and Meta FAISS extensions |
+| `src/music_linux.cpp`, `src/music_macos.cpp` | Real-time PipeWire/ALSA (Linux) and CoreAudio/CoreMIDI (macOS) audio & MIDI extensions |
+| `src/video_ext.cpp`, `src/video_macos.mm` | V4L2 (Linux) / AVFoundation (macOS) camera capture & FFmpeg video I/O extensions |
+| `src/openvino_ext.cpp` | Optional OpenVINO C++17 inference extension (`liblitorch_ov.so`) for NPU/GPU/CPU |
+| `src/main.cpp`, `src/platform.hpp` | CLI driver (`--worker`, `--serve`), platform detection, and GNU Readline REPL |
+| `include/litorch_ffi_core.hpp`, `include/litorch_ffi.hpp` | Single-header C++ FFI (lightweight pure-C++ and full `torch::Tensor` headers) |
+
+### Core Libraries (`lib/`), Bundled Packages (`packages/`), Scripts, Examples & Tests
+
+| Path | Description |
+|---|---|
+| `lib/prelude.scm`, `lib/docs.scm`, `lib/pkg.scm` | Standard prelude, built-in online `(help)` registry, and Python-style module & `lipip` package manager |
+| `lib/compiler.scm`, `lib/match.scm`, `lib/infix.scm`, `lib/pretty.scm` | Lush-style C++17 transpiler, algebraic pattern matching, `{infix}` math, and `:p` pretty-printer |
+| `lib/nnlib/` | Standard OOP deep learning library (layers, Vision, GPT, EBMs, CTP-JEPA, `AssociativeMemory`, HF Hub, `Trainer`) |
+| `lib/optim.scm`, `lib/data.scm`, `lib/profile.scm`, `lib/remote.scm` | Second-order optimizers, C++ `PrefetchDataLoader`, VM/model profiler, and `RemoteLiTorch`/`WorkerPool` RPC |
+| `lib/image.scm`, `lib/audio.scm`, `lib/video.scm`, `lib/openvino.scm` | Tensor image processing, audio/speech DSP, camera & FFmpeg video I/O, and OpenVINO NPU/GPU wrapper |
+| `packages/` + `packages/registry.scm` | 30 self-contained bundled packages (`gui`, `ide`, `gl3d`, `opencsg`, `cgal`, `raylib`, `mujoco`, `faiss`, `music`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`, `control`, `sym`, `prob`, `z3`, `gofai`, `lean`, `proof_world_model`, `dl_opt`, `shape_verify`, `ad_compile`, `dwim`, `translate`, `py_compat`, `trace`, `vecmath`) |
+| `scripts/` + `./lipip` | Package CLI (`lipip`), IDE launcher (`litorch-ide`), PyTorch ↔ LiTorch translators (`torch2litorch.py`, `fx2litorch.py`, `litorch2torch`), Lean 4 tactic server, dataset extractors, and SDK setup helpers (`setup_*.sh`) |
+| `examples/` | 35+ categorized demos under `core/`, `neural/`, `control/`, `algorithms/`, `graphics/`, `audio/`, `games/` (see [`examples/README.md`](../examples/README.md)) |
+| `tests/` | 53 automated test suites (`test_*.scm`) covering language, OOP, packages, GC, FFI, tensors, compiler, DL optimizer, Z3 shape verifier, AD compiler, GOFAI, Lean 4, tracing, translators, GUI/IDE, 3D/CAD, robotics, video, and audio/music |

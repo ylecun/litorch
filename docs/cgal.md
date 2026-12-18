@@ -1,6 +1,6 @@
-# CGAL Exact Computational Geometry & 3D Solid Modeling (`lib/cgal.scm`)
+# CGAL Exact Computational Geometry & 3D Solid Modeling (`packages/cgal`)
 
-LiTorch includes a native C++17 **CGAL 6.x** extension (`src/cgal_ext.cpp` → `build/liblitorch_cgal.so`) paired with an OOP & functional exact solid modeling library (`lib/cgal.scm`). Whereas [`lib/opencsg.scm`](opencsg.md) provides instant image-space CSG preview, **`lib/cgal.scm`** computes **exact, watertight, sharp-edged Boundary-Representation (B-Rep) triangle meshes**—including 3D Minkowski sums, 3D convex hulls, exact mass/inertia properties, AABB-tree Signed Distance Fields (SDF), mesh processing, and seamless `csg->cgal` / `mesh.->csg` interoperability with OpenCSG.
+LiTorch includes a native C++17 **CGAL 6.x** extension (`src/cgal_ext.cpp` → `build/liblitorch_cgal.so`) paired with an OOP & functional exact solid modeling library (`packages/cgal`). Whereas [`packages/opencsg`](opencsg.md) provides instant image-space CSG preview, **`packages/cgal`** computes **exact, watertight, sharp-edged Boundary-Representation (B-Rep) triangle meshes**—including 3D Minkowski sums, 3D convex hulls, exact mass/inertia properties, AABB-tree Signed Distance Fields (SDF), mesh processing, and seamless `csg->cgal` / `mesh.->csg` interoperability with OpenCSG.
 
 ---
 
@@ -40,7 +40,7 @@ make -j$(nproc) cgal           # or: make USE_XPU=1 cgal
 ;; Export crisp, watertight binary STL / OBJ / OFF / PLY:
 (widget.save! "/tmp/widget_exact.stl")
 
-;; Or compile ANY existing lib/opencsg.scm CSG tree straight to exact CGAL B-Rep:
+;; Or compile ANY existing packages/opencsg CSG tree straight to exact CGAL B-Rep:
 (import "opencsg")
 (define part (csg-difference (csg-cube 2.0) (csg-cylinder 0.6 3.0)))
 (define exact (csg->cgal part))          ; exact B-Rep CGALMesh
@@ -109,5 +109,10 @@ make -j$(nproc) cgal           # or: make USE_XPU=1 cgal
 - **Tensor & File Export**:
   - `(m.->tensors [smooth?=#f])` → `(list verts[V,3] normals[V,3] faces[F,3])` PyTorch Tensors (`smooth?=#f` preserves razor-sharp CAD creases).
   - `(m.save! path [binary?=#t])` — writes exact `.stl`, `.obj`, `.off`, or `.ply`.
-  - `(csg->cgal solid [exact-nef?])` & `(m.->csg ['color ...] ['smooth? #f])` — lossless bridge with `lib/opencsg.scm`.
+  - `(csg->cgal solid [exact-nef?])` & `(m.->csg ['color ...] ['smooth? #f])` — lossless bridge with `packages/opencsg`.
   - `(cgal-show mesh-or-csg ['title ...] ['color ...] ['smooth? #f])` — quick non-blocking Qt 6 + OpenGL preview.
+
+<!-- doc-nav -->
+---
+
+← Previous: [OpenCSG Solid Modeling](opencsg.md) · [Documentation Index](README.md) · Next: [MuJoCo Physics & Robotics](mujoco.md) →

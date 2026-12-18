@@ -367,6 +367,16 @@
              (format "  for (int64_t ~a = ~a; ~a < ~a; ~a += ~a) {\n~a\n  }"
                      var s0 var s1 var step (%emit-seq (cdr args) fn-set #f))))
 
+          ((parallel-for)
+           ;; (parallel-for (i start end [step]) body...) — OpenMP multi-threaded loop
+           (let* ((spec (car args))
+                  (var  (%c-var-ident (car spec)))
+                  (s0   (%emit-expr (cadr spec) fn-set))
+                  (s1   (%emit-expr (caddr spec) fn-set))
+                  (step (if (>= (length spec) 4) (%emit-expr (cadddr spec) fn-set) "1")))
+             (format "  #pragma omp parallel for schedule(static)\n  for (int64_t ~a = ~a; ~a < ~a; ~a += ~a) {\n~a\n  }"
+                     var s0 var s1 var step (%emit-seq (cdr args) fn-set #f))))
+
           ((let let*)
            (let* ((bindings (car args))
                   (body (cdr args))
@@ -403,22 +413,54 @@
       (cons (car forms) (cdr forms))
       (cons "" forms)))
 
+(define (%uses-omp? form)
+  (cond
+    ((not (pair? form)) #f)
+    ((eq? (car form) 'parallel-for) #t)
+    (else (or (%uses-omp? (car form)) (%uses-omp? (cdr form))))))
+
+(define (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path . rest)
+  (let* ((omp? (and (pair? rest) (car rest)))
+         (macos? (eq? (try (os-platform) (catch _ 'linux)) 'macos))
+         (omp-flags (if omp?
+                        (if macos? "" "-fopenmp")
+                        "")))
+    (if macos?
+        (format "clang++ -std=c++17 -O3 -fPIC -shared -undefined dynamic_lookup ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
+                omp-flags src-inc hdr-inc cpp-path torch-flags so-path)
+        (format "g++ -std=c++17 -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=1 ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
+                omp-flags src-inc hdr-inc cpp-path torch-flags so-path))))
+
 (define (%compile-native-module-impl fn-defs)
-  ;; fn-defs: list of (sig . body-with-optional-doc)
-  (let* ((parsed (map (lambda (fd)
+  ;; fn-defs: list of `(c-include "<hdr>" ...)` directives and `(sig . body-with-optional-doc)`
+  (let* ((extra-inc-lines
+          (let loop ((xs fn-defs) (acc '()))
+            (cond
+              ((null? xs) (reverse acc))
+              ((and (pair? (car xs)) (eq? (caar xs) 'c-include))
+               (loop (cdr xs)
+                     (append (reverse (map (lambda (h) (format "#include ~a\n" h)) (cdar xs))) acc)))
+              (else (loop (cdr xs) acc)))))
+         (real-defs (filter (lambda (fd) (not (and (pair? fd) (eq? (car fd) 'c-include)))) fn-defs))
+         (parsed (map (lambda (fd)
                         (let* ((sig-info (%parse-native-sig (car fd)))
                                (db (%extract-doc-and-body (cdr fd))))
                           (list (car sig-info) (cadr sig-info) (caddr sig-info) (car db) (cdr db))))
-                      fn-defs))
+                      real-defs))
          (fn-names (map car parsed))
          (needs-torch (any (lambda (p)
                              (or (eq? (caddr p) 'tensor)
                                  (any (lambda (pa) (eq? (cdr pa) 'tensor)) (cadr p))
                                  (%uses-torch? (list-ref p 4))))
                            parsed))
-         (header (if needs-torch
-                     "#include \"litorch_ffi.hpp\"\n#include <cmath>\n#include <cstdint>\n#include <algorithm>\n\n"
-                     "#include \"litorch_ffi_core.hpp\"\n#include <cmath>\n#include <cstdint>\n#include <algorithm>\n\n"))
+         (needs-omp   (any (lambda (p) (%uses-omp? (list-ref p 4))) parsed))
+         (header (string-append
+                   (if needs-torch
+                       "#include \"litorch_ffi.hpp\"\n#include <cmath>\n#include <cstdint>\n#include <algorithm>\n"
+                       "#include \"litorch_ffi_core.hpp\"\n#include <cmath>\n#include <cstdint>\n#include <algorithm>\n")
+                   (if needs-omp "#ifdef _OPENMP\n#include <omp.h>\n#endif\n" "")
+                   (string-join extra-inc-lines "")
+                   "\n"))
          ;; Forward prototypes (supports mutual recursion!)
          (protos
           (map (lambda (p)
@@ -488,8 +530,7 @@
                               ""))
              (src-inc (%path-join *litorch-root* "src"))
              (hdr-inc (%path-join *litorch-root* "include"))
-             (cmd (format "g++ -std=c++17 -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=1 -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
-                          src-inc hdr-inc cpp-path torch-flags so-path))
+             (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path needs-omp))
              (res (shell-exec cmd))
              (code (car res))
              (out  (cadr res)))
@@ -500,6 +541,8 @@
                          out cpp-src)))))
 
     ;; Hot-load into running LiTorch interpreter!
+    ;; Ensure liblitorch_torch.so (+ libtorch/libc10) is in the global ELF scope when needed.
+    (when needs-torch (torch-load!))
     (ffi-load-extension so-path)
 
     ;; If defined inside a module namespace, also expose in the active module
@@ -697,8 +740,7 @@
                                       tp tp))
                  (src-inc (%path-join *litorch-root* "src"))
                  (hdr-inc (%path-join *litorch-root* "include"))
-                 (cmd (format "g++ -std=c++17 -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=1 -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
-                              src-inc hdr-inc cpp-path torch-flags so-path))
+                 (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path))
                  (res (shell-exec cmd))
                  (code (car res))
                  (out  (cadr res)))
@@ -708,6 +750,7 @@
               (error (format "define-native-autograd: g++ compilation failed:\n~a\n--- Generated C++ ---\n~a"
                              out cpp-src)))))
 
+        (torch-load!)
         (ffi-load-extension so-path)
         (let ((mod (try (current-module) (catch _ #f))))
           (when mod

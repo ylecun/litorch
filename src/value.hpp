@@ -458,6 +458,10 @@ public:
     void enable_prim_tracking() { track_prims_ = true; }
     uint64_t prim_epoch() const { return prim_epoch_; }
 
+    // Tracks whether on-demand PyTorch builtins have been registered in this root environment.
+    bool torch_registered() const { return torch_registered_; }
+    void mark_torch_registered() { torch_registered_ = true; }
+
     const std::unordered_map<SymbolObj*, Val>& bindings() const { return bindings_; }
 
     // First-class Python-style module metadata (a module is an isolated EnvObj).
@@ -492,6 +496,7 @@ private:
     std::unordered_map<SymbolObj*, Val> bindings_;
     bool track_prims_ = false;
     uint64_t prim_epoch_ = 0;
+    bool torch_registered_ = false;
     bool is_module_ = false;
     std::string module_name_;
     std::string module_file_;

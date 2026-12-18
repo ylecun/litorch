@@ -1381,6 +1381,11 @@ Val fn_video_capabilities(const std::vector<Val>& args) {
 #else
     m["v4l2"] = Val::make_bool(false);
 #endif
+#ifdef LITORCH_WITH_AVFOUNDATION
+    m["avfoundation"] = Val::make_bool(true);
+#else
+    m["avfoundation"] = Val::make_bool(false);
+#endif
 #ifdef LITORCH_WITH_LIBJPEG
     m["mjpeg"] = Val::make_bool(true);
 #else
@@ -1402,6 +1407,10 @@ void def_builtin(EnvObj* env, const char* name, Val (*fn)(const std::vector<Val>
 
 }  // namespace
 
+#ifdef LITORCH_WITH_AVFOUNDATION
+void register_avfoundation_builtins(litorch::EnvObj* env);
+#endif
+
 }  // namespace litorch_video
 
 extern "C" void litorch_init(litorch::EnvObj* env) {
@@ -1421,6 +1430,9 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
     def_builtin(env, "v4l2-get-control",     fn_v4l2_get_ctrl);
     def_builtin(env, "v4l2-set-control!",    fn_v4l2_set_ctrl);
     def_builtin(env, "v4l2-close!",          fn_v4l2_close);
+#endif
+#ifdef LITORCH_WITH_AVFOUNDATION
+    register_avfoundation_builtins(env);
 #endif
 #ifdef LITORCH_WITH_FFMPEG
     def_builtin(env, "ffmpeg-version",       fn_ffmpeg_version);
