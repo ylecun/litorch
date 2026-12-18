@@ -7,7 +7,7 @@ Run any example from the repository root with `./litorch <path>`.
 - [`core/`](core/) — Core language, native C++ compiler benchmarks, FFI/extensions, VM tracing, and distributed RPC
 - [`neural/`](neural/) — Simple & deep neural networks, CNNs, Transformers, EBMs, JEPA world models, homoiconic DL compiler, and Lean 4 Proof World Models
 - [`control/`](control/) — Robotics simulation (MuJoCo) and neural/optimal control
-- [`algorithms/`](algorithms/) — Numerical optimization (CG, BFGS, L-BFGS, Newton-CG), FAISS vector search, and GOFAI symbolic/neuro-symbolic AI
+- [`algorithms/`](algorithms/) — Applied mathematics & numerical optimization (`nummath`: ODEs, quadrature, PDEs, Sinkhorn OT, CG/BFGS/L-BFGS/Newton-CG), FAISS vector search, and GOFAI symbolic/neuro-symbolic AI
 - [`graphics/`](graphics/) — Qt 6 widgets, 2D tensor visualization, OpenGL 3D, OpenCSG/CGAL CAD, raylib 5.5, image processing, and live camera/video
 - [`audio/`](audio/) — Audio & speech DSP, PipeWire/ALSA/CoreAudio MIDI synths, differentiable Eurorack modular, neural synths, and jazz chord/piano-roll models
 - [`games/`](games/) — Interactive sprite-based arcade games (using shared sprites in [`assets/`](assets/))
@@ -49,12 +49,18 @@ Run any example from the repository root with `./litorch <path>`.
 | [`mujoco_demo.scm`](control/mujoco_demo.scm) | Interactive MuJoCo 3D Robotics & PyTorch DARE-LQR Control Studio (Cart-Pole / Humanoid) | `./litorch examples/control/mujoco_demo.scm` |
 | [`truck_backer_upper.scm`](control/truck_backer_upper.scm) | Widrow-Nguyen (1989) Truck Backer-Upper (2-stage Neural Emulator + curriculum BPTT + live Qt 6 yard) | `./litorch examples/control/truck_backer_upper.scm` |
 
-## Numerical Optimization, Search & Symbolic AI (`examples/algorithms/`)
+## Applied Mathematics & Numerical Optimization (`nummath`, `examples/algorithms/`)
 
 | File | Description | Command |
 | :--- | :--- | :--- |
-| [`optim_demo.scm`](algorithms/optim_demo.scm) | Numerical optimization benchmark (Polak-Ribière/Fletcher-Reeves CG, BFGS, L-BFGS, Newton-CG, Nelder-Mead) | `./litorch examples/algorithms/optim_demo.scm` |
-| [`optim_gui_demo.scm`](algorithms/optim_gui_demo.scm) | Interactive Qt 6 Optimization Trajectory Studio (click landscape to race optimizers live) | `./litorch examples/algorithms/optim_gui_demo.scm` |
+| [`nummath_demo.scm`](algorithms/nummath_demo.scm) | Applied math & numerical methods showcase (`packages/nummath`: special functions, Tanh-Sinh quadrature, RK45 with event detection, `expm`, CARE/DARE Riccati, 2D spectral Poisson PDE, differentiable Sinkhorn OT) | `./litorch examples/algorithms/nummath_demo.scm` |
+| [`optim_demo.scm`](algorithms/optim_demo.scm) | Numerical optimization benchmark (`packages/nummath/optim.scm`: Polak-Ribière/Fletcher-Reeves CG, BFGS, L-BFGS, Newton-CG, Nelder-Mead) | `./litorch examples/algorithms/optim_demo.scm` |
+| [`optim_gui_demo.scm`](algorithms/optim_gui_demo.scm) | Interactive Qt 6 Optimization Trajectory Studio (`packages/nummath/optim.scm` — click landscape to race optimizers live) | `./litorch examples/algorithms/optim_gui_demo.scm` |
+
+## Vector Search & Symbolic AI (`examples/algorithms/`)
+
+| File | Description | Command |
+| :--- | :--- | :--- |
 | [`faiss_demo.scm`](algorithms/faiss_demo.scm) | Meta FAISS vector search (`Flat`, `IVF`, `SQ8`, `PQ`, `HNSW`), K-Means & PyTorch neural retrieval | `./litorch examples/algorithms/faiss_demo.scm` |
 | [`gofai_demo.scm`](algorithms/gofai_demo.scm) | All 6 GOFAI & neuro-symbolic engines: Prolog + proof trees, MYCIN certainty factors, differentiable soft-logic, AC-3/MRV CSP, STRIPS A\* planning, and Minsky Frames | `./litorch examples/algorithms/gofai_demo.scm` |
 

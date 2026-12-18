@@ -1,11 +1,11 @@
-;; Automated test suite for `lib/optim.scm` numerical optimization library:
+;; Automated test suite for `packages/nummath/optim.scm` numerical optimization library:
 ;;   - Linear CG (dense SPD matrix & matrix-free operator)
 ;;   - Nonlinear CG: Fletcher-Reeves, Polak-Ribiere (+), Hestenes-Stiefel, Dai-Yuan, Hager-Zhang
 ;;   - Quasi-Newton: BFGS & Limited-Memory BFGS (L-BFGS Two-Loop Recursion)
 ;;   - Hessian-Free Newton-CG (Pearlmutter HVP), Barzilai-Borwein, GradientDescent, Nelder-Mead
 ;;   - Explicit analytical gradient mode & direct PyTorch `Module` training
 
-(import "optim")
+(import "nummath.optim")
 (import "nnlib")
 
 (println "=== Running test_optim.scm ===")

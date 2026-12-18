@@ -1,0 +1,6 @@
+((name . "nummath")
+ (version . "1.0.0")
+ (description . "Applied mathematics & numerical methods: ODEs, quadrature, roots, splines, special functions, matrix functions, iterative linalg, wavelets/DCT, stats/Kalman, Sinkhorn OT, PDEs, LP/QP/ADMM, CG/BFGS/L-BFGS/Newton-CG")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

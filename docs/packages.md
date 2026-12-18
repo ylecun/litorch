@@ -134,8 +134,9 @@ User packages install into **`~/.litorch/packages/`** (overridable via `$LITORCH
 
 LiTorch separates its **core runtime libraries** (kept lean in `lib/`) from **optional domain packages** (organized as self-contained packages with `package.scm` manifests in `packages/` and listed in `packages/registry.scm`):
 
-- **Core Libraries (`lib/`)**: `prelude`, `docs`, `compiler`, `pretty`, `infix`, `match`, `pkg`, `nnlib`, `optim`, `data`, `audio`, `image`, `video`, `openvino`, `profile`, `remote`.
+- **Core Libraries (`lib/`)**: `prelude`, `docs`, `compiler`, `pretty`, `infix`, `match`, `pkg`, `nnlib`, `data`, `audio`, `image`, `video`, `openvino`, `profile`, `remote`.
 - **Bundled Packages (`packages/`)**:
+  - **Applied Math & Optimization**: `nummath` (including `nummath.optim` for CG/BFGS/L-BFGS/Newton-CG)
   - **GUI, IDE, 3D & Games**: `gui`, `gl3d`, `opencsg`, `cgal`, `raylib`, `ide`
   - **Music & Synthesizers**: `music`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`
   - **Robotics, Control & Search**: `mujoco`, `control`, `faiss`

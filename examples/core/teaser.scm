@@ -13,7 +13,7 @@
 ;;   ./litorch examples/core/teaser.scm
 
 (import "nnlib")
-(import "optim")
+(import "nummath.optim")
 (torch-manual-seed! 42)
 
 (define (fmt x dec)
@@ -110,9 +110,9 @@
                      (net 'num-parameters) (fmt dt 1) preds))))
 
 ;; ----------------------------------------------------------------------------
-;; 5. Second-Order / Quasi-Newton Optimization (`lib/optim.scm`: L-BFGS)
+;; 5. Second-Order / Quasi-Newton Optimization (`packages/nummath/optim.scm`: L-BFGS)
 ;; ----------------------------------------------------------------------------
-(println "\n[5] Numerical Optimization (`lib/optim.scm`: L-BFGS on 2D Rosenbrock)")
+(println "\n[5] Numerical Optimization (`packages/nummath/optim.scm`: L-BFGS on 2D Rosenbrock)")
 (define (rosenbrock x)
   (let ((x0 (x 'select 0 0)) (x1 (x 'select 0 1)))
     {(1.0 - x0)**2 + 100.0 * (x1 - x0**2)**2}))

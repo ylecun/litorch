@@ -1,13 +1,16 @@
-# Numerical Optimization Library (`lib/optim.scm`)
+# Numerical Optimization Submodule (`packages/nummath/optim.scm`)
 
-`lib/optim.scm` implements textbook numerical & scientific optimization algorithms (Nocedal & Wright, *Numerical Optimization*) built natively on LiTorch's PyTorch tensors and autograd.
+`packages/nummath/optim.scm` (part of [`packages/nummath`](nummath.md)) implements textbook numerical & scientific optimization algorithms (Nocedal & Wright, *Numerical Optimization*) built natively on LiTorch's PyTorch tensors and autograd.
 
 It works seamlessly in **two modes**:
 1. **High-level functional `(minimize f x0 ...)`** — automatically differentiates `f(x)` via PyTorch autograd (or accepts an optional analytical `'grad` function).
 2. **Stateful `Optimizer` classes over `(model 'parameters)`** — train any `nnlib` `Module`, `EBM`, or arbitrary list of parameter tensors using `(opt 'step! closure)` or `(opt 'optimize! closure max-iter [tol])`.
 
 ```scheme
-(import "optim")
+(import "nummath.optim")          ; load optimization submodule directly
+;; or:
+(import "nummath")                ; load full applied math + optimization suite
+(import "nummath.optim" as 'opt)  ; namespaced import
 ```
 
 ---

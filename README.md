@@ -92,7 +92,6 @@ Built-in language runtime and lean core libraries shipping in `lib/`:
 - **Deep Learning, Vision, Audio & Distributed Standard Libraries**
   - [PyTorch Tensor & Deep Learning Reference](docs/tensors.md)
   - [`lib/nnlib` Neural Network Module Library](docs/nnlib.md) — `Module`, CNNs, Transformers, Vision models, EBMs, CTP-JEPA, `AssociativeMemory`, HF Hub
-  - [Numerical Optimization Library (`lib/optim.scm`)](docs/optim.md) — Strong-Wolfe CG, BFGS, L-BFGS, Newton-CG
   - [Hardware Acceleration & OpenVINO (`lib/openvino.scm`)](docs/accelerators.md) — CPU/oneDNN, Intel Arc XPU, NVIDIA CUDA, Apple MPS, OpenVINO NPU
   - [Tensor Image Processing (`lib/image.scm`)](docs/image.md)
   - [Live Camera (V4L2 / AVFoundation) & FFmpeg Video I/O (`lib/video.scm`)](docs/video.md)
@@ -110,7 +109,9 @@ Self-contained optional domain packages in `packages/` (immediately importable w
   - [Lean 4 Bridge & Proof World Model (`packages/lean`, `packages/proof_world_model`)](docs/lean.md) — Persistent tactic server & JEPA proof search
   - [Execution Tracing for Code World Models (`packages/trace`)](docs/tracing.md) — C++ VM state-transition JSONL traces
   - [DWIM Code Synthesis & Bidirectional PyTorch ↔ LiTorch Translators (`packages/dwim`, `packages/translate`, `packages/py_compat`)](docs/translators.md)
-- **Vector Search**
+- **Applied Mathematics & Vector Search**
+  - [Applied Mathematics & Numerical Methods (`packages/nummath`)](docs/nummath.md) — ODEs/Neural ODEs, quadrature, roots, splines, special functions, matrix functions, iterative linalg, wavelets/DCT, stats/Kalman, Sinkhorn OT, PDEs, LP/QP/ADMM
+  - [Numerical Optimization Submodule (`packages/nummath/optim.scm`)](docs/optim.md) — Strong-Wolfe CG, BFGS, L-BFGS, Newton-CG, Nelder-Mead
   - [Meta FAISS Vector Similarity Search & Clustering (`packages/faiss`)](docs/faiss.md)
 - **IDE, GUI**
   - [LiTorch IDE (`packages/ide`)](docs/ide.md) — Self-hosted Qt 6 Editor (Emacs/Standard/Vim), live REPL, Inspector & Translator (`./scripts/litorch-ide`)
@@ -147,8 +148,13 @@ Browse all 35+ runnable examples in **[examples/README.md](examples/README.md)**
 ./litorch examples/neural/homoiconic_dl_compiler_demo.scm  # Graph Fusion + Z3 Shape Proofs + Zero-Tape AD
 ./litorch examples/neural/proof_world_model_demo.scm       # Lean 4 Kernel + JEPA Proof World Model
 
-# Algorithms, Symbolic AI & Robotics
+# Applied Mathematics & Numerical Optimization (nummath)
+./litorch examples/algorithms/nummath_demo.scm             # Special functions, Tanh-Sinh, RK45, Riccati, Poisson PDE & Sinkhorn OT
+./litorch examples/algorithms/optim_demo.scm               # Optimization benchmark (CG, BFGS, L-BFGS, Newton-CG, Nelder-Mead)
 ./litorch examples/algorithms/optim_gui_demo.scm           # Interactive Qt 6 Optimizer Race (CG/BFGS/L-BFGS)
+
+# Vector Search, Symbolic AI & Robotics
+./litorch examples/algorithms/faiss_demo.scm               # Meta FAISS vector search (Flat/IVF/SQ8/PQ/HNSW) & K-Means
 ./litorch examples/algorithms/gofai_demo.scm               # Prolog, MYCIN, Soft-Logic, CSP, STRIPS & Frames
 ./litorch examples/control/mujoco_demo.scm                 # MuJoCo 3D Robotics & PyTorch DARE-LQR Studio
 

@@ -312,6 +312,7 @@ test: all
 	./$(TARGET) tests/test_infix.scm
 	./$(TARGET) tests/test_nnlib.scm
 	./$(TARGET) tests/test_optim.scm
+	./$(TARGET) tests/test_nummath.scm
 	./$(TARGET) tests/test_gofai.scm
 	./$(TARGET) tests/test_ebm.scm
 	./$(TARGET) tests/test_jepa.scm

@@ -1,4 +1,4 @@
-;; examples/algorithms/optim_gui_demo.scm — Interactive Optimization Trajectory Studio (`lib/optim.scm` + Qt 6)
+;; examples/algorithms/optim_gui_demo.scm — Interactive Optimization Trajectory Studio (`packages/nummath/optim.scm` + Qt 6)
 ;;
 ;; Visualizes and compares numerical optimization trajectories live on classic 2D
 ;; landscapes using `lib/optim.scm` and `lib/gui.scm`:
@@ -15,7 +15,7 @@
 ;;   ./litorch examples/algorithms/optim_gui_demo.scm                ; interactive Qt 6 studio
 ;;   ./litorch examples/algorithms/optim_gui_demo.scm --smoke-test   ; headless verification + PNG captures
 
-(import "optim")
+(import "nummath.optim")
 (import "gui")
 
 (define *smoke?* (and (member "--smoke-test" *args*) #t))

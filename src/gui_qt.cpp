@@ -7,6 +7,7 @@
 #include <QColor>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFont>
@@ -17,6 +18,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLayout>
+#include <QLibraryInfo>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -230,6 +232,26 @@ QApplication* ensure_app() {
         if (auto* existing = qobject_cast<QApplication*>(QCoreApplication::instance())) {
             g_app = existing;
         } else {
+#ifdef __linux__
+            // Under Wayland with XWayland active (DISPLAY set), conda's qt6-main typically
+            // ships libqxcb.so without libqwayland*.so. Proactively select "xcb" when the
+            // Wayland QPA plugin is absent so Qt does not emit a warning before falling back.
+            if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") &&
+                (qEnvironmentVariableIsSet("WAYLAND_DISPLAY") ||
+                 qEnvironmentVariable("XDG_SESSION_TYPE") == "wayland") &&
+                qEnvironmentVariableIsSet("DISPLAY")) {
+                QString pdir = qEnvironmentVariable("QT_QPA_PLATFORM_PLUGIN_PATH");
+                if (pdir.isEmpty()) {
+                    pdir = QLibraryInfo::path(QLibraryInfo::PluginsPath) + "/platforms";
+                }
+                QDir dir(pdir);
+                bool has_wayland = !dir.entryList(QStringList() << "libqwayland*.so", QDir::Files).isEmpty();
+                bool has_xcb = dir.exists("libqxcb.so");
+                if (!has_wayland && has_xcb) {
+                    qputenv("QT_QPA_PLATFORM", "xcb");
+                }
+            }
+#endif
             g_app = new QApplication(g_argc, g_argv);
             g_app->setQuitOnLastWindowClosed(true);
         }

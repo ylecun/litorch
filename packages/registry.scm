@@ -18,12 +18,6 @@
    (alias . "nn")
    (description . "PyTorch neural network layers, ResNet/ConvNeXt/ViT/GPT, EBMs, CTP-JEPA, AssociativeMemory, HF Hub"))
 
-  ((name . "optim")
-   (version . "1.0.0")
-   (kind . builtin)
-   (alias . "opt")
-   (description . "Numerical optimization library: Polak-Ribiere & Fletcher-Reeves CG, BFGS, L-BFGS, Newton-CG"))
-
   ((name . "image")
    (version . "1.0.0")
    (kind . builtin)
@@ -300,4 +294,11 @@
    (path . "packages/vecmath")
    (alias . "vm")
    (description . "Example installable LiTorch package: clean unprefixed 2D/3D vector & geometry helpers"))
+
+  ((name . "nummath")
+   (version . "1.0.0")
+   (kind . local)
+   (path . "packages/nummath")
+   (alias . "nm")
+   (description . "Applied mathematics & numerical methods: ODEs, quadrature, roots, splines, special functions, matrix functions, iterative linalg, wavelets/DCT, stats/Kalman, Sinkhorn OT, PDEs, LP/QP/ADMM, CG/BFGS/L-BFGS/Newton-CG"))
 )

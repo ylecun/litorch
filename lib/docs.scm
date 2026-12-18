@@ -507,15 +507,15 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Try: (import \"faiss\") then (help FaissIndex), (help FaissHNSW), or (help FaissKMeans)")
 
 (set-doc! 'optim
-  "LiTorch Numerical Optimization Library (lib/optim.scm):
-  Load via `(import \"optim\")`.
+  "LiTorch Numerical Optimization Submodule (packages/nummath/optim.scm):
+  Load via `(import \"nummath.optim\")` or `(import \"nummath\")`.
   Unified Driver:   minimize (supports autograd or explicit 'grad)
   Linear Solver:    linear-cg (dense SPD matrix or matrix-free matvec closure)
   Line Searches:    line-search-strong-wolfe (bracket + cubic zoom), line-search-armijo
   Conjugate Grad:   PolakRibiereCG, FletcherReevesCG, HestenesStiefelCG, DaiYuanCG, HagerZhangCG, NonlinearCG
   Quasi-Newton:     BFGS, LBFGS (Two-Loop Recursion), NewtonCG (Pearlmutter HVP)
   First-Order/DFO:  GradientDescent, BarzilaiBorwein, NelderMead
-  Try: (import \"optim\") then (help minimize), (help LBFGS), (help BFGS), or (help PolakRibiereCG)")
+  Try: (import \"nummath.optim\") then (help minimize), (help LBFGS), (help BFGS), or (help PolakRibiereCG)")
 
 (set-doc! 'nnlib
   "LiTorch Standard Deep Learning Module Library (lib/nnlib/):
