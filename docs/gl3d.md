@@ -137,7 +137,7 @@ All return `[4, 4]` `float32` PyTorch tensors compatible with `(scene 'set-matri
 ## Interactive Studio Example
 
 ```bash
-./litorch examples/graphics/gl3d_demo.scm
+./litorch examples/gl3d/gl3d_demo.scm
 ```
 
 Launches a Qt 6 + OpenGL 3.3 Core studio animating a real-time PyTorch two-source wave-interference heightfield alongside a textured rotating cube, specular sphere, tilting torus, and orbiting 3D point cloud, with live sliders for frequency, amplitude, orbit speed, colormap selection, wireframe toggle, and PNG snapshots.

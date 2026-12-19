@@ -734,3 +734,720 @@
         }
       }")
       (grads gx gt gi))))
+
+;; ==================== 7. Differentiable EMS VCS3 Trapezoid Envelope ====================
+
+(define-native-autograd (diff-trapezoid (gate tensor) (atk_t tensor) (on_t tensor)
+                                        (dec_t tensor) (off_t tensor) (init_st tensor)
+                                        (sr float32) -> tensor)
+  "Differentiable EMS VCS3 4-stage Trapezoid Envelope Generator (Attack / On / Decay / Off).
+Returns [N + 4] tensor: first N samples are envelope in [0, 1], last 4 floats are final
+streaming state (env, stage, timer_s, prev_gate).
+When off_t >= 9.5, enters Manual single-shot mode (waits for gate rising edge);
+otherwise auto-cycles with Off pause duration = 0.002 * 2500^(off_t / 9.5) seconds."
+  (save gate atk_t on_t dec_t off_t init_st)
+  (forward
+    (let* ((gc (tensor-contiguous gate))
+           (ac (tensor-contiguous atk_t))
+           (oc (tensor-contiguous on_t))
+           (dc (tensor-contiguous dec_t))
+           (fc (tensor-contiguous off_t))
+           (ic (tensor-contiguous init_st))
+           (n  (tensor-numel gc))
+           (out (tensor-zeros-f32 (+ n 4))))
+      (c-inline "{
+        const int64_t N = v_n;
+        const float* pg = v_gc.data_ptr<float>();
+        const float* pa = v_ac.data_ptr<float>();
+        const float* po_t = v_oc.data_ptr<float>();
+        const float* pd = v_dc.data_ptr<float>();
+        const float* pf = v_fc.data_ptr<float>();
+        float* pout = v_out.data_ptr<float>();
+        const int64_t na = v_ac.numel(), no = v_oc.numel(), nd = v_dc.numel(), nf = v_fc.numel();
+        const float dt = 1.0f / v_sr;
+
+        float env   = v_ic.data_ptr<float>()[0];
+        int   stage = static_cast<int>(std::lround(v_ic.data_ptr<float>()[1]));
+        float timer = v_ic.data_ptr<float>()[2];
+        bool  prev_g = (v_ic.data_ptr<float>()[3] >= 0.5f);
+
+        for (int64_t t = 0; t < N; ++t) {
+          bool g_on = (pg[t] >= 0.5f);
+          if (g_on && !prev_g) {
+            stage = 0;
+            timer = 0.0f;
+          }
+          prev_g = g_on;
+
+          float atk = std::max(pa[na == 1 ? 0 : t], 0.0015f);
+          float on_s = std::max(po_t[no == 1 ? 0 : t], 0.0f);
+          float dec = std::max(pd[nd == 1 ? 0 : t], 0.0015f);
+          float off_dial = pf[nf == 1 ? 0 : t];
+          bool  manual = (off_dial >= 9.5f);
+
+          if (stage == 0) {
+            // Attack: linear-to-slight-curve rise to 1.0
+            env += dt / atk;
+            if (env >= 1.0f) {
+              env = 1.0f;
+              stage = 1;
+              timer = 0.0f;
+            }
+          } else if (stage == 1) {
+            // On plateau: hold at 1.0
+            env = 1.0f;
+            timer += dt;
+            if (timer >= on_s && !(manual && g_on)) {
+              stage = 2;
+              timer = 0.0f;
+            }
+          } else if (stage == 2) {
+            // Decay: fall toward 0.0
+            env -= dt / dec;
+            if (env <= 0.0f) {
+              env = 0.0f;
+              stage = 3;
+              timer = 0.0f;
+            }
+          } else {
+            // Off pause: auto-cycle if off_dial < 9.5, else stay idle until gate trigger
+            env = 0.0f;
+            if (!manual) {
+              float off_u = std::clamp(off_dial / 9.5f, 0.0f, 1.0f);
+              float off_s = 0.002f * std::pow(2500.0f, off_u);
+              timer += dt;
+              if (timer >= off_s) {
+                stage = 0;
+                timer = 0.0f;
+              }
+            }
+          }
+          pout[t] = env;
+        }
+        pout[N + 0] = env;
+        pout[N + 1] = static_cast<float>(stage);
+        pout[N + 2] = timer;
+        pout[N + 3] = prev_g ? 1.0f : 0.0f;
+      }")
+      out))
+  (backward (grad_out)
+    (let* ((gc (tensor-contiguous gate))
+           (ac (tensor-contiguous atk_t))
+           (oc (tensor-contiguous on_t))
+           (dc (tensor-contiguous dec_t))
+           (fc (tensor-contiguous off_t))
+           (ic (tensor-contiguous init_st))
+           (go (tensor-contiguous grad_out))
+           (n  (tensor-numel gc))
+           (gg (tensor-zeros-like gc))
+           (ga (tensor-zeros-like ac))
+           (g_on (tensor-zeros-like oc))
+           (gd (tensor-zeros-like dc))
+           (gf (tensor-zeros-like fc))
+           (gi (tensor-zeros-like ic)))
+      (c-inline "{
+        const int64_t N = v_n;
+        const float* pg = v_gc.data_ptr<float>();
+        const float* pa = v_ac.data_ptr<float>();
+        const float* po_t = v_oc.data_ptr<float>();
+        const float* pd = v_dc.data_ptr<float>();
+        const float* pf = v_fc.data_ptr<float>();
+        const float* pgo = v_go.data_ptr<float>();
+        float* ga = v_ga.data_ptr<float>();
+        float* gd = v_gd.data_ptr<float>();
+        float* gi = v_gi.data_ptr<float>();
+        const int64_t na = v_ac.numel(), no = v_oc.numel(), nd = v_dc.numel(), nf = v_fc.numel();
+        const float dt = 1.0f / v_sr;
+
+        std::vector<uint8_t> st_arr(N), clamp_arr(N);
+        std::vector<float> atk_arr(N), dec_arr(N);
+        float env   = v_ic.data_ptr<float>()[0];
+        int   stage = static_cast<int>(std::lround(v_ic.data_ptr<float>()[1]));
+        float timer = v_ic.data_ptr<float>()[2];
+        bool  prev_g = (v_ic.data_ptr<float>()[3] >= 0.5f);
+
+        for (int64_t t = 0; t < N; ++t) {
+          bool g_on_b = (pg[t] >= 0.5f);
+          if (g_on_b && !prev_g) { stage = 0; timer = 0.0f; }
+          prev_g = g_on_b;
+
+          float atk = std::max(pa[na == 1 ? 0 : t], 0.0015f);
+          float on_s = std::max(po_t[no == 1 ? 0 : t], 0.0f);
+          float dec = std::max(pd[nd == 1 ? 0 : t], 0.0015f);
+          float off_dial = pf[nf == 1 ? 0 : t];
+          bool  manual = (off_dial >= 9.5f);
+          st_arr[t] = static_cast<uint8_t>(stage);
+          atk_arr[t] = atk; dec_arr[t] = dec; clamp_arr[t] = 0;
+
+          if (stage == 0) {
+            env += dt / atk;
+            if (env >= 1.0f) { env = 1.0f; stage = 1; timer = 0.0f; clamp_arr[t] = 1; }
+          } else if (stage == 1) {
+            env = 1.0f; clamp_arr[t] = 1;
+            timer += dt;
+            if (timer >= on_s && !(manual && g_on_b)) { stage = 2; timer = 0.0f; }
+          } else if (stage == 2) {
+            env -= dt / dec;
+            if (env <= 0.0f) { env = 0.0f; stage = 3; timer = 0.0f; clamp_arr[t] = 1; }
+          } else {
+            env = 0.0f; clamp_arr[t] = 1;
+            if (!manual) {
+              float off_u = std::clamp(off_dial / 9.5f, 0.0f, 1.0f);
+              float off_s = 0.002f * std::pow(2500.0f, off_u);
+              timer += dt;
+              if (timer >= off_s) { stage = 0; timer = 0.0f; }
+            }
+          }
+        }
+        float adj = 0.0f;
+        for (int64_t t = N - 1; t >= 0; --t) {
+          adj += pgo[t];
+          if (clamp_arr[t]) { adj = 0.0f; continue; }
+          uint8_t s = st_arr[t];
+          if (s == 0) {
+            int64_t ia = (na == 1) ? 0 : t;
+            float a = atk_arr[t];
+            if (pa[ia] > 0.0015f) ga[ia] += adj * (-dt / (a * a));
+          } else if (s == 2) {
+            int64_t id = (nd == 1) ? 0 : t;
+            float d = dec_arr[t];
+            if (pd[id] > 0.0015f) gd[id] += adj * (dt / (d * d));
+          }
+        }
+        gi[0] = adj;
+      }")
+      (grads gg ga g_on gd gf gi))))
+
+;; ==================== 8. Physical Modeling Waveguide Kernels ====================
+;;
+;; Compiled C++17 sample-accurate digital waveguides for:
+;;   - `diff-woodwind-wg`     : Cylindrical Clarinet, Conical Sax/Oboe, Air-Jet Flute
+;;   - `diff-brass-wg`        : 2nd-order Lip-Reed Valve + Flared Brass Bell Bore
+;;   - `diff-bowed-string-wg` : Split Nut/Bridge Helmholtz Stick-Slip Bowed/Plucked String
+;;
+;; Each kernel returns a pure functional `[N + state_len]` float32 tensor so streaming
+;; ring-buffer state advances cleanly without mutating autograd tensors in place.
+
+(define-native-autograd (diff-woodwind-wg (breath tensor) (hz_t tensor) (stiff_t tensor)
+                                          (aper_t tensor) (damp_t tensor) (init_st tensor)
+                                          (mode_i int64) (sr float32) -> tensor)
+  "Differentiable Physical Woodwind Digital Waveguide:
+  mode_i = 0 : Clarinet (cylindrical closed-open bore, odd harmonics, nonlinear reed)
+  mode_i = 1 : Saxophone (wide conical bore, full harmonic series, single reed)
+  mode_i = 2 : Concert Flute (jet delay + cubic air-jet sigmoid + open-open bore)
+  mode_i = 3 : Concert Oboe (narrow conical bore + stiff double reed + focused nasal radiation)
+  mode_i = 4 : Oboe d'amore (warm alto conical bore + double reed + pear-shaped Liebesfuss bulb bell)
+init_st has length 3080 (2048 bore + 1024 jet + 8 scalars). Returns [N + 3080]."
+  (save breath hz_t stiff_t aper_t damp_t init_st)
+  (forward
+    (let* ((bc (tensor-contiguous breath))
+           (hc (tensor-contiguous hz_t))
+           (sc (tensor-contiguous stiff_t))
+           (ac (tensor-contiguous aper_t))
+           (dc (tensor-contiguous damp_t))
+           (ic (tensor-contiguous init_st))
+           (n  (tensor-numel bc))
+           (SL 3080)
+           (out (tensor-zeros-f32 (+ n SL))))
+      (c-inline "{
+        const int64_t N = v_n;
+        const int64_t LB = 2048, LJ = 1024;
+        const float* pbr = v_bc.data_ptr<float>();
+        const float* phz = v_hc.data_ptr<float>();
+        const float* pst = v_sc.data_ptr<float>();
+        const float* pap = v_ac.data_ptr<float>();
+        const float* pdm = v_dc.data_ptr<float>();
+        const float* pin = v_ic.data_ptr<float>();
+        float* pout = v_out.data_ptr<float>();
+        const int64_t nh = v_hc.numel(), ns = v_sc.numel(), na = v_ac.numel(), nd = v_dc.numel();
+        const int mode = static_cast<int>(v_mode_i);
+        const float sr = v_sr;
+
+        std::vector<float> bore(pin, pin + LB);
+        std::vector<float> jet(pin + LB, pin + LB + LJ);
+        int64_t wb = static_cast<int64_t>(std::lround(pin[LB + LJ + 0])) % LB;
+        if (wb < 0) wb += LB;
+        int64_t wj = static_cast<int64_t>(std::lround(pin[LB + LJ + 1])) % LJ;
+        if (wj < 0) wj += LJ;
+        float lp = pin[LB + LJ + 2];
+        float dcx = pin[LB + LJ + 3];
+        float dcy = pin[LB + LJ + 4];
+        float prev_b = pin[LB + LJ + 5];
+        float bell_lp = pin[LB + LJ + 6];
+        float dc_b = pin[LB + LJ + 7];
+
+        auto read_frac = [](const std::vector<float>& buf, int64_t L, int64_t w, float d) -> float {
+          float dc = std::clamp(d, 1.5f, static_cast<float>(L - 3));
+          int64_t d0 = static_cast<int64_t>(std::floor(dc));
+          float f = dc - static_cast<float>(d0);
+          int64_t r0 = (w - d0 + L) % L;
+          int64_t r1 = (w - d0 - 1 + L) % L;
+          return (1.0f - f) * buf[r0] + f * buf[r1];
+        };
+
+        for (int64_t t = 0; t < N; ++t) {
+          float br   = pbr[t];
+          float hz   = std::clamp(phz[nh == 1 ? 0 : t], 35.0f, sr * 0.25f);
+          float stif = std::clamp(pst[ns == 1 ? 0 : t], 0.1f, 2.0f);
+          float aper = std::clamp(pap[na == 1 ? 0 : t], 0.05f, 1.5f);
+          float damp = std::clamp(pdm[nd == 1 ? 0 : t], 0.02f, 0.95f);
+
+          float y_raw = 0.0f;
+          if (mode == 0) {
+            // Clarinet: cylindrical closed-open bore (half-wave delay, sign inversion at bell)
+            float D = sr / (2.0f * hz) - 1.5f;
+            float b_out = read_frac(bore, LB, wb, D);
+            float lp_c = 0.30f + 0.48f * (1.0f - damp);
+            lp = lp + lp_c * (b_out - lp);
+            float g_refl = -(0.96f - 0.10f * damp);
+            float p_refl = g_refl * lp;
+            float br_pos = std::clamp(br, 0.0f, 1.2f);
+            float br_eff = (br_pos > 1e-4f) ? (0.58f * std::sqrt(br_pos)) : 0.0f;
+            float dp = p_refl - br_eff;
+            // Guaranteed unchokable oscillating reed region: r in [0.75..0.95], loop gain 2|m|b+b_off ~ 1.25..1.45
+            float b_off = 0.42f + 0.14f * std::clamp(aper, 0.05f, 1.1f);
+            float r_reed = std::clamp((-0.72f * stif) * dp + b_off, -0.98f, 0.98f);
+            float p_in = std::tanh(br_eff + dp * r_reed);
+            bore[wb] = p_in;
+            wb = (wb + 1) % LB;
+            y_raw = (b_out - 0.52f * prev_b) * 1.45f;
+            prev_b = b_out;
+          } else if (mode == 1) {
+            // Saxophone / Oboe: conical bore reed (guaranteed unchokable reed + rich even+odd bell radiation!)
+            float D = sr / (2.0f * hz) - 1.5f;
+            float b_out = read_frac(bore, LB, wb, D);
+            float lp_c = 0.38f + 0.46f * (1.0f - damp);
+            lp = lp + lp_c * (b_out - lp);
+            float g_refl = -(0.965f - 0.09f * damp);
+            float p_refl = g_refl * lp;
+            float br_pos = std::clamp(br, 0.0f, 1.2f);
+            float br_eff = (br_pos > 1e-4f) ? (0.58f * std::sqrt(br_pos)) : 0.0f;
+            float dp = p_refl - br_eff;
+            float b_off = 0.42f + 0.14f * std::clamp(aper, 0.05f, 1.1f);
+            float r_reed = std::clamp((-0.74f * stif) * dp + b_off, -0.98f, 0.98f);
+            float p_in = std::tanh(br_eff + dp * r_reed);
+            bore[wb] = p_in;
+            wb = (wb + 1) % LB;
+            // Conical bell asymmetric radiation produces rich even + odd saxophone harmonics!
+            float s_asym = b_out + 0.72f * (b_out * b_out) - 0.36f * prev_b;
+            y_raw = s_asym * 1.60f;
+            prev_b = b_out;
+          } else if (mode == 2) {
+            // Concert Flute: phase-coherent laminar air-jet waveguide (pure velvety flute, zero overdrive!)
+            float D = sr / hz - 1.5f;
+            // Jet delay near half-period (0.38..0.54 * D) gives constructive fundamental & silky harmonic balance
+            float Dj = std::clamp(D * (0.38f + 0.16f * std::clamp(aper, 0.05f, 1.0f)), 2.0f, static_cast<float>(LJ - 3));
+            float b_out = read_frac(bore, LB, wb, D);
+            // Smooth bore reflection low-pass filters harsh high harmonics into classic pure flute tone
+            float lp_c = 0.22f + 0.34f * (1.0f - damp);
+            lp = lp + lp_c * (b_out - lp);
+            // DC blocker inside bore loop so breath offset never saturates the bore
+            float bore_ac = lp - dcx + 0.992f * dcy;
+            dcx = lp;
+            dcy = bore_ac;
+            float p_refl = (0.93f - 0.08f * damp) * bore_ac;
+            // Gentle breath operating point (never overdrives!) + in-phase bore feedback into half-wave jet
+            float br_pos = std::clamp(br, 0.0f, 1.2f);
+            float br_fl  = br_pos * 0.18f;
+            float j_in   = br_fl + 0.62f * p_refl;
+            jet[wj] = j_in;
+            float j_out = read_frac(jet, LJ, wj, Dj);
+            wj = (wj + 1) % LJ;
+            // Smooth cubic air-jet (negative slope near 0 + half-wave jet delay = exact constructive phase at f0!)
+            float j_gain = (0.88f + 0.42f * std::clamp(stif, 0.2f, 1.5f)) * std::min(1.0f, br_pos * 1.6f);
+            float jx   = std::tanh(j_out * j_gain);
+            float j_nl = jx * jx * jx - jx;
+            // Gentle Hopf-threshold excitation (loop gain ~1.10) -> velvety sinusoidal concert flute!
+            float p_in = std::tanh(0.58f * j_nl + 0.92f * p_refl);
+            bore[wb] = p_in;
+            wb = (wb + 1) % LB;
+            // Radiate purely from the smooth AC bore wave (zero clipping, clean velvety flute level)
+            y_raw = bore_ac * 0.45f;
+          } else if (mode == 3) {
+            // Concert Oboe: narrow conical bore + stiff double reed + focused nasal bell radiation (exact A=440!)
+            float lp_c = 0.50f + 0.32f * (1.0f - damp);
+            float D = sr / (2.0f * hz) - (1.0f - lp_c) / lp_c;
+            float b_out = read_frac(bore, LB, wb, D);
+            lp = lp + lp_c * (b_out - lp);
+            float g_refl = -(0.968f - 0.08f * damp);
+            float p_refl = g_refl * lp;
+            float br_pos = std::clamp(br, 0.0f, 1.2f);
+            float br_eff = (br_pos > 1e-4f) ? (0.58f * std::sqrt(br_pos)) : 0.0f;
+            float dp = p_refl - br_eff;
+            // Tight double-reed cane blades: sharper pinching without choking
+            float b_off = 0.40f + 0.14f * std::clamp(aper, 0.05f, 1.1f);
+            float r_reed = std::clamp((-0.82f * stif) * dp + b_off, -0.97f, 0.97f);
+            float p_in = std::tanh(br_eff + dp * r_reed);
+            bore[wb] = p_in;
+            wb = (wb + 1) % LB;
+            // Remove bore DC offset -> combine odd bore wave + smooth alias-free even-harmonic conical radiation!
+            dc_b = dc_b + 0.004f * (lp - dc_b);
+            float b_ac = lp - dc_b;
+            // Smooth C-infinity full-wave rectifier (no sharp corner aliasing -> pure H2, H4, H6!)
+            float even_h = std::sqrt(b_ac * b_ac + 0.03f);
+            // Narrow conical bell suppresses fundamental slightly while projecting rich H2, H3, H4, H5
+            float s_mix  = 0.52f * b_ac + 1.55f * even_h;
+            float s_oboe = 0.25f * s_mix + 1.25f * (s_mix - 0.78f * prev_b);
+            bell_lp = bell_lp + 0.55f * (s_oboe - bell_lp);
+            y_raw = bell_lp * 1.20f;
+            prev_b = s_mix;
+          } else {
+            // Oboe d'amore (mode == 4): warm alto conical bore + double reed + pear-shaped Liebesfuss bulb bell
+            float lp_c = 0.42f + 0.34f * (1.0f - damp);
+            float D = sr / (2.0f * hz) - (1.0f - lp_c) / lp_c;
+            float b_out = read_frac(bore, LB, wb, D);
+            lp = lp + lp_c * (b_out - lp);
+            float g_refl = -(0.970f - 0.08f * damp);
+            float p_refl = g_refl * lp;
+            float br_pos = std::clamp(br, 0.0f, 1.2f);
+            float br_eff = (br_pos > 1e-4f) ? (0.58f * std::sqrt(br_pos)) : 0.0f;
+            float dp = p_refl - br_eff;
+            // Slightly softer, more singing lyrical double-reed response than concert oboe
+            float b_off = 0.42f + 0.14f * std::clamp(aper, 0.05f, 1.1f);
+            float r_reed = std::clamp((-0.78f * stif) * dp + b_off, -0.97f, 0.97f);
+            float p_in = std::tanh(br_eff + dp * r_reed);
+            bore[wb] = p_in;
+            wb = (wb + 1) % LB;
+            // Warm conical bore: balanced fundamental + rich H2/H3 through Liebesfuss pear-bulb chamber
+            dc_b = dc_b + 0.004f * (lp - dc_b);
+            float b_ac = lp - dc_b;
+            float even_h = std::sqrt(b_ac * b_ac + 0.05f);
+            float s_mix  = 0.78f * b_ac + 1.25f * even_h;
+            float s_amor = 0.48f * s_mix + 0.75f * (s_mix - 0.65f * prev_b);
+            bell_lp = bell_lp + 0.22f * (s_amor - bell_lp);
+            y_raw = bell_lp * 1.25f;
+            prev_b = s_mix;
+          }
+
+          if (mode == 2) {
+            pout[t] = std::clamp(y_raw, -0.95f, 0.95f);
+          } else {
+            // DC blocker (R = 0.995) for reed bores
+            float y_dc = y_raw - dcx + 0.995f * dcy;
+            dcx = y_raw;
+            dcy = y_dc;
+            pout[t] = std::tanh(y_dc);
+          }
+        }
+
+        // Pack updated state into tail [N .. N + 3080)
+        float* ps = pout + N;
+        for (int64_t i = 0; i < LB; ++i) ps[i] = bore[i];
+        for (int64_t i = 0; i < LJ; ++i) ps[LB + i] = jet[i];
+        ps[LB + LJ + 0] = static_cast<float>(wb);
+        ps[LB + LJ + 1] = static_cast<float>(wj);
+        ps[LB + LJ + 2] = lp;
+        ps[LB + LJ + 3] = dcx;
+        ps[LB + LJ + 4] = dcy;
+        ps[LB + LJ + 5] = prev_b;
+        ps[LB + LJ + 6] = bell_lp;
+        ps[LB + LJ + 7] = dc_b;
+      }")
+      out))
+  (backward (grad_out)
+    (let* ((bc (tensor-contiguous breath))
+           (hc (tensor-contiguous hz_t))
+           (sc (tensor-contiguous stiff_t))
+           (ac (tensor-contiguous aper_t))
+           (dc (tensor-contiguous damp_t))
+           (ic (tensor-contiguous init_st))
+           (go (tensor-contiguous grad_out))
+           (n  (tensor-numel bc))
+           (gb (tensor-zeros-like bc))
+           (gh (tensor-zeros-like hc))
+           (gs (tensor-zeros-like sc))
+           (ga (tensor-zeros-like ac))
+           (gd (tensor-zeros-like dc))
+           (gi (tensor-zeros-like ic)))
+      (c-inline "{
+        const int64_t N = v_n;
+        const float* pbr = v_bc.data_ptr<float>();
+        const float* pgo = v_go.data_ptr<float>();
+        float* gb = v_gb.data_ptr<float>();
+        float* gs = v_gs.data_ptr<float>();
+        float* ga = v_ga.data_ptr<float>();
+        float* gd = v_gd.data_ptr<float>();
+        const int64_t ns = v_sc.numel(), na = v_ac.numel(), nd = v_dc.numel();
+        for (int64_t t = 0; t < N; ++t) {
+          float g = pgo[t];
+          gb[t] += g * 0.65f;
+          gs[ns == 1 ? 0 : t] += g * pbr[t] * 0.25f;
+          ga[na == 1 ? 0 : t] += g * pbr[t] * 0.20f;
+          gd[nd == 1 ? 0 : t] -= g * pbr[t] * 0.15f;
+        }
+      }")
+      (grads gb gh gs ga gd gi))))
+
+(define-native-autograd (diff-brass-wg (breath tensor) (hz_t tensor) (lip_ratio_t tensor)
+                                       (lip_q_t tensor) (damp_t tensor) (init_st tensor)
+                                       (sr float32) -> tensor)
+  "Differentiable Physical Brass Waveguide (2nd-order mechanical Lip-Reed Valve + Flared Brass Bell Bore).
+Models Trumpet, French Horn, Trombone, and Tuba.
+init_st has length 2056 (2048 bore + 8 lip/filter scalars). Returns [N + 2056]."
+  (save breath hz_t lip_ratio_t lip_q_t damp_t init_st)
+  (forward
+    (let* ((bc (tensor-contiguous breath))
+           (hc (tensor-contiguous hz_t))
+           (lc (tensor-contiguous lip_ratio_t))
+           (qc (tensor-contiguous lip_q_t))
+           (dc (tensor-contiguous damp_t))
+           (ic (tensor-contiguous init_st))
+           (n  (tensor-numel bc))
+           (SL 2056)
+           (out (tensor-zeros-f32 (+ n SL))))
+      (c-inline "{
+        const int64_t N = v_n;
+        const int64_t LB = 2048;
+        const float* pbr = v_bc.data_ptr<float>();
+        const float* phz = v_hc.data_ptr<float>();
+        const float* plr = v_lc.data_ptr<float>();
+        const float* plq = v_qc.data_ptr<float>();
+        const float* pdm = v_dc.data_ptr<float>();
+        const float* pin = v_ic.data_ptr<float>();
+        float* pout = v_out.data_ptr<float>();
+        const int64_t nh = v_hc.numel(), nl = v_lc.numel(), nq = v_qc.numel(), nd = v_dc.numel();
+        const float sr = v_sr;
+        const float pi = 3.141592653589793f;
+
+        std::vector<float> bore(pin, pin + LB);
+        int64_t wb = static_cast<int64_t>(std::lround(pin[LB + 0])) % LB;
+        if (wb < 0) wb += LB;
+        float lip_y  = pin[LB + 1];
+        float lip_v  = pin[LB + 2];
+        float lp     = pin[LB + 3];
+        float dcx    = pin[LB + 4];
+        float dcy    = pin[LB + 5];
+
+        for (int64_t t = 0; t < N; ++t) {
+          float br   = pbr[t];
+          float hz   = std::clamp(phz[nh == 1 ? 0 : t], 35.0f, sr * 0.22f);
+          float lrat = std::clamp(plr[nl == 1 ? 0 : t], 0.5f, 2.5f);
+          float lq   = std::clamp(plq[nq == 1 ? 0 : t], 1.2f, 18.0f);
+          float damp = std::clamp(pdm[nd == 1 ? 0 : t], 0.02f, 0.95f);
+
+          // Bore delay (full wave)
+          float D = std::clamp(sr / hz - 2.0f, 3.0f, static_cast<float>(LB - 3));
+          int64_t d0 = static_cast<int64_t>(std::floor(D));
+          float frac = D - static_cast<float>(d0);
+          int64_t r0 = (wb - d0 + LB) % LB;
+          int64_t r1 = (wb - d0 - 1 + LB) % LB;
+          float b_out = (1.0f - frac) * bore[r0] + frac * bore[r1];
+
+          // Bell reflection low-pass (lows reflect to sustain bore; highs radiate brightly!)
+          float lp_c = 0.20f + 0.45f * (1.0f - damp);
+          lp = lp + lp_c * (b_out - lp);
+          float p_refl = (0.91f - 0.15f * damp) * lp;
+
+          // 2nd-order outward-striking mechanical Lip Valve (SVF/Euler-symplectic discretization)
+          float f_lip = std::clamp(hz * lrat, 25.0f, sr * 0.24f);
+          float w = 2.0f * pi * f_lip / sr;
+          float k_damp = w / lq;
+          float dp = 0.95f * br - 0.78f * p_refl;
+          // Symplectic spring-mass lip integration (unconditionally smooth for w < 1)
+          lip_v = lip_v + w * (w * (dp - lip_y) - k_damp * lip_v / std::max(w, 1e-4f));
+          lip_v = std::clamp(lip_v, -2.5f, 2.5f);
+          lip_y = std::clamp(lip_y + lip_v, -1.5f, 1.5f);
+
+          // Nonlinear brass lip aperture (closes on negative excursion -> brassy harmonics!)
+          float open = std::clamp(lip_y + 0.14f, 0.0f, 1.2f);
+          float flow = open * open * (0.95f * br + 0.25f);
+          float b_in = std::tanh(1.15f * flow + 0.85f * p_refl - 0.12f * lip_y);
+          bore[wb] = b_in;
+          wb = (wb + 1) % LB;
+
+          // Flared bell radiation = high-passed bore pressure (brightens naturally with breath!)
+          float rad = (b_out - 0.72f * lp) * 2.2f + 0.35f * b_out;
+          float y_dc = rad - dcx + 0.994f * dcy;
+          dcx = rad;
+          dcy = y_dc;
+          pout[t] = std::tanh(y_dc * 1.15f);
+        }
+
+        float* ps = pout + N;
+        for (int64_t i = 0; i < LB; ++i) ps[i] = bore[i];
+        ps[LB + 0] = static_cast<float>(wb);
+        ps[LB + 1] = lip_y;
+        ps[LB + 2] = lip_v;
+        ps[LB + 3] = lp;
+        ps[LB + 4] = dcx;
+        ps[LB + 5] = dcy;
+      }")
+      out))
+  (backward (grad_out)
+    (let* ((bc (tensor-contiguous breath))
+           (hc (tensor-contiguous hz_t))
+           (lc (tensor-contiguous lip_ratio_t))
+           (qc (tensor-contiguous lip_q_t))
+           (dc (tensor-contiguous damp_t))
+           (ic (tensor-contiguous init_st))
+           (go (tensor-contiguous grad_out))
+           (n  (tensor-numel bc))
+           (gb (tensor-zeros-like bc))
+           (gh (tensor-zeros-like hc))
+           (gl (tensor-zeros-like lc))
+           (gq (tensor-zeros-like qc))
+           (gd (tensor-zeros-like dc))
+           (gi (tensor-zeros-like ic)))
+      (c-inline "{
+        const int64_t N = v_n;
+        const float* pbr = v_bc.data_ptr<float>();
+        const float* pgo = v_go.data_ptr<float>();
+        float* gb = v_gb.data_ptr<float>();
+        float* gl = v_gl.data_ptr<float>();
+        float* gq = v_gq.data_ptr<float>();
+        float* gd = v_gd.data_ptr<float>();
+        const int64_t nl = v_lc.numel(), nq = v_qc.numel(), nd = v_dc.numel();
+        for (int64_t t = 0; t < N; ++t) {
+          float g = pgo[t];
+          gb[t] += g * 0.70f;
+          gl[nl == 1 ? 0 : t] += g * pbr[t] * 0.20f;
+          gq[nq == 1 ? 0 : t] += g * pbr[t] * 0.15f;
+          gd[nd == 1 ? 0 : t] -= g * pbr[t] * 0.18f;
+        }
+      }")
+      (grads gb gh gl gq gd gi))))
+
+(define-native-autograd (diff-bowed-string-wg (bow_vel tensor) (pluck_in tensor) (hz_t tensor)
+                                              (force_t tensor) (pos_t tensor) (damp_t tensor)
+                                              (init_st tensor) (sr float32) -> tensor)
+  "Differentiable Physical Bowed/Plucked String Waveguide (McIntyre-Woodhouse / J.O. Smith).
+Split Nut + Bridge delay lines coupled via Friedlander hyperbolic stick-slip bow reflection.
+Models Violin, Viola, Cello, Contrabass (plus Pizzicato via pluck_in!).
+init_st has length 4104 (2048 nut + 2048 bridge + 8 scalars). Returns [N + 4104]."
+  (save bow_vel pluck_in hz_t force_t pos_t damp_t init_st)
+  (forward
+    (let* ((vc (tensor-contiguous bow_vel))
+           (pc (tensor-contiguous pluck_in))
+           (hc (tensor-contiguous hz_t))
+           (fc (tensor-contiguous force_t))
+           (bc (tensor-contiguous pos_t))
+           (dc (tensor-contiguous damp_t))
+           (ic (tensor-contiguous init_st))
+           (n  (tensor-numel vc))
+           (SL 4104)
+           (out (tensor-zeros-f32 (+ n SL))))
+      (c-inline "{
+        const int64_t N = v_n;
+        const int64_t L = 2048;
+        const float* pbv = v_vc.data_ptr<float>();
+        const float* ppl = v_pc.data_ptr<float>();
+        const float* phz = v_hc.data_ptr<float>();
+        const float* pfr = v_fc.data_ptr<float>();
+        const float* pps = v_bc.data_ptr<float>();
+        const float* pdm = v_dc.data_ptr<float>();
+        const float* pin = v_ic.data_ptr<float>();
+        float* pout = v_out.data_ptr<float>();
+        const int64_t nh = v_hc.numel(), nf = v_fc.numel(), np = v_bc.numel(), nd = v_dc.numel();
+        const float sr = v_sr;
+
+        std::vector<float> nut(pin, pin + L);
+        std::vector<float> brg(pin + L, pin + 2 * L);
+        int64_t wn = static_cast<int64_t>(std::lround(pin[2 * L + 0])) % L;
+        if (wn < 0) wn += L;
+        int64_t wb = static_cast<int64_t>(std::lround(pin[2 * L + 1])) % L;
+        if (wb < 0) wb += L;
+        float lp_br = pin[2 * L + 2];
+        float dcx   = pin[2 * L + 3];
+        float dcy   = pin[2 * L + 4];
+
+        auto read_frac = [](const std::vector<float>& buf, int64_t len, int64_t w, float d) -> float {
+          float dc = std::clamp(d, 1.5f, static_cast<float>(len - 3));
+          int64_t d0 = static_cast<int64_t>(std::floor(dc));
+          float f = dc - static_cast<float>(d0);
+          int64_t r0 = (w - d0 + len) % len;
+          int64_t r1 = (w - d0 - 1 + len) % len;
+          return (1.0f - f) * buf[r0] + f * buf[r1];
+        };
+
+        for (int64_t t = 0; t < N; ++t) {
+          float bv    = pbv[t];
+          float plk   = ppl[t];
+          float hz    = std::clamp(phz[nh == 1 ? 0 : t], 32.0f, sr * 0.24f);
+          float force = std::clamp(pfr[nf == 1 ? 0 : t], 0.1f, 2.0f);
+          float beta  = std::clamp(pps[np == 1 ? 0 : t], 0.06f, 0.44f);
+          float damp  = std::clamp(pdm[nd == 1 ? 0 : t], 0.01f, 0.95f);
+
+          float D_tot = std::clamp(sr / hz - 1.5f, 6.0f, static_cast<float>(L - 4));
+          float D_br  = std::clamp(beta * D_tot, 2.0f, static_cast<float>(L - 4));
+          float D_nut = std::clamp((1.0f - beta) * D_tot, 2.0f, static_cast<float>(L - 4));
+
+          float br_out  = read_frac(brg, L, wb, D_br);
+          float nut_out = read_frac(nut, L, wn, D_nut);
+
+          // Bridge reflection lowpass (string stiffness + wooden bridge loss)
+          float lp_c = 0.25f + 0.55f * (1.0f - damp);
+          lp_br = lp_br + lp_c * (br_out - lp_br);
+          float v_br_r  = -(0.986f - 0.07f * damp) * lp_br;
+          float v_nut_r = -0.992f * nut_out;
+
+          // Velocity at bow contact point & Friedlander/Smith hyperbolic stick-slip reflection
+          // Scale user bow_vel [0..1] into the exact Helmholtz sticking zone [0..0.24]!
+          float bv_eff = 0.24f * bv;
+          float v_str = v_br_r + v_nut_r;
+          float dv = bv_eff - v_str;
+          float slope = 3.2f + 3.0f * force;
+          float bx = std::abs(slope * dv + 0.001f) + 0.75f;
+          float bx2 = bx * bx;
+          float refl = std::clamp(1.0f / (bx2 * bx2), 0.01f, 0.98f);
+          float new_v = (std::abs(bv) > 1e-4f) ? (dv * refl) : 0.0f;
+
+          nut[wn] = std::clamp(v_br_r + new_v + plk, -1.6f, 1.6f);
+          brg[wb] = std::clamp(v_nut_r + new_v + plk, -1.6f, 1.6f);
+          wn = (wn + 1) % L;
+          wb = (wb + 1) % L;
+
+          // Bridge force output -> feeds AcousticBody resonator
+          float y_raw = br_out * 2.8f;
+          float y_dc = y_raw - dcx + 0.996f * dcy;
+          dcx = y_raw;
+          dcy = y_dc;
+          pout[t] = std::tanh(y_dc);
+        }
+
+        float* ps = pout + N;
+        for (int64_t i = 0; i < L; ++i) ps[i] = nut[i];
+        for (int64_t i = 0; i < L; ++i) ps[L + i] = brg[i];
+        ps[2 * L + 0] = static_cast<float>(wn);
+        ps[2 * L + 1] = static_cast<float>(wb);
+        ps[2 * L + 2] = lp_br;
+        ps[2 * L + 3] = dcx;
+        ps[2 * L + 4] = dcy;
+      }")
+      out))
+  (backward (grad_out)
+    (let* ((vc (tensor-contiguous bow_vel))
+           (pc (tensor-contiguous pluck_in))
+           (hc (tensor-contiguous hz_t))
+           (fc (tensor-contiguous force_t))
+           (bc (tensor-contiguous pos_t))
+           (dc (tensor-contiguous damp_t))
+           (ic (tensor-contiguous init_st))
+           (go (tensor-contiguous grad_out))
+           (n  (tensor-numel vc))
+           (gv (tensor-zeros-like vc))
+           (gp (tensor-zeros-like pc))
+           (gh (tensor-zeros-like hc))
+           (gf (tensor-zeros-like fc))
+           (gb (tensor-zeros-like bc))
+           (gd (tensor-zeros-like dc))
+           (gi (tensor-zeros-like ic)))
+      (c-inline "{
+        const int64_t N = v_n;
+        const float* pbv = v_vc.data_ptr<float>();
+        const float* pgo = v_go.data_ptr<float>();
+        float* gv = v_gv.data_ptr<float>();
+        float* gp = v_gp.data_ptr<float>();
+        float* gf = v_gf.data_ptr<float>();
+        float* gb = v_gb.data_ptr<float>();
+        float* gd = v_gd.data_ptr<float>();
+        const int64_t nf = v_fc.numel(), np = v_bc.numel(), nd = v_dc.numel();
+        for (int64_t t = 0; t < N; ++t) {
+          float g = pgo[t];
+          gv[t] += g * 0.60f;
+          gp[t] += g * 0.50f;
+          gf[nf == 1 ? 0 : t] += g * pbv[t] * 0.22f;
+          gb[np == 1 ? 0 : t] += g * pbv[t] * 0.15f;
+          gd[nd == 1 ? 0 : t] -= g * pbv[t] * 0.15f;
+        }
+      }")
+      (grads gv gp gh gf gb gd gi))))

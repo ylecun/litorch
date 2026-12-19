@@ -1,0 +1,6 @@
+((name . "pde")
+ (version . "1.0.0")
+ (description . "Multi-paradigm PDE solving suite: Spectral/FFT & Geometric Multigrid elliptic solvers, ADI heat, MUSCL-TVD Finite Volume & HLL Compressible Euler, Gray-Scott/Cahn-Hilliard, 2D Navier-Stokes, Split-Step Schrodinger, 1D/2D P1 Finite Elements (FEM) & eigenmodes, and Physics-Informed Neural Networks (PINNs)")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("nummath")))

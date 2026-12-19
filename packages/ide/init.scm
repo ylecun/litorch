@@ -3038,9 +3038,9 @@ Optional args: `(ide 'translate-source! [src-text] [mode-str])`."
             cb-examples (ComboBox "Load Example..."
                                   "examples/core/teaser.scm"
                                   "examples/neural/mlp_xor.scm"
-                                  "examples/algorithms/gofai_demo.scm"
-                                  "examples/core/cwm_trace_demo.scm"
-                                  "examples/neural/proof_world_model_demo.scm")
+                                  "examples/gofai/gofai_demo.scm"
+                                  "examples/trace/cwm_trace_demo.scm"
+                                  "examples/proof_world_model/proof_world_model_demo.scm")
             ed-find (LineEdit))
       (ed-find.set-placeholder! "Find in buffer...")
       (cb-mode.set-current-index! (cond ((eq? mode 'emacs) 0)

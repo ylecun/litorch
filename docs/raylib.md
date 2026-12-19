@@ -19,7 +19,7 @@ Or build against a system-installed raylib (`RAYLIB_PREFIX=/usr/local` by defaul
 ```bash
 make raylib
 ./litorch tests/test_raylib.scm
-./litorch examples/graphics/raylib_demo.scm
+./litorch examples/raylib/raylib_demo.scm
 ```
 
 ---
@@ -101,7 +101,7 @@ make raylib
 
 ## Demo
 
-See [`examples/graphics/raylib_demo.scm`](../examples/graphics/raylib_demo.scm) for a full 60 FPS interactive demo combining a 3D PyTorch heightmap terrain, a live GPU-streamed PyTorch plasma texture on a spinning torus knot, 3D mouse ray-picking with PyTorch-synthesized FM audio, a custom GLSL post-processing shader, and a Picture-in-Picture Vision FBO read back as a PyTorch Tensor every frame.
+See [`examples/raylib/raylib_demo.scm`](../examples/raylib/raylib_demo.scm) for a full 60 FPS interactive demo combining a 3D PyTorch heightmap terrain, a live GPU-streamed PyTorch plasma texture on a spinning torus knot, 3D mouse ray-picking with PyTorch-synthesized FM audio, a custom GLSL post-processing shader, and a Picture-in-Picture Vision FBO read back as a PyTorch Tensor every frame.
 
 <!-- doc-nav -->
 ---

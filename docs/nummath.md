@@ -9,7 +9,7 @@
 
 Run the interactive showcase:
 ```bash
-./litorch examples/algorithms/nummath_demo.scm
+./litorch examples/nummath/nummath_demo.scm
 ```
 
 ---

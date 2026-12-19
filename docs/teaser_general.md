@@ -266,6 +266,8 @@ Remember how every Lisp expression is just a nested list like `(+ (* 2 x) 1)`? B
 - **Symbolic math & automatic code optimization**: Give LiTorch a math formula and `packages/sym` can differentiate it symbolically, print it as LaTeX, or compile it into a fused C++17 kernel.
 - **Catching shape bugs before running**: `packages/shape_verify` uses the Microsoft Z3 solver to mathematically *prove* that every layer in a neural network matches in dimensions—before allocating a single tensor.
 
+*(Dive deeper with runnable examples of differentiable program synthesis, Z3 verification-in-the-loop, and self-modifying graphs in **[Why Homoiconicity + Autograd? Superpowers Unlocked](homoiconicity_autograd.md)** and the **[Homoiconic DL Compiler Suite](dl_compiler.md)**.)*
+
 ---
 
 ## 7. Live Interactivity: Never Restart to Experiment or Debug
@@ -295,9 +297,9 @@ Run any of these from the repository root:
 
 # Interactive demos across domains:
 ./litorch examples/games/lunar_lander.scm              # Arcade game with live REPL autopilot
-./litorch examples/graphics/gl3d_demo.scm              # Interactive 3D OpenGL surface
-./litorch examples/graphics/cgal_demo.scm              # Interactive 3D CAD solid modeling
-./litorch examples/audio/eurorack_studio.scm           # Differentiable modular synthesizer
+./litorch examples/gl3d/gl3d_demo.scm              # Interactive 3D OpenGL surface
+./litorch examples/cgal/cgal_demo.scm              # Interactive 3D CAD solid modeling
+./litorch examples/eurorack_gui/eurorack_studio.scm           # Differentiable modular synthesizer
 ./litorch examples/neural/lenet_mnist_gui.scm --run    # Live neural network training dashboard
 ```
 
@@ -309,6 +311,8 @@ Run any of these from the repository root:
 |---|---|
 | **Compare LiTorch side-by-side with Python & PyTorch** | **[3-Minute Teaser for Python & PyTorch Developers](teaser.md)** |
 | **Learn LiTorch step by step from the ground up** | **[16-Chapter Tutorial](tutorial.md)** |
+| **Explore homoiconicity + autograd superpowers (with examples)** | **[Why Homoiconicity + Autograd?](homoiconicity_autograd.md)** |
+| **See graph fusion, Z3 shape proofs & zero-tape AD** | **[Homoiconic DL Compiler Suite](dl_compiler.md)** |
 | **Look up all language forms & syntax** | **[Language & Standard Library Reference](language.md)** |
 | **Browse every standard library & package** | **[Documentation Index & Build Guide](README.md)** |
 | **Explore 35+ runnable demos** | **[Examples Catalog](../examples/README.md)** |

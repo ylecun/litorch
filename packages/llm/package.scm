@@ -1,0 +1,6 @@
+((name . "llm")
+ (version . "1.0.0")
+ (description . "Native Hugging Face LLM runtime in LiTorch (Qwen3, Llama 3, Ministral 3 / Mistral): RoPE, GQA, KV-cache, sharded .safetensors loader, C++17 BPE tokenizer, and streaming generation")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("nnlib")))

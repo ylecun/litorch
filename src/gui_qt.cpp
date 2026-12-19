@@ -42,6 +42,7 @@
 #include <QTimer>
 #include <QTransform>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QWidget>
 
 #include <algorithm>
@@ -344,6 +345,7 @@ public:
     void set_on_press(std::shared_ptr<CallbackSlot> cb) { on_press_ = std::move(cb); }
     void set_on_move(std::shared_ptr<CallbackSlot> cb) { on_move_ = std::move(cb); }
     void set_on_release(std::shared_ptr<CallbackSlot> cb) { on_release_ = std::move(cb); }
+    void set_on_wheel(std::shared_ptr<CallbackSlot> cb) { on_wheel_ = std::move(cb); }
     void set_on_key_press(std::shared_ptr<CallbackSlot> cb) { on_key_press_ = std::move(cb); }
     void set_on_key_release(std::shared_ptr<CallbackSlot> cb) { on_key_release_ = std::move(cb); }
 
@@ -405,6 +407,25 @@ protected:
         QWidget::mouseReleaseEvent(ev);
     }
 
+    void wheelEvent(QWheelEvent* ev) override {
+        if (on_wheel_) {
+            auto [x, y] = map_pos(ev->position());
+            double dy = static_cast<double>(ev->angleDelta().y());
+            if (dy == 0.0 && !ev->pixelDelta().isNull()) {
+                dy = static_cast<double>(ev->pixelDelta().y()) * 2.0;
+            }
+            double dx = static_cast<double>(ev->angleDelta().x());
+            if (dx == 0.0 && !ev->pixelDelta().isNull()) {
+                dx = static_cast<double>(ev->pixelDelta().x()) * 2.0;
+            }
+            on_wheel_->invoke({Val::make_float(x), Val::make_float(y),
+                               Val::make_float(dy), Val::make_float(dx)});
+            ev->accept();
+            return;
+        }
+        QWidget::wheelEvent(ev);
+    }
+
     void keyPressEvent(QKeyEvent* ev) override {
         if (ev->isAutoRepeat()) {
             ev->accept();
@@ -437,6 +458,7 @@ private:
     std::shared_ptr<CallbackSlot> on_press_;
     std::shared_ptr<CallbackSlot> on_move_;
     std::shared_ptr<CallbackSlot> on_release_;
+    std::shared_ptr<CallbackSlot> on_wheel_;
     std::shared_ptr<CallbackSlot> on_key_press_;
     std::shared_ptr<CallbackSlot> on_key_release_;
 };
@@ -1575,6 +1597,11 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
     def("qt-canvas-on-mouse-release!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
         auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas-on-mouse-release!"));
         c->set_on_release(std::make_shared<CallbackSlot>(args.at(1), call_env));
+        return Val::make_void();
+    });
+    def("qt-canvas-on-wheel!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        auto* c = static_cast<LiTorchCanvas*>(unwrap_qobj<QWidget>(args.at(0), "qt-canvas-on-wheel!"));
+        c->set_on_wheel(std::make_shared<CallbackSlot>(args.at(1), call_env));
         return Val::make_void();
     });
     def("qt-canvas-on-key-press!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {

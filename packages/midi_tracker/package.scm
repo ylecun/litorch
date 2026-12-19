@@ -1,0 +1,6 @@
+((name . "midi_tracker")
+ (version . "1.0.0")
+ (description . "Full-featured MIDI Tracker library: patterns, effects, sub-tick sequencer, SMF (.mid) I/O, and multi-timbral synth")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ()))

@@ -432,6 +432,7 @@ live matching parenthesis highlighting, and Scheme-interceptable key events (for
   (method (on-mouse-press cb) "Register (lambda (x y button) ...) mouse press handler." (qt-canvas-on-mouse-press! handle cb) self)
   (method (on-mouse-move cb) "Register (lambda (x y buttons) ...) mouse move handler." (qt-canvas-on-mouse-move! handle cb) self)
   (method (on-mouse-release cb) "Register (lambda (x y button) ...) mouse release handler." (qt-canvas-on-mouse-release! handle cb) self)
+  (method (on-wheel cb) "Register (lambda (x y delta-y delta-x) ...) mouse wheel handler." (qt-canvas-on-wheel! handle cb) self)
   (method (on-key-press cb) "Register (lambda (key-sym) ...) keyboard press handler." (qt-canvas-on-key-press! handle cb) self)
   (method (on-key-release cb) "Register (lambda (key-sym) ...) keyboard release handler." (qt-canvas-on-key-release! handle cb) self))
 

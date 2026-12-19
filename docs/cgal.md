@@ -15,7 +15,7 @@ make -j$(nproc) cgal           # or: make USE_XPU=1 cgal
 
 # 3. Verify with the automated test suite & interactive CAD studio
 ./litorch tests/test_cgal.scm
-./litorch examples/graphics/cgal_demo.scm
+./litorch examples/cgal/cgal_demo.scm
 ```
 
 ---

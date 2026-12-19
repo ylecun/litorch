@@ -74,6 +74,8 @@ Complete manual and build guide: **[docs/README.md](docs/README.md)**.
 - **[Friendly Guided Tour (No Lisp or Autograd Needed)](docs/teaser_general.md)** — Gentle introduction to Lisp syntax, tensors, automatic differentiation, objects, native C++ speed, and live interactivity
 - **[3-Minute Teaser for Python & PyTorch Developers](docs/teaser.md)** — Side-by-side comparison with Python + PyTorch and live showcase (`./litorch examples/core/teaser.scm`)
 - **[16-Chapter Tutorial (Python → PyTorch → LiTorch)](docs/tutorial.md)** — Comprehensive hands-on guide from basics to world models, inline C++, and live debugging
+- **[Why Homoiconicity + Autograd? Superpowers Unlocked](docs/homoiconicity_autograd.md)** — Runnable examples of AST rewriting, differentiable program synthesis, Z3 CEGIS training, hybrid symbolic–numeric AD, and self-modifying graphs
+- **[Homoiconic Deep Learning Compiler Suite](docs/dl_compiler.md)** — Algebraic graph fusion (`dl_opt`), Z3 static shape proofs (`shape_verify`), and zero-tape OpenMP AD (`ad_compile`)
 - **[Overview, Building (Linux & macOS) & CLI/REPL Guide](docs/README.md)** — Prerequisites, build flags, REPL shortcuts, debugger, and repository map
 - **[Examples Catalog](examples/README.md)** — 35+ runnable demos organized by domain
 
@@ -102,18 +104,26 @@ Built-in language runtime and lean core libraries shipping in `lib/`:
 
 Self-contained optional domain packages in `packages/` (immediately importable with `(import "<name>")` and listed in [`packages/registry.scm`](packages/registry.scm)):
 
-- **Homoiconic DL Compiler, Symbolic AI, Reasoning & World Models**
+- **Homoiconic DL Compiler, Native LLMs, Symbolic AI, Reasoning & World Models**
+  - [Native Hugging Face Open-Weights LLM Runtime (`packages/llm`)](docs/llm.md) — Qwen3, Llama 3, Ministral 3 / Mistral: RoPE, GQA, KV-cache, sharded `.safetensors`, C++17 BPE tokenizer & streaming generation
   - [Homoiconic Deep Learning Compiler Suite (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`)](docs/dl_compiler.md) — Graph fusion, Z3 static shape proofs & zero-tape OpenMP AD
   - [Symbolic Codegen, Control/MPC, PPL & Z3 SMT (`packages/sym`, `packages/control`, `packages/prob`, `packages/z3`)](docs/advanced_libraries.md)
   - [GOFAI Symbolic & Neuro-Symbolic Inference Engine (`packages/gofai`)](docs/gofai.md) — Unification, Prolog, MYCIN, differentiable soft-logic, CSP, STRIPS, Frames
   - [Lean 4 Bridge & Proof World Model (`packages/lean`, `packages/proof_world_model`)](docs/lean.md) — Persistent tactic server & JEPA proof search
   - [Execution Tracing for Code World Models (`packages/trace`)](docs/tracing.md) — C++ VM state-transition JSONL traces
   - [DWIM Code Synthesis & Bidirectional PyTorch ↔ LiTorch Translators (`packages/dwim`, `packages/translate`, `packages/py_compat`)](docs/translators.md)
-- **Applied Mathematics & Vector Search**
+- **Applied Mathematics, PDEs & Vector Search**
   - [Applied Mathematics & Numerical Methods (`packages/nummath`)](docs/nummath.md) — ODEs/Neural ODEs, quadrature, roots, splines, special functions, matrix functions, iterative linalg, wavelets/DCT, stats/Kalman, Sinkhorn OT, PDEs, LP/QP/ADMM
   - [Numerical Optimization Submodule (`packages/nummath/optim.scm`)](docs/optim.md) — Strong-Wolfe CG, BFGS, L-BFGS, Newton-CG, Nelder-Mead
+  - [Multi-Paradigm PDE Solving Suite (`packages/pde`)](docs/pde.md) — Spectral/Multigrid elliptic, ADI heat, MUSCL-TVD FVM & HLL Compressible Euler, Navier-Stokes, Split-Step Schrödinger, 1D/2D P1 FEM & eigenmodes, PINNs & Inverse PDEs
+  - [Symbolic Regression Suite (`packages/symreg`)](docs/symreg.md) — Homoiconic PySR-style Evolutionary GP + PyTorch Autograd constant optimization, SINDy sparse equation & ODE discovery (STLSQ), Differentiable Equation Learner (EQL), Pareto frontier & LaTeX/PyTorch export
+  - [Zeroth-Order Optimization Suite (`packages/nevergrad`)](docs/nevergrad.md) — Facebook Nevergrad-inspired gradient-free ask-and-tell optimization (`CMA`, `DiagonalCMA`, `TwoPointsDE`, `PSO`, `SPSA`, `TBPSA`, `BayesOpt`, `NGOpt` wizard, mixed `Instrumentation`, constrained & parallel search)
+  - [Graph Theory & Algorithms (`packages/graph`)](docs/graph.md) — NetworkX-style `Graph`/`DiGraph`, BFS/DFS, Tarjan SCC/bridges/articulation points, Dijkstra/A\*/Bellman-Ford/Floyd-Warshall, Kruskal/Prim MST, Edmonds–Karp max-flow/min-cut, bipartite matching, DSATUR coloring, Bron–Kerbosch cliques, PageRank, Brandes betweenness, spectral clustering & PyTorch/GNN bridges
+  - [Reinforcement Learning Suite (`packages/rl`)](docs/rl.md) — Gymnasium-style envs, Replay/PER/GAE buffers, Value/Policy Iteration, Bandits (UCB1/Thompson), Tabular RL (Q-Learning, SARSA, Double-Q, TD($\lambda$), Dyna-Q), Deep Discrete RL (Double/Dueling DQN, REINFORCE, A2C, PPO), Continuous Control (DDPG, TD3, SAC) & MCTS
   - [Meta FAISS Vector Similarity Search & Clustering (`packages/faiss`)](docs/faiss.md)
-- **IDE, GUI**
+- **IDE, GUI & Plotting**
+  - [Matplotlib-Style Plotting Package (`packages/plot`)](docs/plot.md) — Familiar `pyplot` & OOP `Figure`/`Axes` API (2D/3D charts, contours, heatmaps, themes, Qt 6 viewer & PNG/SVG export)
+  - [Remote Interactive Sessions & Cluster Monitor (`packages/remote_session`)](docs/remote_session.md) — Launch & control remote SSH / Slurm GPU cluster / TCP LiTorch sessions from a local Live REPL with local interactive Qt 6 metric plots, tensor frame streaming & live parameter sliders
   - [LiTorch IDE (`packages/ide`)](docs/ide.md) — Self-hosted Qt 6 Editor (Emacs/Standard/Vim), live REPL, Inspector & Translator (`./scripts/litorch-ide`)
   - [Qt 6 OOP GUI Toolkit & Live REPL (`packages/gui`)](docs/gui.md)
 - **3D Graphics & CAD**
@@ -138,31 +148,32 @@ Browse all 35+ runnable examples in **[examples/README.md](examples/README.md)**
 # Core, Compiler, Tracing & Distributed RPC
 ./litorch examples/core/teaser.scm                         # 5-second live feature tour
 ./litorch examples/core/bench_fib.scm                      # Bytecode VM vs define-native C++17 benchmark
-./litorch examples/core/cwm_trace_demo.scm                 # C++ VM execution traces for Code World Models
-./litorch examples/core/remote_demo.scm                    # Binary Tensor RPC & 4-worker parallel gradients
+./litorch examples/trace/cwm_trace_demo.scm                 # C++ VM execution traces for Code World Models
+./litorch examples/remote/remote_demo.scm                    # Binary Tensor RPC & 4-worker parallel gradients
 
 # Deep Learning, World Models & Homoiconic Compiler
 ./litorch examples/neural/lenet_mnist_gui.scm --run        # LeNet-5 CNN + live Qt 6 hyperparameter dashboard
 ./litorch examples/neural/gpt2_text.scm                    # Mini GPT-2 causal Transformer
 ./litorch examples/neural/ctp_jepa_demo.scm                # Causal Temporal JEPA & Action-Conditioned MPC
-./litorch examples/neural/homoiconic_dl_compiler_demo.scm  # Graph Fusion + Z3 Shape Proofs + Zero-Tape AD
-./litorch examples/neural/proof_world_model_demo.scm       # Lean 4 Kernel + JEPA Proof World Model
+./litorch examples/dl_opt/homoiconic_dl_compiler_demo.scm  # Graph Fusion + Z3 Shape Proofs + Zero-Tape AD
+./litorch examples/proof_world_model/proof_world_model_demo.scm       # Lean 4 Kernel + JEPA Proof World Model
 
-# Applied Mathematics & Numerical Optimization (nummath)
-./litorch examples/algorithms/nummath_demo.scm             # Special functions, Tanh-Sinh, RK45, Riccati, Poisson PDE & Sinkhorn OT
-./litorch examples/algorithms/optim_demo.scm               # Optimization benchmark (CG, BFGS, L-BFGS, Newton-CG, Nelder-Mead)
-./litorch examples/algorithms/optim_gui_demo.scm           # Interactive Qt 6 Optimizer Race (CG/BFGS/L-BFGS)
+# Applied Mathematics, PDEs & Numerical Optimization (nummath & pde)
+./litorch examples/nummath/nummath_demo.scm             # Special functions, Tanh-Sinh, RK45, Riccati, Poisson PDE & Sinkhorn OT
+./litorch examples/pde/pde_demo.scm                 # Multigrid Poisson, Euler Sod shock, Navier-Stokes, Delaunay FEM & Schrodinger
+./litorch examples/nummath/optim_demo.scm               # Optimization benchmark (CG, BFGS, L-BFGS, Newton-CG, Nelder-Mead)
+./litorch examples/nummath/optim_gui_demo.scm           # Interactive Qt 6 Optimizer Race (CG/BFGS/L-BFGS)
 
 # Vector Search, Symbolic AI & Robotics
-./litorch examples/algorithms/faiss_demo.scm               # Meta FAISS vector search (Flat/IVF/SQ8/PQ/HNSW) & K-Means
-./litorch examples/algorithms/gofai_demo.scm               # Prolog, MYCIN, Soft-Logic, CSP, STRIPS & Frames
-./litorch examples/control/mujoco_demo.scm                 # MuJoCo 3D Robotics & PyTorch DARE-LQR Studio
+./litorch examples/faiss/faiss_demo.scm               # Meta FAISS vector search (Flat/IVF/SQ8/PQ/HNSW) & K-Means
+./litorch examples/gofai/gofai_demo.scm               # Prolog, MYCIN, Soft-Logic, CSP, STRIPS & Frames
+./litorch examples/mujoco/mujoco_demo.scm                 # MuJoCo 3D Robotics & PyTorch DARE-LQR Studio
 
 # 3D Graphics, CAD, Vision, Audio & Arcade Games
-./litorch examples/graphics/cgal_demo.scm                  # CGAL 6.x Exact B-Rep CAD Studio
-./litorch examples/graphics/video_camera_demo.scm          # Live Camera + FFmpeg PyTorch Vision Studio
-./litorch examples/audio/eurorack_studio.scm               # Interactive 26-Module Differentiable Eurorack Studio
-./litorch examples/audio/jazz_chords_demo.scm              # Causal Transformer on 2,614 Jazz Standards
+./litorch examples/cgal/cgal_demo.scm                  # CGAL 6.x Exact B-Rep CAD Studio
+./litorch examples/video/video_camera_demo.scm          # Live Camera + FFmpeg PyTorch Vision Studio
+./litorch examples/eurorack_gui/eurorack_studio.scm               # Interactive 26-Module Differentiable Eurorack Studio
+./litorch examples/jazz_chords/jazz_chords_demo.scm              # Causal Transformer on 2,614 Jazz Standards
 ./litorch examples/games/lunar_lander.scm                  # Lunar Lander arcade game (with PD Autopilot)
 ```
 

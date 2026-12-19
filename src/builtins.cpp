@@ -15,6 +15,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <readline/history.h>
+#include <readline/readline.h>
 #include <sstream>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -989,6 +991,22 @@ void register_builtins(EnvObj* env) {
         }
         std::cout << '\n' << std::flush;
         return Val::make_void();
+    });
+    def_builtin(env, "read-line", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity_range("read-line", args, 0, 1);
+        std::string prompt = args.empty() ? "" : args[0].to_display();
+        if (::isatty(STDIN_FILENO)) {
+            char* raw = ::readline(prompt.c_str());
+            if (!raw) return Val::make_bool(false);
+            std::string line(raw);
+            if (!line.empty()) ::add_history(raw);
+            std::free(raw);
+            return make_string(std::move(line));
+        }
+        if (!prompt.empty()) std::cout << prompt << std::flush;
+        std::string line;
+        if (!std::getline(std::cin, line)) return Val::make_bool(false);
+        return make_string(std::move(line));
     });
     def_builtin(env, "error", [](const std::vector<Val>& args, EnvObj*) -> Val {
         std::ostringstream oss;

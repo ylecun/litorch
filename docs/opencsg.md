@@ -15,7 +15,7 @@ make -j$(nproc) opencsg        # or: make USE_XPU=1 opencsg
 
 # 3. Verify with the automated test suite & interactive CAD studio
 QT_QPA_PLATFORM=offscreen ./litorch tests/test_opencsg.scm
-./litorch examples/graphics/opencsg_demo.scm
+./litorch examples/opencsg/opencsg_demo.scm
 ```
 
 ---

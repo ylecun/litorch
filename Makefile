@@ -311,8 +311,14 @@ test: all
 	./$(TARGET) tests/test_tensor.scm
 	./$(TARGET) tests/test_infix.scm
 	./$(TARGET) tests/test_nnlib.scm
+	./$(TARGET) tests/test_llm.scm
 	./$(TARGET) tests/test_optim.scm
 	./$(TARGET) tests/test_nummath.scm
+	./$(TARGET) tests/test_pde.scm
+	./$(TARGET) tests/test_symreg.scm
+	./$(TARGET) tests/test_nevergrad.scm
+	./$(TARGET) tests/test_graph.scm
+	./$(TARGET) tests/test_rl.scm
 	./$(TARGET) tests/test_gofai.scm
 	./$(TARGET) tests/test_ebm.scm
 	./$(TARGET) tests/test_jepa.scm
@@ -334,14 +340,20 @@ test: all
 	./$(TARGET) tests/test_prob.scm
 	@if [ -f .opt/z3/z3/lib/libz3.so ] || [ -f .opt/z3/z3/lib/libz3.dylib ]; then ./$(TARGET) tests/test_z3.scm && ./$(TARGET) tests/test_shape_verify.scm; fi
 	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_gui.scm; fi
+	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_plot.scm; fi
+	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_remote_session.scm; fi
 	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_ide.scm; fi
 	@if [ -f $(GL3D_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_gl3d.scm; fi
 	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_image.scm; fi
 	./$(TARGET) tests/test_audio.scm
 	./$(TARGET) tests/test_modular.scm
+	./$(TARGET) tests/test_vcs3_modules.scm
+	./$(TARGET) tests/test_minimoog_modules.scm
+	./$(TARGET) tests/test_physical_instruments.scm
 	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_eurorack_gui.scm; fi
 	@if [ -f $(MUSIC_SO) ]; then ./$(TARGET) tests/test_music.scm; fi
 	@if [ -f $(MUSIC_SO) ]; then ./$(TARGET) tests/test_analog_synth.scm; fi
+	./$(TARGET) tests/test_midi_tracker.scm
 	./$(TARGET) tests/test_neural_synth.scm
 	./$(TARGET) tests/test_jazz_composer.scm
 	@if [ -d data/jazz_chords ]; then ./$(TARGET) tests/test_jazz_chords.scm; fi

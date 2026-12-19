@@ -158,7 +158,7 @@ Because `send-*` and `recv` are decoupled, you can pipeline multiple requests to
 | `(pool 'pmap 'fn items)` | Map remote function `fn` over `items` across all workers in parallel batches, preserving exact input order. |
 | `(pool 'close)` | Gracefully shut down all workers. |
 
-See [examples/core/remote_demo.scm](../examples/core/remote_demo.scm) for a complete example demonstrating binary Tensor throughput (~400 MB/s over local pipes) and 4-worker distributed data-parallel gradient averaging.
+See [examples/remote/remote_demo.scm](../examples/remote/remote_demo.scm) for a complete example demonstrating binary Tensor throughput (~400 MB/s over local pipes) and 4-worker distributed data-parallel gradient averaging.
 
 ---
 

@@ -99,6 +99,31 @@ Optionally pin a default model or reasoning effort in `~/.gemini/antigravity-cli
   (dwim "a subclass of Module implementing the LeNet-5 architecture in LiTorch"))
 ```
 
+#### Referring to Live Lisp Objects & Packages with Backticks (`` `name` ``)
+
+Wrap any live Lisp identifier, dotted attribute, or package name in backticks inside your `dwim` prompt string to have LiTorch inspect it automatically and inject its live definition, metadata, or API into the synthesis prompt (including 1-character names and undocumented bindings):
+
+```scheme
+(import "dwim")
+(define (f x) (* x x))
+
+;; Refer to both an unimported package (`plot`) and a live function (`f`):
+(dwim "using the `plot` package, plot function `f` on [-5, 5]")
+
+;; Works with live tensors and imported module aliases too:
+;; `xs` injects shape=(100), dtype=float32, min/max/mean;
+;; `f` injects its live source `(define (f x) (* x x))`!
+(define xs (tensor-linspace -5.0 5.0 100))
+(dwim "using the `plot` package, plot function `f` evaluated on `xs`")
+```
+
+What backtick references resolve:
+- **Functions & macros** (e.g. `` `f` ``): injects signature, live source code via `pretty-string`, and docstring.
+- **Tensors** (e.g. `` `xs` ``): injects `shape`, `dtype`, `device`, `numel`, and min/max/mean stats.
+- **Classes, instances & imported modules** (e.g. `` `plt` ``, `` `my-model` ``, `` `plt.plot` ``): injects fields, methods, or module exports.
+- **Unimported packages/libraries** (e.g. `` `plot` ``, `` `nummath` ``): injects the `(import "...")` form, package description, and header quick-start API.
+- **Cache-aware**: the resolved metadata is included in the DWIM cache key, so redefining `f` or changing `xs` automatically invalidates stale cached code.
+
 ### 1.3 Per-Call Options & Inspection API
 
 Pass optional keyword arguments directly to `(dwim spec ...)` or `(define-dwim sig spec ...)`:

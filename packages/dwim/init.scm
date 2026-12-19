@@ -153,10 +153,174 @@
         (else
          (loop (+ i 1) #f (if start (cons (substring s start i) acc) acc)))))))
 
-(define (%dwim-collect-live-docs spec)
+(define (%dwim-truncate s max-len)
+  (if (<= (string-length s) max-len)
+      s
+      (string-append (substring s 0 max-len) "\n    ...")))
+
+(define (%dwim-indent-lines s prefix)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (start 0) (lines '()))
+      (cond
+        ((>= i n)
+         (let ((last (substring s start n)))
+           (string-join (map (lambda (ln) (string-append prefix ln))
+                             (reverse (cons last lines)))
+                        "\n")))
+        ((eq? (string-ref s i) #\newline)
+         (loop (+ i 1) (+ i 1) (cons (substring s start i) lines)))
+        (else
+         (loop (+ i 1) start lines))))))
+
+(define (%dwim-ref-token-ok? tok)
+  (let ((n (string-length tok)))
+    (and (> n 0)
+         (let loop ((i 0))
+           (if (>= i n)
+               #t
+               (let ((ch (string-ref tok i)))
+                 (if (memq ch '(#\space #\tab #\newline #\return #\( #\) #\[ #\] #\{ #\} #\" #\' #\` #\, #\;))
+                     #f
+                     (loop (+ i 1)))))))))
+
+(define (%dwim-extract-backtick-refs spec)
+  "Extract unique identifier/dotted-identifier references enclosed in single backticks `` `name` ``."
+  (let ((n (string-length spec)))
+    (let loop ((i 0) (acc '()))
+      (cond
+        ((or (>= i n) (>= (length acc) 12))
+         (reverse acc))
+        ;; Skip triple-backtick code fences ```...```
+        ((and (<= (+ i 3) n)
+              (equal? (substring spec i (+ i 3)) "```"))
+         (let ((end (%dwim-find-substr spec "```" (+ i 3))))
+           (if end (loop (+ end 3) acc) (reverse acc))))
+        ((eq? (string-ref spec i) #\`)
+         (let ((close (%dwim-find-substr spec "`" (+ i 1))))
+           (if (not close)
+               (reverse acc)
+               (let ((tok (%dwim-trim (substring spec (+ i 1) close))))
+                 (if (and (%dwim-ref-token-ok? tok) (not (member tok acc)))
+                     (loop (+ close 1) (cons tok acc))
+                     (loop (+ close 1) acc))))))
+        (else
+         (loop (+ i 1) acc))))))
+
+(define (%dwim-read-header-comments path max-chars)
+  "Read leading `;;` comment header lines from a .scm file (up to max-chars)."
+  (try
+    (let* ((raw (read-file path))
+           (n   (string-length raw)))
+      (let loop ((i 0) (start 0) (lines '()) (total 0))
+        (cond
+          ((or (>= i n) (>= total max-chars))
+           (%dwim-truncate (string-join (reverse lines) "\n") max-chars))
+          ((eq? (string-ref raw i) #\newline)
+           (let* ((ln (%dwim-trim (substring raw start i)))
+                  (len (string-length ln)))
+             (cond
+               ((= len 0)
+                (loop (+ i 1) (+ i 1) lines total))
+               ((eq? (string-ref ln 0) #\;)
+                (loop (+ i 1) (+ i 1) (cons ln lines) (+ total len 1)))
+               (else
+                (%dwim-truncate (string-join (reverse lines) "\n") max-chars)))))
+          (else
+           (loop (+ i 1) start lines total)))))
+    (catch _ "")))
+
+(define (%dwim-describe-package name)
+  "If `name` corresponds to an installed/bundled package or lib file, return a compact API summary."
+  (let* ((root (if (try *litorch-root* (catch _ #f)) *litorch-root* "."))
+         (pkg-dir (string-append root "/packages/" name))
+         (pkg-meta (string-append pkg-dir "/package.scm"))
+         (pkg-init (string-append pkg-dir "/init.scm"))
+         (lib-path (try (resolve-load-path name) (catch _ #f)))
+         (doc-s    (try (let ((d (eval (list 'doc (string->symbol name)))))
+                          (if (and (string? d) (> (string-length d) 0)) d ""))
+                        (catch _ "")))
+         (parts '()))
+    (when (regular-file? pkg-meta)
+      (let ((desc (try (let* ((forms (read-all-string (read-file pkg-meta)))
+                              (alist (if (pair? forms) (car forms) '()))
+                              (entry (assoc 'description alist)))
+                         (if (and entry (string? (cdr entry))) (cdr entry) ""))
+                       (catch _ ""))))
+        (when (> (string-length desc) 0)
+          (set! parts (cons (string-append "Description: " desc) parts)))))
+    (when (> (string-length doc-s) 0)
+      (set! parts (cons (%dwim-truncate doc-s 450) parts)))
+    (cond
+      ((regular-file? pkg-init)
+       (let ((hdr (%dwim-read-header-comments pkg-init 950)))
+         (when (> (string-length hdr) 0)
+           (set! parts (cons hdr parts)))))
+      ((and (string? lib-path) (regular-file? lib-path))
+       (let ((hdr (%dwim-read-header-comments lib-path 950)))
+         (when (> (string-length hdr) 0)
+           (set! parts (cons hdr parts))))))
+    (if (null? parts)
+        #f
+        (string-join (reverse parts) "\n"))))
+
+(define (%dwim-describe-ref name ctx)
+  "Resolve and describe a single backticked Lisp reference `` `name` `` for the DWIM prompt."
+  (let* ((sym      (string->symbol name))
+         (sentinel (list 'dwim-unbound))
+         (val      (try (eval sym) (catch _ sentinel))))
+    (cond
+      ;; 1. Live bound Lisp object (function, tensor, module, class, instance, data, dotted attr...)
+      ((not (eq? val sentinel))
+       (let* ((ty    (type-of val))
+              (doc-s (try (let ((d (eval (list 'doc sym))))
+                            (if (and (string? d) (> (string-length d) 0)) d ""))
+                          (catch _ "")))
+              (repr  (try (if (procedure? pretty-string)
+                              (pretty-string val 80 sym)
+                              (format "~s" val))
+                          (catch _ (format "~s" val))))
+              (body  (%dwim-truncate repr 650))
+              (full  (if (and (> (string-length doc-s) 0)
+                              (not (%dwim-find-substr body (substring doc-s 0 (min 24 (string-length doc-s))) 0)))
+                         (string-append "Doc: " (%dwim-truncate doc-s 300) "\n" body)
+                         body)))
+         (format "  - `~a` (~a, already bound in environment — refer to it directly as `~a`):\n~a"
+                 name ty name (%dwim-indent-lines full "      "))))
+      ;; 2. Local variable or parameter in the enclosing compile context
+      ((and (dict? ctx)
+            (or (memq sym (dict-ref ctx 'locals '()))
+                (memq sym (dict-ref ctx 'params '()))
+                (eq? sym (dict-ref ctx 'rest-param #f))))
+       (format "  - `~a` (already bound local/parameter in scope — refer to it directly as `~a`)"
+               name name))
+      ;; 3. Unimported package / library / documented topic (e.g. `plot`, `nnlib`, `nummath`)
+      (else
+       (let ((pkg-info (%dwim-describe-package name)))
+         (if pkg-info
+             (format "  - `~a` (LiTorch package/library — import with `(import \"~a\")` or `(import \"~a\" as '<alias>)`):\n~a"
+                     name name name (%dwim-indent-lines pkg-info "      "))
+             #f))))))
+
+(define (%dwim-collect-backtick-refs spec ctx)
+  "Build prompt block describing all backticked Lisp object/package references in `spec`."
+  (let* ((refs (list))
+         (names (%dwim-extract-backtick-refs spec)))
+    (for-each
+      (lambda (nm)
+        (let ((desc (%dwim-describe-ref nm ctx)))
+          (when desc
+            (set! refs (cons desc refs)))))
+      names)
+    (if (null? refs)
+        ""
+        (string-append
+         "\nREFERENCED LISP OBJECTS (backticked in specification — use these exact identifiers directly; do NOT redefine bound objects):\n"
+         (string-join (reverse refs) "\n") "\n"))))
+
+(define (%dwim-collect-live-docs spec skip-names)
   "Inspect symbols mentioned in `spec` that exist in the current LiTorch runtime and return their docstrings."
   (let ((toks (%dwim-extract-tokens spec))
-        (seen '())
+        (seen skip-names)
         (entries '()))
     (for-each
       (lambda (tok)
@@ -212,7 +376,7 @@
    "  * Attention & EBM & Training: `(MultiHeadAttention embd heads)`, `(CausalSelfAttention embd heads)`, `(MLP embd)`, `(SwiGLUMLP embd)`, `(TransformerBlock embd heads)`, `(EBM [fn] ...)`, `(LatentEBM ...)`, `(JointEmbeddingEBM enc-x enc-y ...)`, `(DataLoader X Y 'batch-size 64)`, `(Trainer model 'lr 1e-3)`\n"
    "- PyTorch Tensor & functional ops: `(tensor data)`, `(tensor-zeros shape)`, `(tensor-ones shape)`, `(tensor-randn shape)`, `(tensor-cat lst dim)`, `(tensor-stack lst dim)`, `(t 'shape)`, `(t 'reshape sh)`, `(t 'flatten 1)`, `(t 'transpose d0 d1)`, `(t 'matmul b)`, `(t 'add b)`, `(t 'sub b)`, `(t 'mul b)`, `(t 'sum dim)`, `(t 'mean dim)`, `(nn-relu x)`, `(nn-tanh x)`, `(nn-gelu x)`, `(nn-silu x)`, `(nn-sigmoid x)`, `(nn-max-pool2d x k [s] [p])`, `(nn-avg-pool2d x k [s] [p])`, `(nn-conv2d x w b [s] [p])`, `(nn-linear x w b)`, `(nn-cross-entropy logits targets)`, `(nn-mse-loss pred target)`.\n"))
 
-(define (%dwim-build-prompt spec ctx prev-error)
+(define (%dwim-build-prompt spec ctx prev-error refs-block)
   (let* ((in-fn?    (and (dict? ctx)
                          (let ((ps (dict-ref ctx 'params '()))
                                (rp (dict-ref ctx 'rest-param #f))
@@ -235,7 +399,8 @@
                                       nm
                                       (if (null? ps) "" (string-append " " (string-join ps " "))))))
                         ""))
-         (live-docs (%dwim-collect-live-docs spec))
+         (bt-names  (%dwim-extract-backtick-refs spec))
+         (live-docs (%dwim-collect-live-docs spec bt-names))
          (extra-ctx (if (and (string? *dwim-extra-context*) (> (string-length *dwim-extra-context*) 0))
                         (string-append "\nEXTRA CONTEXT:\n" *dwim-extra-context* "\n")
                         ""))
@@ -245,8 +410,10 @@
            "CRITICAL RULES:\n"
            "- Do NOT use any tools, do NOT inspect files, and do NOT run commands.\n"
            "- Reply with ONLY a single valid LiTorch Scheme S-expression.\n"
-           "- Do NOT include markdown code fences, comments outside the expression, or any explanation prose.\n\n"
+           "- Do NOT include markdown code fences, comments outside the expression, or any explanation prose.\n"
+           "- Backticked names like `f` in the specification refer to existing LiTorch objects, variables, or packages listed under REFERENCED LISP OBJECTS; use those exact identifiers directly and do NOT redefine already-bound objects.\n\n"
            *dwim-litorch-reference*
+           refs-block
            live-docs
            extra-ctx))
          (task-block
@@ -366,7 +533,8 @@
          (verbose? (dict-ref cfg 'verbose *dwim-verbose*))
          (use-cache? (and *dwim-cache-dir* (string? *dwim-cache-dir*) (not (procedure? *dwim-backend*))))
          (ctx-key  (%dwim-context-key ctx))
-         (cache-key (hash-string (format "v2|~a|~a|~a|~a|~a" spec ctx-key model effort *dwim-extra-context*)))
+         (refs-block (%dwim-collect-backtick-refs spec ctx))
+         (cache-key (hash-string (format "v3|~a|~a|~a|~a|~a|~a" spec ctx-key model effort *dwim-extra-context* refs-block)))
          (cache-file (if use-cache?
                          (format "~a/dwim_~a.scm" *dwim-cache-dir* cache-key)
                          #f))
@@ -383,7 +551,7 @@
                  (when verbose?
                    (println (format "[dwim] Asking Antigravity to synthesize ~a..." fn-label)))
                  (let retry ((attempt 0) (prev-err #f))
-                   (let* ((prompt   (%dwim-build-prompt spec ctx prev-err))
+                   (let* ((prompt   (%dwim-build-prompt spec ctx prev-err refs-block))
                           (raw      (%dwim-call-agy prompt model effort timeout))
                           (code-str (%dwim-extract-code raw))
                           (parsed   (try (list #t (read-all-string code-str))
@@ -427,6 +595,10 @@ Usage:
   ;; As a standalone lambda or expression:
   (define fibo (dwim \"a function that returns the n-th Fibonacci number using a loop\"))
   (dwim \"list of all prime numbers under 30\")
+
+  ;; Refer to live Lisp objects, variables, or packages inline using backticks:
+  (define (f x) (* x x))
+  (dwim \"using the `plot` package, plot function `f` on [-5, 5]\")
 
 Optional keyword args:
   'fresh #t         ; bypass disk cache and re-synthesize

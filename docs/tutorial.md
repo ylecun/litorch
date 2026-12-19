@@ -1126,8 +1126,8 @@ Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants (`Pola
 ```
 
 ```bash
-./litorch examples/algorithms/optim_demo.scm
-./litorch examples/algorithms/optim_gui_demo.scm  # click anywhere to race optimizers live!
+./litorch examples/nummath/optim_demo.scm
+./litorch examples/nummath/optim_gui_demo.scm  # click anywhere to race optimizers live!
 ```
 
 ### Meta FAISS & Differentiable Key-Value `AssociativeMemory`
@@ -1151,7 +1151,7 @@ Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants (`Pola
 ```
 
 ```bash
-./litorch examples/algorithms/faiss_demo.scm
+./litorch examples/faiss/faiss_demo.scm
 ./litorch examples/neural/associative_memory_demo.scm
 ```
 
@@ -1180,11 +1180,11 @@ In LiTorch, **Qt 6 windows run concurrently with the REPL** — you can edit wid
 ```
 
 ```bash
-./litorch examples/graphics/qt_widgets_demo.scm     # Qt 6 widgets, sliders & timed painting
-./litorch examples/graphics/image_demo.scm          # Tensor image processing (Canny, Harris, FFT, SSIM)
-./litorch examples/graphics/gl3d_demo.scm           # Qt 6 + OpenGL 3.3 Core 3D studio
-./litorch examples/graphics/raylib_demo.scm         # raylib 5.5 60 FPS 3D Tensor terrain & GLSL shaders
-./litorch examples/control/mujoco_demo.scm          # MuJoCo 3D robotics + PyTorch DARE-LQR
+./litorch examples/gui/qt_widgets_demo.scm     # Qt 6 widgets, sliders & timed painting
+./litorch examples/image/image_demo.scm          # Tensor image processing (Canny, Harris, FFT, SSIM)
+./litorch examples/gl3d/gl3d_demo.scm           # Qt 6 + OpenGL 3.3 Core 3D studio
+./litorch examples/raylib/raylib_demo.scm         # raylib 5.5 60 FPS 3D Tensor terrain & GLSL shaders
+./litorch examples/mujoco/mujoco_demo.scm          # MuJoCo 3D robotics + PyTorch DARE-LQR
 ./litorch examples/control/truck_backer_upper.scm   # Widrow-Nguyen (1989) Truck Backer-Upper (BPTT)
 ./litorch examples/games/lunar_lander.scm           # Lunar Lander arcade game (with PD Autopilot)
 ./litorch examples/games/air_taxi.scm               # Neon skyline Air Taxi game
@@ -1199,11 +1199,11 @@ In LiTorch, **Qt 6 windows run concurrently with the REPL** — you can edit wid
 
 ```bash
 ./litorch examples/audio/audio_demo.scm             # Time-Domain CQT, LPC, Cepstrum, TD-PSOLA
-./litorch examples/audio/music_synth_demo.scm       # PipeWire/ALSA audio & MIDI polyphonic synth
-./litorch examples/audio/poly_analog_synth.scm      # "PolyPutney D" 8-voice Minimoog/VCS3 synth
-./litorch examples/audio/modular_demo.scm           # Differentiable Eurorack inverse synthesis
-./litorch examples/audio/modular_matrix_gui.scm     # VCS3 / MatrixBrute pin-matrix GUI + Autograd Match
-./litorch examples/audio/jazz_composer_demo.scm     # Bebop/Hardbop jazz composer + neural synth
+./litorch examples/music/music_synth_demo.scm       # PipeWire/ALSA audio & MIDI polyphonic synth
+./litorch examples/analog_synth/poly_analog_synth.scm      # "PolyPutney D" 8-voice Minimoog/VCS3 synth
+./litorch examples/modular/modular_demo.scm           # Differentiable Eurorack inverse synthesis
+./litorch examples/modular/modular_matrix_gui.scm     # VCS3 / MatrixBrute pin-matrix GUI + Autograd Match
+./litorch examples/jazz_composer/jazz_composer_demo.scm     # Bebop/Hardbop jazz composer + neural synth
 ```
 
 ### C/C++ FFI, Distributed Tensor RPC & DWIM

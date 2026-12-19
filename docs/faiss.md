@@ -17,7 +17,7 @@ Or build against a system-installed FAISS (`FAISS_PREFIX=/usr/local` when `.opt/
 ```bash
 make faiss
 ./litorch tests/test_faiss.scm
-./litorch examples/algorithms/faiss_demo.scm
+./litorch examples/faiss/faiss_demo.scm
 ```
 
 ---
@@ -77,7 +77,7 @@ make faiss
 ---
 
 ## Demo & Tests
-- Benchmark & neural retrieval demo: [`examples/algorithms/faiss_demo.scm`](../examples/algorithms/faiss_demo.scm)
+- Benchmark & neural retrieval demo: [`examples/faiss/faiss_demo.scm`](../examples/faiss/faiss_demo.scm)
 - Automated test suite: [`tests/test_faiss.scm`](../tests/test_faiss.scm)
 
 <!-- doc-nav -->

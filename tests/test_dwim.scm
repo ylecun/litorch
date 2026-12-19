@@ -110,6 +110,32 @@
 (assert (str-contains? *mock-last-prompt* "LIVE RUNTIME DOCS") "prompt injects live docs for Module/Linear")
 (assert-equal (((tiny-cls) (tensor-zeros '(3 4))) 'shape) '(3 2) "synthesized Module subclass runs forward pass")
 
+;; 10. Backtick references `` `obj` `` inspect live Lisp objects (including 1-char names,
+;;     undocumented functions, tensors, classes, dotted members, and unimported packages)
+(define (f x) (* x x))
+(define xs (tensor-linspace -5.0 5.0 10))
+(set-mock-responses! (list "(f xs)"))
+(define res-bt (dwim "using the `plot` package, evaluate function `f` on `xs`"))
+(assert (str-contains? *mock-last-prompt* "REFERENCED LISP OBJECTS")
+        "backtick refs inject REFERENCED LISP OBJECTS section")
+(assert (str-contains? *mock-last-prompt* "(define (f x) (* x x))")
+        "backtick `f` injects live source definition even for 1-char undocumented function")
+(assert (str-contains? *mock-last-prompt* "shape=(10)")
+        "backtick `xs` injects live tensor shape metadata")
+(assert (str-contains? *mock-last-prompt* "(import \"plot\")")
+        "backtick `plot` resolves unimported package with import hint and API summary")
+(assert (str-contains? *mock-last-prompt* "plt.plot")
+        "backtick `plot` injects quick-start API comments from packages/plot/init.scm")
+(assert-equal (res-bt 'shape) '(10) "synthesized code invokes live function `f` on `xs`")
+(assert-near ((res-bt 'ref 0) 'item) 25.0 1e-4 "f(-5.0) = 25.0")
+
+;; Verify redefining `f` updates the resolved backtick reference block (invalidating cache key)
+(define %refs-before (%dwim-collect-backtick-refs "plot `f`" #f))
+(define (f x y) (+ (* x x) (* y y)))
+(define %refs-after (%dwim-collect-backtick-refs "plot `f`" #f))
+(assert (not (string=? %refs-before %refs-after))
+        "redefining `f` changes backtick ref summary so cache key invalidates")
+
 ;; Restore default backend
 (set! *dwim-backend* #f)
 

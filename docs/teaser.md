@@ -135,6 +135,8 @@ LiTorch's own `{infix}` math, `[slice]` syntax, algebraic `match`, and `dwim` ar
     (+ (* a a) (* 100.0 (* b b)))))
 ```
 
+More broadly, having **homoiconicity (mastery over discrete program structure)** and **PyTorch autograd (mastery over continuous parameters)** operate on the exact same representation enables differentiable program synthesis (mutating executable S-expressions while fitting continuous weights via gradient descent), hybrid symbolic–numeric AD and implicit-differentiation macros, counterexample-guided verification-in-the-loop training with Z3/Lean, self-modifying architectures, macro-compiled probabilistic programming, and closed-loop code/proof world models — see **[Why Homoiconicity + Autograd? Superpowers Unlocked](homoiconicity_autograd.md)** for runnable examples.
+
 ---
 
 ## 4. True Live Interactivity: Non-Blocking REPL, IDE & Self-Hosted Debugger

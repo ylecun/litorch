@@ -84,8 +84,8 @@ It works seamlessly in **two modes**:
 ---
 
 ## Demo & Tests
-- Interactive trajectory visualizer: [`examples/algorithms/optim_gui_demo.scm`](../examples/algorithms/optim_gui_demo.scm)
-- Terminal benchmark suite: [`examples/algorithms/optim_demo.scm`](../examples/algorithms/optim_demo.scm)
+- Interactive trajectory visualizer: [`examples/nummath/optim_gui_demo.scm`](../examples/nummath/optim_gui_demo.scm)
+- Terminal benchmark suite: [`examples/nummath/optim_demo.scm`](../examples/nummath/optim_demo.scm)
 - Automated tests: [`tests/test_optim.scm`](../tests/test_optim.scm)
 
 <!-- doc-nav -->

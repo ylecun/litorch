@@ -338,23 +338,27 @@
       (list (cons 'out (* 0.22 sum-sig))))))
 
 (define-class NoiseGen (EurorackModule)
-  "Noise generator with simultaneous 'white, 'pink, and 'red (Brownian) outputs."
+  "Noise generator with simultaneous 'white, 'pink, 'red (Brownian), and colour-tilted 'out.\nInput: 'colour (tilt CV). Params: 'gain, 'colour (0=dark/red, 0.5=flat/white, 1=bright)."
   (fields (pink-st (tensor '(0.0) 'dtype 'float32))
           (red-st  (tensor '(0.0) 'dtype 'float32))
-          p-gain)
+          (prev-w  (tensor '(0.0) 'dtype 'float32))
+          p-gain p-colour)
 
   (constructor args
-    "Create NoiseGen: `(NoiseGen [gain=1.0] [sr=48000])`."
+    "Create NoiseGen: `(NoiseGen [gain=1.0] [sr=48000] [colour=0.5])`."
     (let ((g (if (>= (length args) 1) (list-ref args 0) 1.0))
-          (r (if (>= (length args) 2) (list-ref args 1) 48000.0)))
+          (r (if (>= (length args) 2) (list-ref args 1) 48000.0))
+          (c (if (>= (length args) 3) (list-ref args 2) 0.5)))
       (setq sr (exact->inexact r)
-            p-gain (self 'register-param! 'gain g))))
+            p-gain   (self 'register-param! 'gain g)
+            p-colour (self 'register-param! 'colour c))))
 
-  (method (input-jacks)  '())
+  (method (input-jacks)  '(colour))
   (method (output-jacks) '(out white pink red))
   (method (reset!)
     (setq pink-st (tensor '(0.0) 'dtype 'float32)
-          red-st  (tensor '(0.0) 'dtype 'float32))
+          red-st  (tensor '(0.0) 'dtype 'float32)
+          prev-w  (tensor '(0.0) 'dtype 'float32))
     self)
 
   (method (process inputs nframes)
@@ -363,17 +367,34 @@
                                     (tensor '(0.00045) 'dtype 'float32) pink-st sr)))
            (rd  (* 3.0 (diff-slew w (tensor '(0.004) 'dtype 'float32)
                                     (tensor '(0.004) 'dtype 'float32) red-st sr)))
+           ;; High-pass (blue/bright) noise via 1st-order difference
+           (w-shift (if (> nframes 1)
+                        (tensor-cat (list prev-w (w 'slice 0 0 (- nframes 1))) 0)
+                        prev-w))
+           (br  (tensor-clamp (* 0.85 (- w w-shift)) -1.0 1.0))
            (_   (begin
                   (setq pink-st ((pk 'slice 0 (- nframes 1) nframes) 'detach))
-                  (setq red-st  ((rd 'slice 0 (- nframes 1) nframes) 'detach))))
+                  (setq red-st  ((rd 'slice 0 (- nframes 1) nframes) 'detach))
+                  (setq prev-w  ((w  'slice 0 (- nframes 1) nframes) 'detach))))
+           (ccv (%mod-in-opt inputs 'colour nframes))
+           (col (tensor-clamp (+ p-colour (if ccv (* 0.5 ccv) 0.0)) 0.0 1.0))
+           ;; Piecewise linear crossfade: 0.0=red -> 0.25=pink -> 0.5=white -> 1.0=bright
+           (w-rd  (tensor-clamp (- 1.0 (* 4.0 col)) 0.0 1.0))
+           (w-pk  (tensor-clamp (- 1.0 (* 4.0 (abs (- col 0.25)))) 0.0 1.0))
+           (w-wh  (tensor-clamp (tensor-minimum (* 4.0 (- col 0.25)) (* 2.0 (- 1.0 col))) 0.0 1.0))
+           (w-br  (tensor-clamp (* 2.0 (- col 0.5)) 0.0 1.0))
+           (col-sig (+ (* w-rd (tanh rd)) (* w-pk (tanh pk)) (* w-wh w) (* w-br br)))
            (gw  (* p-gain w))
            (gpk (* p-gain (tanh pk)))
-           (grd (* p-gain (tanh rd))))
-      (list (cons 'out gw) (cons 'white gw) (cons 'pink gpk) (cons 'red grd)))))
+           (grd (* p-gain (tanh rd)))
+           (gou (* p-gain col-sig)))
+      (list (cons 'out gou) (cons 'white gw) (cons 'pink gpk) (cons 'red grd)))))
 
 (define-class KarplusStrong (EurorackModule)
   "Differentiable Karplus-Strong plucked string / waveguide resonator.\nInputs: 'in (exciter), 'v/oct (pitch), 'feedback (decay). Output: 'out."
-  (fields (buf (tensor-zeros '(2048) 'dtype 'float32)) p-voct p-fb p-damp)
+  (fields (buf (tensor-zeros '(2048) 'dtype 'float32))
+          (slew-st (tensor '(0.0) 'dtype 'float32))
+          p-voct p-fb p-damp)
 
   (constructor args
     "Create KarplusStrong: `(KarplusStrong [voct=-1.0] [feedback=0.97] [damp=0.00015] [sr=48000])`."
@@ -388,18 +409,24 @@
 
   (method (input-jacks)  '(in v/oct feedback))
   (method (output-jacks) '(out))
-  (method (reset!)       (setq buf (tensor-zeros '(2048) 'dtype 'float32)) self)
+  (method (reset!)
+    (setq buf     (tensor-zeros '(2048) 'dtype 'float32)
+          slew-st (tensor '(0.0) 'dtype 'float32))
+    self)
 
   (method (process inputs nframes)
     (let* ((x      (%mod-in inputs 'in 0.0 nframes))
            (voct   (+ p-voct (or (%mod-in-opt inputs 'v/oct nframes) 0.0)))
            (fb-in  (%mod-in-opt inputs 'feedback nframes))
-           (fb     (tensor-clamp (+ p-fb (if fb-in (* 0.2 fb-in) 0.0)) 0.0 0.994))
+           (fb     (tensor-clamp (+ p-fb (if fb-in (* 0.2 fb-in) 0.0)) 0.0 0.996))
            (hz     (tensor-clamp (voct->hz voct) 28.0 (* 0.25 sr)))
            (dsamp  (/ sr hz))
            (raw    (diff-delay x dsamp fb buf))
-           (smooth (diff-slew raw p-damp p-damp (tensor '(0.0) 'dtype 'float32) sr)))
-      (list (cons 'out (tanh smooth))))))
+           (smooth (diff-slew raw p-damp p-damp slew-st sr)))
+      ;; Persist damped waveguide ring buffer & slew state across streaming blocks!
+      (setq buf     (%mod-delay-advance buf x fb raw)
+            slew-st ((smooth 'slice 0 (- nframes 1) nframes) 'detach))
+      (list (cons 'out (tanh (* 1.35 smooth)))))))
 
 ;; ==================== 2. Modulators, Mixers & Waveshapers ====================
 
@@ -1135,6 +1162,942 @@
             b3 (%mod-delay-advance b3 x fb c3)
             b4 (%mod-delay-advance b4 x fb c4))
       (list (cons 'out (+ (* (- 1.0 mix) x) (* mix wet)))))))
+
+;; ==================== 6b. EMS VCS3 / Synthi AKS Modules ====================
+
+(define-class VCS3Oscillator (EurorackModule)
+  "Differentiable EMS VCS3 / Synthi AKS Oscillator (`'osc1`, `'osc2`, or `'osc3`).
+  - `'osc1`: 1 Hz .. 10 kHz; `'out1` = shapeable Sine, `'out2` = Sawtooth
+  - `'osc2`: 1 Hz .. 10 kHz; `'out1` = Pulse/Square (PWM via shape), `'out2` = Ramp/Triangle/Saw (skew via shape)
+  - `'osc3`: 0.025 Hz .. 500 Hz (LFO/Audio); `'out1` = Pulse/Square, `'out2` = Ramp/Triangle/Saw
+Inputs: `'v/oct`, `'fm`, `'shape`. Outputs: `'out1`, `'out2`, `'out`.
+Params: `'voct` (pitch), `'shape` (0..1), `'level1` (0..1), `'level2` (0..1), `'fm-amt`."
+  (fields (phase 0.0) (kind 'osc1)
+          p-voct p-shape p-level1 p-level2 p-fm-amt)
+
+  (constructor args
+    "Create VCS3Oscillator: `(VCS3Oscillator [kind='osc1 ('osc1/'osc2/'osc3)] [voct=0.0] [shape=0.5] [level1=0.7] [level2=0.7] [sr=48000])`."
+    (let ((k   (if (>= (length args) 1) (list-ref args 0) 'osc1))
+          (v0  (if (>= (length args) 2) (list-ref args 1) 0.0))
+          (sh  (if (>= (length args) 3) (list-ref args 2) 0.5))
+          (l1  (if (>= (length args) 4) (list-ref args 3) 0.7))
+          (l2  (if (>= (length args) 5) (list-ref args 4) 0.7))
+          (r   (if (>= (length args) 6) (list-ref args 5) 48000.0)))
+      (setq sr (exact->inexact r) kind k)
+      (setq p-voct   (self 'register-param! 'voct v0)
+            p-shape  (self 'register-param! 'shape sh)
+            p-level1 (self 'register-param! 'level1 l1)
+            p-level2 (self 'register-param! 'level2 l2)
+            p-fm-amt (self 'register-param! 'fm-amt 1.0))))
+
+  (method (input-jacks)  '(v/oct fm shape))
+  (method (output-jacks) '(out out1 out2))
+  (method (reset!)       (setq phase 0.0) self)
+  (method (freq-hz)
+    (let ((v ((p-voct 'detach) 'item)))
+      (if (eq? kind 'osc3)
+          (* 4.0 (expt 2.0 v))
+          (* %mod-c4 (expt 2.0 v)))))
+
+  (method (process inputs nframes)
+    (let* ((voct-in (%mod-in-opt inputs 'v/oct nframes))
+           (fm-in   (%mod-in-opt inputs 'fm nframes))
+           (sh-in   (%mod-in-opt inputs 'shape nframes))
+           (voct    (+ p-voct
+                       (if voct-in voct-in 0.0)
+                       (if fm-in (* p-fm-amt fm-in) 0.0)))
+           (base-hz (if (eq? kind 'osc3)
+                        (* 4.0 (** 2.0 voct))
+                        (voct->hz voct)))
+           (min-hz  (if (eq? kind 'osc3) 0.025 1.0))
+           (max-hz  (if (eq? kind 'osc3) 800.0 (* 0.45 sr)))
+           (hz      (tensor-clamp base-hz min-hz max-hz))
+           (dt      (/ (%mod-as-signal hz nframes) sr))
+           (ph-acc  (+ phase (tensor-cumsum dt 0)))
+           (_       (let ((last-p (((ph-acc 'select 0 (- nframes 1)) 'detach) 'item)))
+                      (setq phase (- last-p (floor last-p)))))
+           (fph     (%mod-frac ph-acc))
+           (sh      (tensor-clamp (+ p-shape (if sh-in (* 0.45 sh-in) 0.0)) 0.04 0.96))
+           ;; Differentiable skewed triangle/ramp/saw (shape=0.5 -> triangle, 0.05 -> saw down, 0.95 -> saw up)
+           (skew-up   (- (* 2.0 (/ fph sh)) 1.0))
+           (skew-dn   (- 1.0 (* 2.0 (/ (- fph sh) (- 1.0 sh)))))
+           (s-tri-saw (tensor-where (fph 'lt sh) skew-up skew-dn))
+           ;; Differentiable pulse/square with PWM controlled by shape
+           (s-sin-raw (sin (* %mod-2pi ph-acc)))
+           (s-pulse   (tanh (* 12.0 (- s-sin-raw (cos (* %mod-pi sh))))))
+           ;; VCS3 Osc 1 shapeable Sine (shape=0.5 pure sine; away from 0.5 introduces warm asymmetric wavebending)
+           (skew-amt  (* 2.2 (- sh 0.5)))
+           (s-vcs-sin (sin (+ (* %mod-2pi ph-acc) (* skew-amt (cos (* %mod-2pi ph-acc))))))
+           ;; VCS3 Osc 1 Sawtooth
+           (s-saw     (- (* 2.0 fph) 1.0))
+           (raw1      (if (eq? kind 'osc1) s-vcs-sin s-pulse))
+           (raw2      (if (eq? kind 'osc1) s-saw s-tri-saw))
+           (l1        (tensor-clamp p-level1 0.0 1.2))
+           (l2        (tensor-clamp p-level2 0.0 1.2))
+           (o1        (* l1 raw1))
+           (o2        (* l2 raw2)))
+      (list (cons 'out  (+ o1 o2))
+            (cons 'out1 o1)
+            (cons 'out2 o2)))))
+
+(define-class DiodeLadderFilter (EurorackModule)
+  "Differentiable EMS VCS3 18 dB/oct Diode Ladder Filter / Self-Oscillating Resonator.
+Inputs: `'in`, `'cutoff`, `'res`. Output: `'out`.
+Params: `'cutoff-voct`, `'res` (response up to self-oscillation), `'drive`, `'level`."
+  (fields (st (tensor-zeros '(4) 'dtype 'float32))
+          p-cutoff p-res p-drive p-level)
+
+  (constructor args
+    "Create DiodeLadderFilter: `(DiodeLadderFilter [cutoff-hz=900] [res=0.35] [level=0.8] [drive=1.6] [sr=48000])`."
+    (let ((fc  (if (>= (length args) 1) (list-ref args 0) 900.0))
+          (res (if (>= (length args) 2) (list-ref args 1) 0.35))
+          (lvl (if (>= (length args) 3) (list-ref args 2) 0.80))
+          (drv (if (>= (length args) 4) (list-ref args 3) 1.60))
+          (r   (if (>= (length args) 5) (list-ref args 4) 48000.0)))
+      (setq sr (exact->inexact r)
+            p-cutoff (self 'register-param! 'cutoff-voct (hz->voct fc))
+            p-res    (self 'register-param! 'res res)
+            p-drive  (self 'register-param! 'drive drv)
+            p-level  (self 'register-param! 'level lvl))))
+
+  (method (input-jacks)  '(in cutoff res))
+  (method (output-jacks) '(out))
+  (method (reset!)       (setq st (tensor-zeros '(4) 'dtype 'float32)) self)
+  (method (cutoff-hz)    (voct->hz ((p-cutoff 'detach) 'item)))
+  (method (set-cutoff-hz! hz) (self 'set-param! 'cutoff-voct (hz->voct hz)) self)
+
+  (method (process inputs nframes)
+    (let* ((x     (%mod-in inputs 'in 0.0 nframes))
+           (c-in  (%mod-in-opt inputs 'cutoff nframes))
+           (r-in  (%mod-in-opt inputs 'res nframes))
+           (fc    (tensor-clamp (voct->hz (+ p-cutoff (if c-in (* 3.2 c-in) 0.0))) 18.0 (* 0.42 sr)))
+           (res   (tensor-clamp (+ p-res (if r-in (* 0.5 r-in) 0.0)) 0.0 0.992))
+           ;; Tiny thermal noise seed enables authentic self-oscillation at high Response!
+           (seed  (* 1e-4 (tensor-randn (list nframes) 'dtype 'float32)))
+           ;; Asymmetric diode warmth into compiled C++17 ladder core
+           (x-in  (+ x (* 0.08 (* x x)) seed))
+           (y-raw (diff-ladder x-in fc res p-drive st sr))
+           (y     (* (tensor-clamp p-level 0.0 1.5) (tanh (* 1.15 y-raw)))))
+      (setq st (tensor-full '(4) (((y-raw 'select 0 (- nframes 1)) 'detach) 'item) 'dtype 'float32))
+      (list (cons 'out y)))))
+
+(define-class TrapezoidEnv (EurorackModule)
+  "Differentiable EMS VCS3 Envelope Shaper (4-stage Attack / On / Decay / Off Trapezoid + Built-in VCA).
+When `'off` < 9.5, auto-cycles continuously; when `'off` >= 9.5, enters Manual single-shot mode triggered by `'gate` or `(env 'trigger!)`.
+Inputs: `'in` (audio to VCA), `'gate` (trigger/gate), `'decay` (decay CV).
+Outputs: `'signal` (VCA-shaped audio), `'trapezoid` (envelope CV), `'out` (alias `'signal`)."
+  (fields (st (tensor '(0.0 3.0 0.0 0.0) 'dtype 'float32))
+          (manual-gate? #f)
+          (pending-trig? #f)
+          p-attack p-on p-decay p-off p-trap-lvl p-sig-lvl)
+
+  (constructor args
+    "Create TrapezoidEnv: `(TrapezoidEnv [attack=0.015] [on=0.12] [decay=0.35] [off=3.5] [trap-lvl=0.8] [sig-lvl=0.8] [sr=48000])`."
+    (let ((a  (if (>= (length args) 1) (list-ref args 0) 0.015))
+          (on (if (>= (length args) 2) (list-ref args 1) 0.12))
+          (d  (if (>= (length args) 3) (list-ref args 2) 0.35))
+          (of (if (>= (length args) 4) (list-ref args 3) 3.5))
+          (tl (if (>= (length args) 5) (list-ref args 4) 0.8))
+          (sl (if (>= (length args) 6) (list-ref args 5) 0.8))
+          (r  (if (>= (length args) 7) (list-ref args 6) 48000.0)))
+      (setq sr (exact->inexact r)
+            p-attack   (self 'register-param! 'attack a)
+            p-on       (self 'register-param! 'on on)
+            p-decay    (self 'register-param! 'decay d)
+            p-off      (self 'register-param! 'off of)
+            p-trap-lvl (self 'register-param! 'trap-level tl)
+            p-sig-lvl  (self 'register-param! 'sig-level sl))))
+
+  (method (input-jacks)  '(in gate decay))
+  (method (output-jacks) '(out signal trapezoid))
+  (method (reset!)
+    (setq st (tensor '(0.0 3.0 0.0 0.0) 'dtype 'float32)
+          manual-gate? #f
+          pending-trig? #f)
+    self)
+  (method (trigger!)
+    "Momentarily press the VCS3 red Envelope Trigger button."
+    (setq pending-trig? #t)
+    self)
+  (method (set-manual-gate! on?)
+    "Hold or release the VCS3 red Envelope Trigger button."
+    (setq manual-gate? (and on? #t))
+    (when on? (setq pending-trig? #t))
+    self)
+
+  (method (process inputs nframes)
+    (let* ((x      (%mod-in inputs 'in 0.0 nframes))
+           (g-in   (%mod-in-opt inputs 'gate nframes))
+           (d-in   (%mod-in-opt inputs 'decay nframes))
+           (g-base (if g-in g-in (tensor-zeros (list nframes) 'dtype 'float32)))
+           (g-man  (cond
+                     (manual-gate?  (tensor-ones (list nframes) 'dtype 'float32))
+                     (pending-trig? (begin
+                                      (setq pending-trig? #f)
+                                      (let ((k (min 32 nframes)))
+                                        (if (< k nframes)
+                                            (tensor-cat (list (tensor-ones (list k) 'dtype 'float32)
+                                                              (tensor-zeros (list (- nframes k)) 'dtype 'float32)) 0)
+                                            (tensor-ones (list nframes) 'dtype 'float32)))))
+                     (else          (tensor-zeros (list nframes) 'dtype 'float32))))
+           (gate   (tensor-maximum g-base g-man))
+           ;; Voltage-controlled Decay time (exponential modulation around p-decay)
+           (dec-t  (if d-in
+                       (tensor-clamp (* p-decay (** 2.0 (* 2.5 d-in))) 0.002 8.0)
+                       (tensor-clamp p-decay 0.002 8.0)))
+           (atk-t  (tensor-clamp p-attack 0.002 8.0))
+           (on-t   (tensor-clamp p-on 0.0 8.0))
+           (off-t  (tensor-clamp p-off 0.0 10.0))
+           (res    (diff-trapezoid gate atk-t on-t dec-t off-t st sr))
+           (env    (res 'slice 0 0 nframes))
+           (new-st ((res 'slice 0 nframes (+ nframes 4)) 'detach))
+           (trap   (* p-trap-lvl env))
+           (sig    (* p-sig-lvl env x)))
+      (setq st new-st)
+      (list (cons 'out       sig)
+            (cons 'signal    sig)
+            (cons 'trapezoid trap)))))
+
+(define-class SpringReverb (EurorackModule)
+  "Differentiable EMS VCS3 Metallic Twin-Spring Reverberation Tank with VC Mix.
+Inputs: `'in`, `'mix` (VC mix!), `'decay`. Output: `'out`.
+Params: `'mix` (0..1), `'decay` (0.1..0.92), `'level` (0..1.5)."
+  (fields (b1 (tensor-zeros '(2400) 'dtype 'float32))
+          (b2 (tensor-zeros '(2400) 'dtype 'float32))
+          (b3 (tensor-zeros '(2400) 'dtype 'float32))
+          (lp-st (tensor '(0.0) 'dtype 'float32))
+          p-mix p-decay p-level)
+
+  (constructor args
+    "Create SpringReverb: `(SpringReverb [mix=0.35] [decay=0.72] [level=0.85] [sr=48000])`."
+    (let ((mx (if (>= (length args) 1) (list-ref args 0) 0.35))
+          (dc (if (>= (length args) 2) (list-ref args 1) 0.72))
+          (lv (if (>= (length args) 3) (list-ref args 2) 0.85))
+          (r  (if (>= (length args) 4) (list-ref args 3) 48000.0)))
+      (setq sr (exact->inexact r)
+            p-mix   (self 'register-param! 'mix mx)
+            p-decay (self 'register-param! 'decay dc)
+            p-level (self 'register-param! 'level lv))))
+
+  (method (input-jacks)  '(in mix decay))
+  (method (output-jacks) '(out))
+  (method (reset!)
+    (setq b1 (tensor-zeros '(2400) 'dtype 'float32)
+          b2 (tensor-zeros '(2400) 'dtype 'float32)
+          b3 (tensor-zeros '(2400) 'dtype 'float32)
+          lp-st (tensor '(0.0) 'dtype 'float32))
+    self)
+
+  (method (process inputs nframes)
+    (let* ((x   (%mod-in inputs 'in 0.0 nframes))
+           (mcv (%mod-in-opt inputs 'mix nframes))
+           (dcv (%mod-in-opt inputs 'decay nframes))
+           (mix (tensor-clamp (+ p-mix (if mcv (* 0.5 mcv) 0.0)) 0.0 1.0))
+           (fb  (tensor-clamp (+ p-decay (if dcv (* 0.25 dcv) 0.0)) 0.05 0.92))
+           (s   (/ sr 48000.0))
+           ;; Twin-spring characteristic prime delay lengths (~23ms, 31ms, 41ms) with bright metallic chirp
+           (c1  (diff-delay x (tensor (list (* 1103.0 s)) 'dtype 'float32) fb b1))
+           (c2  (diff-delay x (tensor (list (* 1487.0 s)) 'dtype 'float32) (* -0.92 fb) b2))
+           (c3  (diff-delay (+ c1 (* 0.5 c2)) (tensor (list (* 1973.0 s)) 'dtype 'float32) (* 0.82 fb) b3))
+           (wet-raw (* 0.42 (+ c1 c2 c3)))
+           ;; Band-limit spring tank slightly (warm spring box coloration)
+           (wet (diff-slew wet-raw (tensor '(0.00018) 'dtype 'float32)
+                           (tensor '(0.00018) 'dtype 'float32) lp-st sr))
+           (out (* (tensor-clamp p-level 0.0 1.5) (+ (* (- 1.0 mix) x) (* mix (tanh wet))))))
+      (setq b1 (%mod-delay-advance b1 x fb c1)
+            b2 (%mod-delay-advance b2 x (* -0.92 fb) c2)
+            b3 (%mod-delay-advance b3 (+ c1 (* 0.5 c2)) (* 0.82 fb) c3)
+            lp-st ((wet 'slice 0 (- nframes 1) nframes) 'detach))
+      (list (cons 'out out)))))
+
+(define-class Joystick (EurorackModule)
+  "EMS VCS3 / Synthi AKS 2-Axis X/Y Joystick Controller with Horizontal & Vertical Range attenuators.
+Outputs: `'x` (Horizontal CV), `'y` (Vertical CV), `'out` (alias `'x`).
+Params: `'x` (-1..+1), `'y` (-1..+1), `'range-x` (0..1), `'range-y` (0..1)."
+  (fields (sx (tensor '(0.0) 'dtype 'float32))
+          (sy (tensor '(0.0) 'dtype 'float32))
+          p-x p-y p-rx p-ry)
+
+  (constructor args
+    "Create Joystick: `(Joystick [range-x=0.8] [range-y=0.8] [sr=48000])`."
+    (let ((rx (if (>= (length args) 1) (list-ref args 0) 0.8))
+          (ry (if (>= (length args) 2) (list-ref args 1) 0.8))
+          (r  (if (>= (length args) 3) (list-ref args 2) 48000.0)))
+      (setq sr (exact->inexact r)
+            p-x  (self 'register-param! 'x 0.0)
+            p-y  (self 'register-param! 'y 0.0)
+            p-rx (self 'register-param! 'range-x rx)
+            p-ry (self 'register-param! 'range-y ry))))
+
+  (method (input-jacks)  '())
+  (method (output-jacks) '(out x y))
+  (method (reset!)
+    (setq sx (tensor '(0.0) 'dtype 'float32)
+          sy (tensor '(0.0) 'dtype 'float32))
+    self)
+  (method (set-xy! xv yv)
+    "Set joystick position (`xv`, `yv` in [-1.0, +1.0])."
+    (self 'set-param! 'x (max -1.0 (min 1.0 (exact->inexact xv))))
+    (self 'set-param! 'y (max -1.0 (min 1.0 (exact->inexact yv))))
+    self)
+
+  (method (process inputs nframes)
+    (let* ((tx (%mod-as-signal (* p-x (tensor-clamp p-rx 0.0 1.5)) nframes))
+           (ty (%mod-as-signal (* p-y (tensor-clamp p-ry 0.0 1.5)) nframes))
+           (ox (diff-slew tx (tensor '(0.006) 'dtype 'float32) (tensor '(0.006) 'dtype 'float32) sx sr))
+           (oy (diff-slew ty (tensor '(0.006) 'dtype 'float32) (tensor '(0.006) 'dtype 'float32) sy sr)))
+      (setq sx ((ox 'slice 0 (- nframes 1) nframes) 'detach)
+            sy ((oy 'slice 0 (- nframes 1) nframes) 'detach))
+      (list (cons 'out ox) (cons 'x ox) (cons 'y oy)))))
+
+(define-class ExternalInput (EurorackModule)
+  "EMS VCS3 Input Channel Amplifier (Ch 1 / Ch 2 line/mic/CV preamp).
+Input: `'in`. Output: `'out`. Params: `'level` (0..1.5)."
+  (fields p-level)
+  (constructor args
+    "Create ExternalInput: `(ExternalInput [level=0.7] [sr=48000])`."
+    (let ((lv (if (>= (length args) 1) (list-ref args 0) 0.7))
+          (r  (if (>= (length args) 2) (list-ref args 1) 48000.0)))
+      (setq sr (exact->inexact r)
+            p-level (self 'register-param! 'level lv))))
+  (method (input-jacks)  '(in))
+  (method (output-jacks) '(out))
+  (method (process inputs nframes)
+    (let ((x (%mod-in inputs 'in 0.0 nframes)))
+      (list (cons 'out (* p-level x))))))
+
+(define-class OutputChannel (EurorackModule)
+  "EMS VCS3 Output Channel (Ch 1 / Ch 2) with VCA Level CV, Pan, and continuous LP<->Flat<->HP Tone Filter.
+Inputs: `'in` (audio), `'level` (VCA level CV).
+Outputs: `'out` (mono), `'left`, `'right` (stereo panned).
+Params: `'level` (0..1.2), `'pan` (-1=Left, 0=Center, +1=Right), `'tone` (-1=LP, 0=Flat, +1=HP)."
+  (fields (lp-st (tensor '(0.0) 'dtype 'float32))
+          p-level p-pan p-tone)
+
+  (constructor args
+    "Create OutputChannel: `(OutputChannel [level=0.8] [pan=0.0] [tone=0.0] [sr=48000])`."
+    (let ((lv (if (>= (length args) 1) (list-ref args 0) 0.8))
+          (pn (if (>= (length args) 2) (list-ref args 1) 0.0))
+          (tn (if (>= (length args) 3) (list-ref args 2) 0.0))
+          (r  (if (>= (length args) 4) (list-ref args 3) 48000.0)))
+      (setq sr (exact->inexact r)
+            p-level (self 'register-param! 'level lv)
+            p-pan   (self 'register-param! 'pan pn)
+            p-tone  (self 'register-param! 'tone tn))))
+
+  (method (input-jacks)  '(in level))
+  (method (output-jacks) '(out left right))
+  (method (reset!)       (setq lp-st (tensor '(0.0) 'dtype 'float32)) self)
+
+  (method (process inputs nframes)
+    (let* ((x    (%mod-in inputs 'in 0.0 nframes))
+           (lcv  (%mod-in-opt inputs 'level nframes))
+           (gain (tensor-clamp (+ p-level (if lcv lcv 0.0)) 0.0 1.5))
+           ;; Continuous LP <-> Flat <-> HP tilt filter around ~1.2 kHz
+           (lp   (diff-slew x (tensor '(0.00055) 'dtype 'float32) (tensor '(0.00055) 'dtype 'float32) lp-st sr))
+           (hp   (- x lp))
+           (tn   (tensor-clamp p-tone -1.0 1.0))
+           (w-lp (tensor-clamp (- tn) 0.0 1.0))
+           (w-hp (tensor-clamp tn 0.0 1.0))
+           (filt (+ (* (- 1.0 (+ w-lp w-hp)) x) (* w-lp lp) (* w-hp hp)))
+           (mono (tanh (* gain filt)))
+           ;; Constant-power stereo panning
+           (p01  (* 0.5 (+ 1.0 (tensor-clamp p-pan -1.0 1.0))))
+           (gL   (cos (* 0.5 %mod-pi p01)))
+           (gR   (sin (* 0.5 %mod-pi p01))))
+      (setq lp-st ((lp 'slice 0 (- nframes 1) nframes) 'detach))
+      (list (cons 'out   mono)
+            (cons 'left  (* gL mono))
+            (cons 'right (* gR mono))))))
+
+(define-class KSSequencer (EurorackModule)
+  "EMS Synthi AKS 'KS' Touchplate Keyboard & Digital Step Sequencer.
+Drives Matrix Rows 8 (Pitch 1V/Oct) and 9 (Gate/Velocity), supporting both live touchplate
+keyboard playing and looping digital sequences (e.g. Pink Floyd 'On The Run'!).
+Outputs: `'v/oct`, `'gate`, `'vel`, `'out` (alias `'v/oct`).
+Params: `'rate` (clock Hz, 0.5..24 Hz), `'transpose` (V/Oct offset)."
+  (fields (running? #f)
+          (recording? #f)
+          (phase 0.0)
+          (step-idx 0)
+          (seq-notes (vector 52 55 57 55 62 60 62 64)) ;; Iconic 'On The Run' 8-note EMS Synthi AKS pattern!
+          (seq-len 8)
+          (live-note 60)
+          (live-gate? #f)
+          (live-vel 0.9)
+          p-rate p-transpose)
+
+  (constructor args
+    "Create KSSequencer: `(KSSequencer [rate-hz=8.5] [sr=48000])`."
+    (let ((rt (if (>= (length args) 1) (list-ref args 0) 8.5))
+          (r  (if (>= (length args) 2) (list-ref args 1) 48000.0)))
+      (setq sr (exact->inexact r)
+            p-rate      (self 'register-param! 'rate rt)
+            p-transpose (self 'register-param! 'transpose 0.0))))
+
+  (method (input-jacks)  '(clock transpose))
+  (method (output-jacks) '(out v/oct gate vel))
+  (method (reset!)       (setq phase 0.0 step-idx 0) self)
+  (method (start!)       (setq running? #t recording? #f phase 0.0 step-idx 0) self)
+  (method (stop!)        (setq running? #f) self)
+  (method (running?)     running?)
+  (method (recording?)   recording?)
+  (method (current-step) step-idx)
+  (method (set-pattern! note-list)
+    (let ((v (list->vector note-list)))
+      (setq seq-notes v seq-len (max 1 (vector-length v)) step-idx 0))
+    self)
+  (method (start-record!)
+    (setq running? #f recording? #t seq-notes (make-vector 64 60) seq-len 0 step-idx 0)
+    self)
+  (method (stop-record!)
+    (setq recording? #f)
+    (when (= seq-len 0) (self 'set-pattern! '(52 55 57 55 62 60 62 64)))
+    self)
+  (method (key-on! midi-note . rest)
+    (let ((vel (if (pair? rest) (car rest) 0.9)))
+      (setq live-note midi-note live-gate? #t live-vel (exact->inexact vel))
+      (when (and recording? (< seq-len 64))
+        (vector-set! seq-notes seq-len midi-note)
+        (setq seq-len (+ seq-len 1))))
+    self)
+  (method (key-off! . rest)
+    (let ((m (if (pair? rest) (car rest) #f)))
+      (when (or (not m) (= m live-note))
+        (setq live-gate? #f)))
+    self)
+
+  (method (process inputs nframes)
+    (let* ((tr-in (%mod-in-opt inputs 'transpose nframes))
+           (rate  (max 0.25 (min 30.0 ((p-rate 'detach) 'item))))
+           (step-v (if running?
+                       (let* ((dt   (/ rate sr))
+                              (voct-vec (make-vector nframes 0.0))
+                              (gate-vec (make-vector nframes 0.0))
+                              (vel-vec  (make-vector nframes 0.0)))
+                         (let loop ((i 0))
+                           (when (< i nframes)
+                             (let* ((m  (vector-ref seq-notes (modulo step-idx (max 1 seq-len))))
+                                    (vo (midi->voct m))
+                                    (g  (if (< phase 0.55) 1.0 0.0)))
+                               (vector-set! voct-vec i vo)
+                               (vector-set! gate-vec i g)
+                               (vector-set! vel-vec  i (* g 0.88))
+                               (setq phase (+ phase dt))
+                               (when (>= phase 1.0)
+                                 (setq phase (- phase 1.0)
+                                       step-idx (modulo (+ step-idx 1) (max 1 seq-len)))))
+                             (loop (+ i 1))))
+                         (list (tensor (vector->list voct-vec) 'dtype 'float32)
+                               (tensor (vector->list gate-vec) 'dtype 'float32)
+                               (tensor (vector->list vel-vec)  'dtype 'float32)))
+                       (let ((vo (midi->voct live-note))
+                             (g  (if live-gate? 1.0 0.0)))
+                         (list (tensor-full (list nframes) vo 'dtype 'float32)
+                               (tensor-full (list nframes) g  'dtype 'float32)
+                               (tensor-full (list nframes) (* g live-vel) 'dtype 'float32)))))
+           (v-out (+ (list-ref step-v 0) p-transpose (if tr-in tr-in 0.0)))
+           (g-out (list-ref step-v 1))
+           (vel-o (list-ref step-v 2)))
+      (list (cons 'out   v-out)
+            (cons 'v/oct v-out)
+            (cons 'gate  g-out)
+            (cons 'vel   vel-o)))))
+
+;; ==================== 6c. Classic Minimoog Model D Modules ====================
+
+(define-class MinimoogOsc (EurorackModule)
+  "Differentiable Minimoog Model D Oscillator Bank VCO (Osc 1, 2, or 3).
+Supports the authentic 6-position Range rotary switch (`0=LO, 1=32', 2=16', 3=8', 4=4', 5=2'`),
+6-position Waveform rotary switch (`0=Tri, 1=Sharktooth/RevSaw, 2=Saw, 3=Square, 4=WidePulse, 5=NarrowPulse`),
++/-7 semitone Frequency detune, and Keyboard Tracking switch (`kbd-track?`, for Osc 3 LFO mode).
+Inputs: `'v/oct`, `'fm`. Output: `'out` (plus `'raw`).
+Params: `'detune` (semitones), `'tune` (master tune semitones), `'fm-amt`."
+  (fields (phase 0.0)
+          (range-idx 3)      ;; 0=LO, 1=32', 2=16', 3=8', 4=4', 5=2'
+          (wave-idx 2)       ;; 0=Tri, 1=Sharktooth (or RevSaw for Osc 3), 2=Saw, 3=Sq, 4=Wide, 5=Narrow
+          (is-osc3? #f)
+          (kbd-track? #t)
+          p-detune p-tune p-fm-amt)
+
+  (constructor args
+    "Create MinimoogOsc: `(MinimoogOsc [range-idx=3] [wave-idx=2] [detune-st=0.0] [is-osc3?=#f] [sr=48000])`."
+    (let ((ri (if (>= (length args) 1) (list-ref args 0) 3))
+          (wi (if (>= (length args) 2) (list-ref args 1) 2))
+          (dt (if (>= (length args) 3) (list-ref args 2) 0.0))
+          (o3 (if (>= (length args) 4) (list-ref args 3) #f))
+          (r  (if (>= (length args) 5) (list-ref args 4) 48000.0)))
+      (setq sr         (exact->inexact r)
+            range-idx  ri
+            wave-idx   wi
+            is-osc3?   o3
+            kbd-track? #t
+            p-detune   (self 'register-param! 'detune dt)
+            p-tune     (self 'register-param! 'tune 0.0)
+            p-fm-amt   (self 'register-param! 'fm-amt 1.0))))
+
+  (method (input-jacks)  '(v/oct fm))
+  (method (output-jacks) '(out))
+  (method (reset!)       (setq phase 0.0) self)
+  (method (set-range! idx)     (setq range-idx (max 0 (min 5 idx))) self)
+  (method (set-wave! idx)      (setq wave-idx  (max 0 (min 5 idx))) self)
+  (method (set-kbd-track! on?) (setq kbd-track? (and on? #t)) self)
+  (method (range-idx) range-idx)
+  (method (wave-idx)  wave-idx)
+  (method (kbd-track?) kbd-track?)
+
+  (method (process inputs nframes)
+    (let* ((voct-in (%mod-in-opt inputs 'v/oct nframes))
+           (fm-in   (%mod-in-opt inputs 'fm nframes))
+           ;; Range octave offsets: LO = -6 oct (~4 Hz @ C4), 32'=-2, 16'=-1, 8'=0, 4'=+1, 2'=+2
+           (oct-off (vector-ref '#(-6.0 -2.0 -1.0 0.0 1.0 2.0) range-idx))
+           (lo-mode? (= range-idx 0))
+           ;; In LO mode, detune knob sweeps LFO rate widely (~0.15 Hz .. 28 Hz)
+           (det-v   (if lo-mode?
+                        (* p-detune (/ 3.5 7.0))
+                        (/ p-detune 12.0)))
+           (voct    (+ oct-off
+                       det-v
+                       (/ p-tune 12.0)
+                       (if (and voct-in kbd-track? (not lo-mode?)) voct-in 0.0)
+                       (if fm-in (* p-fm-amt fm-in) 0.0)))
+           (min-hz  (if lo-mode? 0.08 8.0))
+           (hz      (tensor-clamp (voct->hz voct) min-hz (* 0.46 sr)))
+           (dt      (/ (%mod-as-signal hz nframes) sr))
+           (ph-acc  (+ phase (tensor-cumsum dt 0)))
+           (_       (let ((last-p (((ph-acc 'select 0 (- nframes 1)) 'detach) 'item)))
+                      (setq phase (- last-p (floor last-p)))))
+           (fph     (%mod-frac ph-acc))
+           (s-sin   (sin (* %mod-2pi ph-acc)))
+           (s-tri   (- 1.0 (* 4.0 (abs (- fph 0.5)))))
+           (s-saw   (- (* 2.0 fph) 1.0))
+           (s-rsaw  (- 1.0 (* 2.0 fph)))
+           ;; Authentic Minimoog Model D "Sharktooth" (triangular-sawtooth hybrid!)
+           (s-shark (* 0.55 (+ s-tri (* 0.85 s-saw))))
+           (s-sq    (tanh (* 14.0 s-sin)))
+           (s-wide  (tanh (* 14.0 (- s-sin (cos (* %mod-pi 0.34))))))
+           (s-narr  (tanh (* 14.0 (- s-sin (cos (* %mod-pi 0.14))))))
+           (out     (cond
+                      ((= wave-idx 0) s-tri)
+                      ((= wave-idx 1) (if is-osc3? s-rsaw s-shark))
+                      ((= wave-idx 2) s-saw)
+                      ((= wave-idx 3) s-sq)
+                      ((= wave-idx 4) s-wide)
+                      (else           s-narr))))
+      (list (cons 'out out)))))
+
+(define-class MinimoogMixer (EurorackModule)
+  "Differentiable 5-Channel Minimoog Model D CP3-Style Overdriving Mixer.
+Mixes Osc 1, Osc 2, Osc 3, External Input (with headphone-out feedback overload!), and Noise
+with per-channel ON/OFF rocker switches, authentic asymmetric transistor saturation, and
+real-time Overload peak metering.
+Inputs: `'in1`, `'in2`, `'in3`, `'ext`, `'noise`. Output: `'out`.
+Params: `'g1`, `'g2`, `'g3`, `'g-ext`, `'g-noise`, `'drive`."
+  (fields (on1 #t) (on2 #t) (on3 #f) (on-ext #f) (on-noise #f)
+          (overload-level 0.0)
+          p-g1 p-g2 p-g3 p-gext p-gnoise p-drive)
+
+  (constructor args
+    "Create MinimoogMixer: `(MinimoogMixer [g1=0.8] [g2=0.7] [g3=0.0] [g-ext=0.0] [g-noise=0.0] [drive=1.45])`."
+    (let ((v1 (if (>= (length args) 1) (list-ref args 0) 0.8))
+          (v2 (if (>= (length args) 2) (list-ref args 1) 0.7))
+          (v3 (if (>= (length args) 3) (list-ref args 2) 0.0))
+          (ve (if (>= (length args) 4) (list-ref args 3) 0.0))
+          (vn (if (>= (length args) 5) (list-ref args 4) 0.0))
+          (dr (if (>= (length args) 6) (list-ref args 5) 1.45)))
+      (setq p-g1     (self 'register-param! 'g1 v1)
+            p-g2     (self 'register-param! 'g2 v2)
+            p-g3     (self 'register-param! 'g3 v3)
+            p-gext   (self 'register-param! 'g-ext ve)
+            p-gnoise (self 'register-param! 'g-noise vn)
+            p-drive  (self 'register-param! 'drive dr))))
+
+  (method (input-jacks)  '(in1 in2 in3 ext noise))
+  (method (output-jacks) '(out))
+  (method (set-on! ch flag?)
+    (let ((b (and flag? #t)))
+      (cond ((eq? ch 'in1)   (setq on1 b))
+            ((eq? ch 'in2)   (setq on2 b))
+            ((eq? ch 'in3)   (setq on3 b))
+            ((eq? ch 'ext)   (setq on-ext b))
+            ((eq? ch 'noise) (setq on-noise b))))
+    self)
+  (method (on? ch)
+    (cond ((eq? ch 'in1) on1) ((eq? ch 'in2) on2) ((eq? ch 'in3) on3)
+          ((eq? ch 'ext) on-ext) ((eq? ch 'noise) on-noise) (else #f)))
+  (method (overload-level) overload-level)
+
+  (method (process inputs nframes)
+    (let* ((x1  (%mod-in inputs 'in1   0.0 nframes))
+           (x2  (%mod-in inputs 'in2   0.0 nframes))
+           (x3  (%mod-in inputs 'in3   0.0 nframes))
+           (xe  (%mod-in inputs 'ext   0.0 nframes))
+           (xn  (%mod-in inputs 'noise 0.0 nframes))
+           (sum (+ (if on1      (* p-g1 x1)     0.0)
+                   (if on2      (* p-g2 x2)     0.0)
+                   (if on3      (* p-g3 x3)     0.0)
+                   (if on-ext   (* p-gext 2.2 xe) 0.0)
+                   (if on-noise (* p-gnoise xn) 0.0)))
+           (pk  ((((sum 'abs) 'max) 'detach) 'item))
+           ;; CP3 discrete transistor stage: slight 2nd-harmonic asymmetry + warm tanh clipping
+           (drv (* p-drive (+ sum (* 0.06 (* sum sum)))))
+           (out (tanh (* 0.72 drv))))
+      (setq overload-level pk)
+      (list (cons 'out out)))))
+
+(define-class MoogContour (EurorackModule)
+  "Differentiable Minimoog Model D 3-Knob Contour Generator (Attack / Decay / Sustain)
+with the authentic Left-Hand Controller `DECAY` switch (when ON, Release = Decay time;
+when OFF, Release snaps shut in ~4 ms). Powered by compiled C++17 `diff-adsr` BPTT kernel.
+Input: `'gate`. Outputs: `'out`, `'inv`. Params: `'attack`, `'decay`, `'sustain`."
+  (fields (st (tensor '(0.0 0.0) 'dtype 'float32))
+          (decay-release? #t)
+          p-attack p-decay p-sustain)
+
+  (constructor args
+    "Create MoogContour: `(MoogContour [attack=0.005] [decay=0.35] [sustain=0.5] [decay-release?=#t] [sr=48000])`."
+    (let ((a  (if (>= (length args) 1) (list-ref args 0) 0.005))
+          (d  (if (>= (length args) 2) (list-ref args 1) 0.35))
+          (s  (if (>= (length args) 3) (list-ref args 2) 0.50))
+          (dr (if (>= (length args) 4) (list-ref args 3) #t))
+          (r  (if (>= (length args) 5) (list-ref args 4) 48000.0)))
+      (setq sr (exact->inexact r)
+            decay-release? dr
+            p-attack  (self 'register-param! 'attack a)
+            p-decay   (self 'register-param! 'decay d)
+            p-sustain (self 'register-param! 'sustain s))))
+
+  (method (input-jacks)  '(gate))
+  (method (output-jacks) '(out inv))
+  (method (reset!)       (setq st (tensor '(0.0 0.0) 'dtype 'float32)) self)
+  (method (set-decay-release! on?) (setq decay-release? (and on? #t)) self)
+  (method (decay-release?) decay-release?)
+
+  (method (process inputs nframes)
+    (let* ((gate (%mod-in inputs 'gate 0.0 nframes))
+           (rel  (if decay-release?
+                     p-decay
+                     (tensor '(0.004) 'dtype 'float32)))
+           (env  (diff-adsr gate p-attack p-decay p-sustain rel st sr))
+           (last-e (((env 'select 0 (- nframes 1)) 'detach) 'item))
+           (last-g (((gate 'select 0 (- nframes 1)) 'detach) 'item)))
+      (setq st (tensor (list last-e (if (>= last-g 0.5) 2.0 0.0)) 'dtype 'float32))
+      (list (cons 'out env) (cons 'inv (- 1.0 env))))))
+
+(define-class PitchModWheels (EurorackModule)
+  "Minimoog Left-Hand Controller: Pitch Bend Wheel (-1..+1) & Modulation Wheel (0..1)
+with smooth slew limiting to eliminate zipper noise.
+Outputs: `'pitch-voct` (1V/Oct bend), `'mod` (0..1 depth), `'out` (alias `'mod`).
+Params: `'pitch` (-1..+1), `'mod` (0..1), `'bend-range` (semitones, default 2.0)."
+  (fields (sp (tensor '(0.0) 'dtype 'float32))
+          (sm (tensor '(0.0) 'dtype 'float32))
+          p-pitch p-mod p-range)
+
+  (constructor args
+    "Create PitchModWheels: `(PitchModWheels [bend-range-st=2.0] [sr=48000])`."
+    (let ((br (if (>= (length args) 1) (list-ref args 0) 2.0))
+          (r  (if (>= (length args) 2) (list-ref args 1) 48000.0)))
+      (setq sr (exact->inexact r)
+            p-pitch (self 'register-param! 'pitch 0.0)
+            p-mod   (self 'register-param! 'mod   0.0)
+            p-range (self 'register-param! 'bend-range br))))
+
+  (method (input-jacks)  '())
+  (method (output-jacks) '(out pitch-voct mod))
+  (method (reset!)
+    (setq sp (tensor '(0.0) 'dtype 'float32)
+          sm (tensor '(0.0) 'dtype 'float32))
+    self)
+  (method (set-pitch! v) (self 'set-param! 'pitch (max -1.0 (min 1.0 (exact->inexact v)))) self)
+  (method (set-mod! v)   (self 'set-param! 'mod   (max 0.0 (min 1.0 (exact->inexact v)))) self)
+
+  (method (process inputs nframes)
+    (let* ((tp (%mod-as-signal (* p-pitch (/ p-range 12.0)) nframes))
+           (tm (%mod-as-signal (tensor-clamp p-mod 0.0 1.0) nframes))
+           (op (diff-slew tp (tensor '(0.004) 'dtype 'float32) (tensor '(0.004) 'dtype 'float32) sp sr))
+           (om (diff-slew tm (tensor '(0.005) 'dtype 'float32) (tensor '(0.005) 'dtype 'float32) sm sr)))
+      (setq sp ((op 'slice 0 (- nframes 1) nframes) 'detach)
+            sm ((om 'slice 0 (- nframes 1) nframes) 'detach))
+      (list (cons 'out om) (cons 'pitch-voct op) (cons 'mod om)))))
+
+(define-class ToneReference (EurorackModule)
+  "Minimoog Model D built-in A-440 Hz tuning reference oscillator with ON/OFF switch.
+Output: `'out`. Params: `'freq` (default 440 Hz), `'level` (default 0.35)."
+  (fields (phase 0.0) (enabled? #f) p-freq p-level)
+
+  (constructor args
+    "Create ToneReference: `(ToneReference [freq=440.0] [level=0.35] [sr=48000])`."
+    (let ((f (if (>= (length args) 1) (list-ref args 0) 440.0))
+          (l (if (>= (length args) 2) (list-ref args 1) 0.35))
+          (r (if (>= (length args) 3) (list-ref args 2) 48000.0)))
+      (setq sr (exact->inexact r)
+            p-freq  (self 'register-param! 'freq f)
+            p-level (self 'register-param! 'level l))))
+
+  (method (input-jacks)  '())
+  (method (output-jacks) '(out))
+  (method (reset!)       (setq phase 0.0) self)
+  (method (set-enabled! b) (setq enabled? (and b #t)) self)
+  (method (enabled?) enabled?)
+
+  (method (process inputs nframes)
+    (if enabled?
+        (let* ((dt (%mod-as-signal (/ p-freq sr) nframes))
+               (ph (+ phase (tensor-cumsum dt 0)))
+               (lp (((ph 'select 0 (- nframes 1)) 'detach) 'item)))
+          (setq phase (- lp (floor lp)))
+          (list (cons 'out (* p-level (sin (* %mod-2pi ph))))))
+        (list (cons 'out (tensor-zeros (list nframes) 'dtype 'float32))))))
+
+;; ==================== 6d. Physical Modeling Acoustic Waveguide Modules ====================
+
+(define-class WoodwindBore (EurorackModule)
+  "Differentiable Physical Woodwind Digital Waveguide (`'clarinet`, `'sax`, `'flute`, `'oboe`, or `'oboe-damore`).
+Models cylindrical closed-open reed bores (Clarinet: odd harmonics), conical reed bores
+(Saxophone: wide cone single reed; Oboe: narrow cone double reed; Oboe d'amore: alto cone + pear-shaped
+Liebesfuss bulb bell), and air-jet bores (Concert Flute: jet delay + cubic sigmoid).
+Inputs: `'v/oct` (1V/Oct pitch), `'breath` (breath pressure 0..1), `'noise` (turbulence/chiff),
+        `'embouchure` (stiffness/jet CV), `'vibrato` (pitch mod).
+Output: `'out`.
+Params: `'voct`, `'stiffness`, `'aperture`, `'damping`, `'noise-amt`, `'breath-base`."
+  (fields (st (tensor-zeros '(3080) 'dtype 'float32))
+          (bore-mode 'clarinet) ;; 'clarinet (0), 'sax (1), 'flute (2), 'oboe (3), 'oboe-damore (4)
+          p-voct p-stiff p-aper p-damp p-noise p-breath)
+
+  (constructor args
+    "Create WoodwindBore: `(WoodwindBore [mode='clarinet ('clarinet/'sax/'flute/'oboe/'oboe-damore)] [stiffness=0.85] [aperture=0.55] [damping=0.22] [sr=48000])`."
+    (let ((m  (if (>= (length args) 1) (list-ref args 0) 'clarinet))
+          (sf (if (>= (length args) 2) (list-ref args 1) 0.85))
+          (ap (if (>= (length args) 3) (list-ref args 2) 0.55))
+          (dm (if (>= (length args) 4) (list-ref args 3) 0.22))
+          (r  (if (>= (length args) 5) (list-ref args 4) 48000.0)))
+      (setq sr        (exact->inexact r)
+            bore-mode m
+            p-voct    (self 'register-param! 'voct 0.0)
+            p-stiff   (self 'register-param! 'stiffness sf)
+            p-aper    (self 'register-param! 'aperture ap)
+            p-damp    (self 'register-param! 'damping dm)
+            p-noise   (self 'register-param! 'noise-amt 0.08)
+            p-breath  (self 'register-param! 'breath-base 0.0))))
+
+  (method (input-jacks)  '(v/oct breath noise embouchure vibrato))
+  (method (output-jacks) '(out))
+  (method (set-mode! m)  (setq bore-mode m) self)
+  (method (mode)         bore-mode)
+  (method (reset!)       (setq st (tensor-zeros '(3080) 'dtype 'float32)) self)
+
+  (method (process inputs nframes)
+    (let* ((voct-in (%mod-in-opt inputs 'v/oct nframes))
+           (vib-in  (%mod-in-opt inputs 'vibrato nframes))
+           (br-in   (%mod-in-opt inputs 'breath nframes))
+           (ns-in   (%mod-in-opt inputs 'noise nframes))
+           (em-in   (%mod-in-opt inputs 'embouchure nframes))
+           (voct    (+ p-voct (if voct-in voct-in 0.0) (if vib-in (* 0.05 vib-in) 0.0)))
+           (hz      (tensor-clamp (voct->hz voct) 40.0 (* 0.24 sr)))
+           (br-raw  (tensor-clamp (+ p-breath (if br-in br-in 0.0)) 0.0 1.4))
+           (noise   (if ns-in ns-in (* 0.35 (tensor-randn (list nframes) 'dtype 'float32))))
+           ;; Scale breath turbulence with breath pressure so silence stays dead quiet!
+           (breath  (* br-raw (+ 1.0 (* p-noise noise))))
+           (stif    (tensor-clamp (+ p-stiff (if em-in (* 0.45 em-in) 0.0)) 0.15 1.9))
+           (aper    (tensor-clamp p-aper 0.08 1.4))
+           (damp    (tensor-clamp p-damp 0.02 0.92))
+           (mode-i  (cond ((eq? bore-mode 'sax) 1)
+                          ((eq? bore-mode 'flute) 2)
+                          ((eq? bore-mode 'oboe) 3)
+                          ((eq? bore-mode 'oboe-damore) 4)
+                          (else 0)))
+           (res     (diff-woodwind-wg (%mod-as-signal breath nframes)
+                                      (%mod-as-signal hz nframes)
+                                      stif aper damp st mode-i sr))
+           (y       (res 'slice 0 0 nframes))
+           (new-st  ((res 'slice 0 nframes (+ nframes 3080)) 'detach)))
+      (setq st new-st)
+      (list (cons 'out y)))))
+
+(define-class BrassLipBore (EurorackModule)
+  "Differentiable Physical Brass Waveguide (2nd-order mechanical Lip-Reed Valve + Flared Brass Bell).
+Models Trumpet, French Horn, Trombone, and Tuba.
+Inputs: `'v/oct` (1V/Oct pitch), `'breath` (breath pressure 0..1), `'noise` (lip buzz air),
+        `'lip` (lip tension ratio CV), `'vibrato` (pitch mod).
+Output: `'out`.
+Params: `'voct`, `'lip-ratio`, `'lip-q`, `'damping`, `'noise-amt`, `'breath-base`."
+  (fields (st (tensor-zeros '(2056) 'dtype 'float32))
+          p-voct p-lrat p-lq p-damp p-noise p-breath)
+
+  (constructor args
+    "Create BrassLipBore: `(BrassLipBore [lip-ratio=1.06] [lip-q=4.8] [damping=0.25] [sr=48000])`."
+    (let ((lr (if (>= (length args) 1) (list-ref args 0) 1.06))
+          (lq (if (>= (length args) 2) (list-ref args 1) 4.8))
+          (dm (if (>= (length args) 3) (list-ref args 2) 0.25))
+          (r  (if (>= (length args) 4) (list-ref args 3) 48000.0)))
+      (setq sr       (exact->inexact r)
+            p-voct   (self 'register-param! 'voct 0.0)
+            p-lrat   (self 'register-param! 'lip-ratio lr)
+            p-lq     (self 'register-param! 'lip-q lq)
+            p-damp   (self 'register-param! 'damping dm)
+            p-noise  (self 'register-param! 'noise-amt 0.06)
+            p-breath (self 'register-param! 'breath-base 0.0))))
+
+  (method (input-jacks)  '(v/oct breath noise lip vibrato))
+  (method (output-jacks) '(out))
+  (method (reset!)       (setq st (tensor-zeros '(2056) 'dtype 'float32)) self)
+
+  (method (process inputs nframes)
+    (let* ((voct-in (%mod-in-opt inputs 'v/oct nframes))
+           (vib-in  (%mod-in-opt inputs 'vibrato nframes))
+           (br-in   (%mod-in-opt inputs 'breath nframes))
+           (ns-in   (%mod-in-opt inputs 'noise nframes))
+           (lp-in   (%mod-in-opt inputs 'lip nframes))
+           (voct    (+ p-voct (if voct-in voct-in 0.0) (if vib-in (* 0.045 vib-in) 0.0)))
+           (hz      (tensor-clamp (voct->hz voct) 38.0 (* 0.22 sr)))
+           (br-raw  (tensor-clamp (+ p-breath (if br-in br-in 0.0)) 0.0 1.5))
+           (noise   (if ns-in ns-in (* 0.35 (tensor-randn (list nframes) 'dtype 'float32))))
+           (breath  (* br-raw (+ 1.0 (* p-noise noise))))
+           (lrat    (tensor-clamp (+ p-lrat (if lp-in (* 0.35 lp-in) 0.0)) 0.55 2.4))
+           (lq      (tensor-clamp p-lq 1.5 16.0))
+           (damp    (tensor-clamp p-damp 0.02 0.92))
+           (res     (diff-brass-wg (%mod-as-signal breath nframes)
+                                   (%mod-as-signal hz nframes)
+                                   lrat lq damp st sr))
+           (y       (res 'slice 0 0 nframes))
+           (new-st  ((res 'slice 0 nframes (+ nframes 2056)) 'detach)))
+      (setq st new-st)
+      (list (cons 'out y)))))
+
+(define-class BowedString (EurorackModule)
+  "Differentiable Physical Bowed & Plucked String Waveguide (McIntyre-Woodhouse / J.O. Smith).
+Split Nut + Bridge delay lines coupled via Friedlander hyperbolic stick-slip bow reflection.
+Models Violin, Viola, Cello, Contrabass (plus Pizzicato pluck via `'pluck` input!).
+Inputs: `'v/oct` (pitch), `'bow-vel` (bow speed/expression 0..1), `'bow-force` (pressure CV),
+        `'bow-pos` (sul ponticello <-> sul tasto CV), `'pluck` (pizzicato impulse), `'noise` (rosin), `'vibrato`.
+Output: `'out` (bridge force -> feed into `AcousticBody`).
+Params: `'voct`, `'bow-force`, `'bow-pos`, `'damping`, `'rosin`, `'bow-base`."
+  (fields (st (tensor-zeros '(4104) 'dtype 'float32))
+          p-voct p-force p-pos p-damp p-rosin p-bvel)
+
+  (constructor args
+    "Create BowedString: `(BowedString [bow-force=0.65] [bow-pos=0.14] [damping=0.18] [sr=48000])`."
+    (let ((bf (if (>= (length args) 1) (list-ref args 0) 0.65))
+          (bp (if (>= (length args) 2) (list-ref args 1) 0.14))
+          (dm (if (>= (length args) 3) (list-ref args 2) 0.18))
+          (r  (if (>= (length args) 4) (list-ref args 3) 48000.0)))
+      (setq sr      (exact->inexact r)
+            p-voct  (self 'register-param! 'voct 0.0)
+            p-force (self 'register-param! 'bow-force bf)
+            p-pos   (self 'register-param! 'bow-pos bp)
+            p-damp  (self 'register-param! 'damping dm)
+            p-rosin (self 'register-param! 'rosin 0.05)
+            p-bvel  (self 'register-param! 'bow-base 0.0))))
+
+  (method (input-jacks)  '(v/oct bow-vel bow-force bow-pos pluck noise vibrato))
+  (method (output-jacks) '(out))
+  (method (reset!)       (setq st (tensor-zeros '(4104) 'dtype 'float32)) self)
+
+  (method (process inputs nframes)
+    (let* ((voct-in (%mod-in-opt inputs 'v/oct nframes))
+           (vib-in  (%mod-in-opt inputs 'vibrato nframes))
+           (bv-in   (%mod-in-opt inputs 'bow-vel nframes))
+           (bf-in   (%mod-in-opt inputs 'bow-force nframes))
+           (bp-in   (%mod-in-opt inputs 'bow-pos nframes))
+           (plk-in  (%mod-in-opt inputs 'pluck nframes))
+           (ns-in   (%mod-in-opt inputs 'noise nframes))
+           (voct    (+ p-voct (if voct-in voct-in 0.0) (if vib-in (* 0.045 vib-in) 0.0)))
+           (hz      (tensor-clamp (voct->hz voct) 36.0 (* 0.23 sr)))
+           (bv-raw  (tensor-clamp (+ p-bvel (if bv-in bv-in 0.0)) 0.0 1.2))
+           (noise   (if ns-in ns-in (* 0.35 (tensor-randn (list nframes) 'dtype 'float32))))
+           (bvel    (* bv-raw (+ 1.0 (* p-rosin noise))))
+           (pluck   (if plk-in plk-in (tensor-zeros (list nframes) 'dtype 'float32)))
+           (force   (tensor-clamp (+ p-force (if bf-in (* 0.5 bf-in) 0.0)) 0.15 1.9))
+           (bpos    (tensor-clamp (+ p-pos (if bp-in (* 0.15 bp-in) 0.0)) 0.07 0.42))
+           (damp    (tensor-clamp p-damp 0.01 0.90))
+           (res     (diff-bowed-string-wg (%mod-as-signal bvel nframes)
+                                          (%mod-as-signal pluck nframes)
+                                          (%mod-as-signal hz nframes)
+                                          force bpos damp st sr))
+           (y       (res 'slice 0 0 nframes))
+           (new-st  ((res 'slice 0 nframes (+ nframes 4104)) 'detach)))
+      (setq st new-st)
+      (list (cons 'out y)))))
+
+(define-class AcousticBody (EurorackModule)
+  "Differentiable Multi-Mode Acoustic Body / Soundboard / Bell Formant Resonator.
+Shapes waveguide bridge/bore output through 3 parallel Cytomic SVF body modes + brightness filter.
+Built-in measured body presets: `'violin`, `'cello`, `'guitar`, `'clarinet`, `'sax`, `'flute`, `'oboe`, `'oboe-damore`, `'trumpet`, `'horn`.
+Inputs: `'in`, `'resonance` (CV), `'brightness` (CV). Output: `'out`.
+Params: `'body-mix`, `'brightness` (0..1), `'resonance` (0.5..3.0)."
+  (fields (body-kind 'violin)
+          (f1 285.0) (q1 3.8) (g1 0.55)
+          (f2 520.0) (q2 4.2) (g2 0.65)
+          (f3 2450.0) (q3 2.8) (g3 0.45)
+          (st1 (tensor '(0.0 0.0) 'dtype 'float32))
+          (st2 (tensor '(0.0 0.0) 'dtype 'float32))
+          (st3 (tensor '(0.0 0.0) 'dtype 'float32))
+          (lp-st (tensor '(0.0 0.0) 'dtype 'float32))
+          p-mix p-bright p-res)
+
+  (constructor args
+    "Create AcousticBody: `(AcousticBody [kind='violin] [body-mix=0.65] [brightness=0.65] [sr=48000])`."
+    (let ((k  (if (>= (length args) 1) (list-ref args 0) 'violin))
+          (mx (if (>= (length args) 2) (list-ref args 1) 0.65))
+          (br (if (>= (length args) 3) (list-ref args 2) 0.65))
+          (r  (if (>= (length args) 4) (list-ref args 3) 48000.0)))
+      (setq sr       (exact->inexact r)
+            p-mix    (self 'register-param! 'body-mix mx)
+            p-bright (self 'register-param! 'brightness br)
+            p-res    (self 'register-param! 'resonance 1.0))
+      (self 'set-body! k)))
+
+  (method (input-jacks)  '(in resonance brightness))
+  (method (output-jacks) '(out))
+  (method (body-kind)    body-kind)
+  (method (reset!)
+    (setq st1 (tensor '(0.0 0.0) 'dtype 'float32)
+          st2 (tensor '(0.0 0.0) 'dtype 'float32)
+          st3 (tensor '(0.0 0.0) 'dtype 'float32)
+          lp-st (tensor '(0.0 0.0) 'dtype 'float32))
+    self)
+  (method (set-body! kind)
+    "Load acoustic resonance modes for `'violin`, `'cello`, `'guitar`, `'clarinet`, `'sax`, `'flute`, `'oboe`, `'oboe-damore`, `'trumpet`, `'horn`."
+    (setq body-kind kind)
+    (case kind
+      ((violin)      (setq f1 285.0  q1 3.8 g1 0.55  f2 520.0  q2 4.2 g2 0.65  f3 2450.0 q3 2.8 g3 0.50))
+      ((cello)       (setq f1 108.0  q1 3.6 g1 0.65  f2 240.0  q2 4.0 g2 0.60  f3 1150.0 q3 2.6 g3 0.42))
+      ((guitar)      (setq f1 104.0  q1 4.2 g1 0.70  f2 215.0  q2 3.8 g2 0.58  f3 1650.0 q3 2.2 g3 0.40))
+      ((clarinet)    (setq f1 620.0  q1 2.4 g1 0.52  f2 1520.0 q2 3.0 g2 0.58  f3 3100.0 q3 2.2 g3 0.32))
+      ((sax)         (setq f1 480.0  q1 2.5 g1 0.58  f2 1180.0 q2 3.2 g2 0.62  f3 2450.0 q3 2.4 g3 0.45))
+      ((flute)       (setq f1 820.0  q1 2.0 g1 0.45  f2 2150.0 q2 2.4 g2 0.45  f3 4400.0 q3 1.8 g3 0.35))
+      ((oboe)        (setq f1 1180.0 q1 3.6 g1 0.82  f2 2750.0 q2 3.2 g2 0.68  f3 560.0  q3 2.2 g3 0.30))
+      ((oboe-damore) (setq f1 910.0  q1 3.4 g1 0.78  f2 2050.0 q2 2.8 g2 0.52  f3 440.0  q3 2.4 g3 0.48))
+      ((trumpet)     (setq f1 1150.0 q1 2.8 g1 0.55  f2 2350.0 q2 3.2 g2 0.68  f3 4100.0 q3 2.4 g3 0.52))
+      ((horn)        (setq f1 340.0  q1 2.8 g1 0.65  f2 780.0  q2 3.0 g2 0.60  f3 1650.0 q3 2.2 g3 0.35))
+      (else          (setq f1 285.0  q1 3.5 g1 0.55  f2 600.0  q2 3.5 g2 0.55  f3 2200.0 q3 2.5 g3 0.45)))
+    self)
+
+  (method (process inputs nframes)
+    (let* ((x    (%mod-in inputs 'in 0.0 nframes))
+           (rcv  (%mod-in-opt inputs 'resonance nframes))
+           (bcv  (%mod-in-opt inputs 'brightness nframes))
+           (rmul (tensor-clamp (+ p-res (if rcv (* 0.8 rcv) 0.0)) 0.4 3.0))
+           (brt  (tensor-clamp (+ p-bright (if bcv (* 0.5 bcv) 0.0)) 0.05 1.0))
+           (fc-l (* 500.0 (** 26.0 brt))) ;; 500 Hz .. 13 kHz radiation lowpass
+           (m1   (diff-svf x (tensor (list f1) 'dtype 'float32) (* q1 rmul) st1 sr))
+           (m2   (diff-svf x (tensor (list f2) 'dtype 'float32) (* q2 rmul) st2 sr))
+           (m3   (diff-svf x (tensor (list f3) 'dtype 'float32) (* q3 rmul) st3 sr))
+           (bp1  (m1 'select 0 1))
+           (bp2  (m2 'select 0 1))
+           (bp3  (m3 'select 0 1))
+           (body (+ (* g1 bp1) (* g2 bp2) (* g3 bp3)))
+           (mix  (tensor-clamp p-mix 0.0 1.0))
+           (blnd (+ (* (- 1.0 (* 0.55 mix)) x) (* mix body)))
+           (fltd ((diff-svf blnd fc-l (tensor '(0.75) 'dtype 'float32) lp-st sr) 'select 0 0)))
+      (setq st1 (tensor (list (((bp1 'select 0 (- nframes 1)) 'detach) 'item)
+                              ((((m1 'select 0 0) 'select 0 (- nframes 1)) 'detach) 'item)) 'dtype 'float32)
+            st2 (tensor (list (((bp2 'select 0 (- nframes 1)) 'detach) 'item)
+                              ((((m2 'select 0 0) 'select 0 (- nframes 1)) 'detach) 'item)) 'dtype 'float32)
+            st3 (tensor (list (((bp3 'select 0 (- nframes 1)) 'detach) 'item)
+                              ((((m3 'select 0 0) 'select 0 (- nframes 1)) 'detach) 'item)) 'dtype 'float32)
+            lp-st (tensor (list 0.0 (((fltd 'select 0 (- nframes 1)) 'detach) 'item)) 'dtype 'float32))
+      (list (cons 'out (tanh (* 1.1 fltd)))))))
 
 ;; ==================== 7. Eurorack Modular Patchbay (`Rack`) ====================
 

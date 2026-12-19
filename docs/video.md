@@ -19,7 +19,7 @@ make -j$(nproc) video          # or: make USE_XPU=1 video
 
 # 3. Verify with unit tests & live vision studio
 ./litorch tests/test_video.scm
-./litorch examples/graphics/video_camera_demo.scm
+./litorch examples/video/video_camera_demo.scm
 ```
 
 *(Note: `make video` also works without FFmpeg installed, enabling V4L2 camera capture alone.)*

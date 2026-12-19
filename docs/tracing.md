@@ -131,7 +131,7 @@ Because LiTorch values include live PyTorch `Tensor`s, `'tensor-mode` serializes
 ## Demo & Tests
 
 ```bash
-./litorch examples/core/cwm_trace_demo.scm
+./litorch examples/trace/cwm_trace_demo.scm
 ./litorch tests/test_trace.scm
 ```
 
