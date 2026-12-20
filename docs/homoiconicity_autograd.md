@@ -318,9 +318,9 @@ Because code, ASTs, VM execution traces (`packages/trace`), formal tactics (`pac
 
 Run the full demos:
 ```bash
-./litorch examples/trace/cwm_trace_demo.scm
-./litorch examples/dl_opt/homoiconic_dl_compiler_demo.scm
-./litorch examples/proof_world_model/proof_world_model_demo.scm
+./litorch examples/homoiconic-ai/cwm_trace_demo.scm
+./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm
+./litorch examples/homoiconic-ai/proof_world_model_demo.scm
 ```
 
 ---

@@ -284,4 +284,56 @@
     (assert (> ((y-inf 'select 0 0) 'item) 0.5)  "GDInfer finds upper branch y ~ +1 from +0.4")
     (assert (< ((y-inf 'select 0 1) 'item) -0.5) "GDInfer finds lower branch y ~ -1 from -0.4")))
 
+;; ==================== 9. Unified `Cost` -> `EBM` Built-In Inference-by-Search ====================
+
+(let* ((mse (MSECost))
+       (ce  (CrossEntropyCost))
+       (reg (RegressorEBM (Linear 4 3) ce)))
+  (assert (is-a? mse Cost)                        "MSECost is-a Cost")
+  (assert (is-a? quad-ebm Cost)                   "EBM is-a Cost (EBM = Cost + inference-by-search)")
+  (assert (mse 'differentiable? 0)                "MSECost declares differentiable continuous inputs")
+  (assert (eq? (ce 'input-type 1) 'discrete)      "CrossEntropyCost declares discrete target input")
+  (assert (not (ce 'differentiable? 1))           "CrossEntropyCost declares target grad?=#f")
+  (assert (eq? (reg 'input-type 1) 'discrete)     "RegressorEBM propagates Cost input-specs"))
+
+;; Direct built-in `(ebm 'infer ...)` with auto-selected L-BFGS, CEM, Discrete, and Constraints!
+(let* ((x        (tensor '((1.0 -1.5)) 'dtype 'float32))
+       (expected ((x 'mul 2.0) 'add 1.0))
+       ;; 9a. Differentiable EBM -> auto-selects 'lbfgs
+       (r-auto   (quad-ebm 'infer-info x 'y-shape '(2)))
+       ;; 9b. Non-differentiable EBM -> auto-selects 'cem
+       (nd-ebm   (FunctionalEBM
+                   (lambda (xx yy) (quad-ebm xx yy))
+                   'input-specs (list (make-input-spec 'x 'continuous #f)
+                                      (make-input-spec 'y 'continuous #f))))
+       (r-nodiff (nd-ebm 'infer-info x 'y-shape '(2) 'steps 12 'pop-size 80 'init-std 2.0))
+       ;; 9c. Discrete EBM -> auto-selects 'discrete
+       (disc-ebm (FunctionalEBM
+                   (lambda (xx yy) (quad-ebm xx yy))
+                   'input-specs (list (make-input-spec 'x 'continuous #t)
+                                      (make-input-spec 'y 'discrete #f
+                                                       'candidates (list (tensor '(0.0 0.0))
+                                                                         (tensor '(3.0 -2.0))
+                                                                         (tensor '(-1.0 1.0)))))))
+       (r-disc   (disc-ebm 'infer-info x))
+       ;; 9d. Constrained EBM -> automatically wraps inner Inferencer in `ConstrainedInfer` (ALM)!
+       (con-ebm  (FunctionalEBM
+                   (lambda (y) ((((y 'sub (tensor '((2.0 0.0)))) 'pow 2) 'sum -1) 'mul 0.5))
+                   'constraints (NormConstraint 'y 1.0)))
+       (r-con    (con-ebm 'infer-info #f 'y-shape '(2) 'outer-steps 7 'rho 2.0))
+       ;; 9e. Passing an explicit unbound Inferencer object polymorphically into `ebm 'infer-info`!
+       (r-cg     (quad-ebm 'infer-info x 'inferencer (CGInfer 'steps 25) 'y-shape '(2))))
+  (assert (is-a? (dict-ref r-auto   'inferencer) LBFGSInfer)       "EBM.infer auto-picks LBFGSInfer for differentiable Cost")
+  (assert (is-a? (dict-ref r-nodiff 'inferencer) CEMInfer)         "EBM.infer auto-picks CEMInfer for non-differentiable Cost")
+  (assert (is-a? (dict-ref r-disc   'inferencer) DiscreteInfer)    "EBM.infer auto-picks DiscreteInfer for discrete Cost")
+  (assert (is-a? (dict-ref r-con    'inferencer) ConstrainedInfer) "Constrained EBM wraps Inferencer in ConstrainedInfer")
+  (assert (is-a? (dict-ref r-cg     'inferencer) CGInfer)          "EBM.infer uses caller-supplied CGInfer polymorphically")
+  (assert (< (((((dict-ref r-auto   'y) 'sub expected) 'abs) 'max) 'item) 1e-3) "EBM.infer (LBFGSInfer) solves directly")
+  (assert (< (((((dict-ref r-cg     'y) 'sub expected) 'abs) 'max) 'item) 1e-3) "EBM.infer (CGInfer) solves directly")
+  (assert (< (((((dict-ref r-nodiff 'y) 'sub expected) 'abs) 'max) 'item) 0.25) "EBM.infer (CEMInfer) solves non-diff EBM")
+  (assert (< (((((dict-ref r-disc   'y) 'sub expected) 'abs) 'max) 'item) 1e-5) "EBM.infer (DiscreteInfer) picks exact candidate")
+  (assert (dict-ref r-con 'feasible?) "Constrained EBM.infer achieves feasibility via ALM")
+  (assert (approx= (((((dict-ref r-con 'y) 'pow 2) 'sum) 'sqrt) 'item) 1.0 0.03)
+          "Constrained EBM.infer projects optimum onto norm ball ||y|| <= 1"))
+
 (println "PASS: test_ebm.scm")

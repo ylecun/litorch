@@ -94,7 +94,7 @@ All tensor getters accept an optional dtype (`'float64` default, or `'float32` f
 ## Interactive Robotics & PyTorch LQR Demo
 
 ```bash
-./litorch examples/mujoco/mujoco_demo.scm
+./litorch examples/simulation-games/mujoco_demo.scm
 ```
 
 Computes an optimal **Discrete-Time Algebraic Riccati Equation (DARE) LQR** controller directly in PyTorch from MuJoCo's `(sim 'transition-fd)` linearization to balance a 3D Cart-Pole in real time — with live **Impulse Kick**, **Target X** tracking slider, **LQR ON/OFF**, **Double Pendulum**, and **MuJoCo Humanoid** switching.

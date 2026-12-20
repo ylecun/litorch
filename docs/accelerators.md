@@ -73,7 +73,7 @@ sudo apt install -y libze-intel-gpu1 intel-opencl-icd
 (define c-cpu (c 'to 'cpu))
 ```
 
-In [examples/neural/lenet_mnist.scm](../examples/neural/lenet_mnist.scm), the **Train Dev** dropdown automatically includes `xpu (Intel Arc GPU)` whenever `(torch-xpu-available?)` is `#t` and lets you move LeNet-5 between `cpu` and `xpu` live!
+In [examples/deep-learning/lenet_mnist.scm](../examples/deep-learning/lenet_mnist.scm), the **Train Dev** dropdown automatically includes `xpu (Intel Arc GPU)` whenever `(torch-xpu-available?)` is `#t` and lets you move LeNet-5 between `cpu` and `xpu` live!
 
 ---
 
@@ -117,7 +117,7 @@ Loading `lib/openvino.scm` is safe on all machines: if `build/liblitorch_ov.so` 
 (load "lib/openvino.scm")
 (ov-info)
 
-;; Export a trained LeNet5 instance (from examples/neural/lenet_mnist.scm) directly to NPU/GPU/CPU:
+;; Export a trained LeNet5 instance (from examples/deep-learning/lenet_mnist.scm) directly to NPU/GPU/CPU:
 (define ov-graph (net 'export-openvino 1))
 (define npu-net  (OVModel ov-graph (ov-best-device)))
 (define logits   (npu-net (tensor-randn '(1 1 28 28))))

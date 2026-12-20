@@ -277,7 +277,7 @@ LiTorch is built around **live exploration**:
 - **Interactive REPL & Self-Hosted IDE**: Run `./litorch` for a terminal REPL with Tab completion and built-in `(help)` / `:p` inspection, or launch the self-hosted graphical IDE with `./scripts/litorch-ide` (with **Standard, Emacs, and Vim** keybindings).
 - **Non-blocking windows**: Opening a 2D plot, a 3D OpenGL scene, a CAD solid, a MuJoCo robot, or an arcade game **never freezes your prompt**—you can modify objects, redefine methods, and tweak parameters live while they run:
   ```scheme
-  litorch> (load "examples/games/lunar_lander.scm")
+  litorch> (load "examples/simulation-games/lunar_lander.scm")
   litorch> (game.set-autopilot! #t)   ; turn on the autopilot mid-flight!
   ```
 - **Pause-in-place debugging**: Press **`Ctrl-C`** during any computation (or drop `(break)` in your code) to freeze execution *right where it is*. You get the full LiTorch prompt inside that exact moment—inspect variables (`:locals`), check the call stack (`:bt`), change a value, fix a function, and type `:c` to keep running without losing your work.
@@ -296,11 +296,11 @@ Run any of these from the repository root:
 ./scripts/litorch-ide
 
 # Interactive demos across domains:
-./litorch examples/games/lunar_lander.scm              # Arcade game with live REPL autopilot
-./litorch examples/gl3d/gl3d_demo.scm              # Interactive 3D OpenGL surface
-./litorch examples/cgal/cgal_demo.scm              # Interactive 3D CAD solid modeling
-./litorch examples/eurorack_gui/eurorack_studio.scm           # Differentiable modular synthesizer
-./litorch examples/neural/lenet_mnist_gui.scm --run    # Live neural network training dashboard
+./litorch examples/simulation-games/lunar_lander.scm              # Arcade game with live REPL autopilot
+./litorch examples/3d-cad/gl3d_demo.scm              # Interactive 3D OpenGL surface
+./litorch examples/3d-cad/cgal_demo.scm              # Interactive 3D CAD solid modeling
+./litorch examples/music-audio/eurorack_studio.scm           # Differentiable modular synthesizer
+./litorch examples/deep-learning/lenet_mnist_gui.scm --run    # Live neural network training dashboard
 ```
 
 ---

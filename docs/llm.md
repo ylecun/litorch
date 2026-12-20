@@ -49,6 +49,20 @@ Built-in short aliases (`*llm-recommended-models*`) also work with `llm-load`:
 
 Both single-file (`model.safetensors`) and multi-shard (`model.safetensors.index.json` + `model-00001-of-0000N.safetensors`) checkpoints are supported automatically, as well as multimodal wrapper checkpoints (`text_config` + `language_model.model.*` keys used by Ministral 3 / Mistral Small 3.x).
 
+### Model Download & Local Cache Locations
+
+`llm-load` delegates file fetching to `hf-download` ([`lib/nnlib/hub.scm`](../lib/nnlib/hub.scm)) so models are downloaded **once** and reused across runs:
+
+1. **Primary cache (`~/.cache/huggingface/hub/`):** Checked first (`models--<org>--<repo>/snapshots/*/`). If the Hugging Face `hf` CLI is installed, `hf-download` populates this standard cache — so weights already downloaded by Python `transformers` / `hf` are reused automatically with zero duplication.
+2. **Fallback cache (`~/.cache/litorch/hub/<org>/<repo>/`):** Checked second; used if the `hf` CLI is not installed and `curl` fetches the files directly from `huggingface.co`.
+3. **Offline / custom directory:** Use `(llm-load-local "/path/to/dir")` to load from any directory without touching the network or caches.
+
+To inspect or reclaim disk space:
+```bash
+du -sh ~/.cache/huggingface/hub ~/.cache/litorch/hub 2>/dev/null
+rm -rf ~/.cache/litorch/hub/Qwen/Qwen3-0.6B   # remove a specific fallback-cached model
+```
+
 ---
 
 ## Architecture Components (`packages/llm/model.scm`)
@@ -113,13 +127,13 @@ Every layer is a standard `lib/nnlib` `Module` supporting both **inference (zero
 ./litorch tests/test_llm.scm
 
 # Run interactive Qwen/Qwen3-0.6B chatbot (terminal or Qt 6 GUI):
-./litorch examples/neural/llm_chatbot_demo.scm
-./litorch examples/neural/llm_chatbot_demo.scm --gui
-./litorch examples/neural/llm_chatbot_demo.scm --once "What is a tensor?"
+./litorch examples/deep-learning/llm_chatbot_demo.scm
+./litorch examples/deep-learning/llm_chatbot_demo.scm --gui
+./litorch examples/deep-learning/llm_chatbot_demo.scm --once "What is a tensor?"
 
 # Run minimal generation demo:
-./litorch examples/neural/llm_generate_demo.scm
-./litorch examples/neural/llm_generate_demo.scm Qwen/Qwen3-0.6B
+./litorch examples/deep-learning/llm_generate_demo.scm
+./litorch examples/deep-learning/llm_generate_demo.scm Qwen/Qwen3-0.6B
 ```
 
 <!-- doc-nav -->

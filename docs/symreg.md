@@ -8,7 +8,7 @@
 
 Run the showcase discovery demo (with optional `packages/plot` visualization):
 ```bash
-./litorch examples/symreg/symreg_demo.scm
+./litorch examples/applied-math/symreg_demo.scm
 ```
 
 ---

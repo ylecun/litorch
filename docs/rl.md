@@ -8,12 +8,12 @@
 
 Run the **interactive animated Qt 6 RL Studio** (live CartPole PPO & Double Dueling DQN, Pendulum SAC with torque arc, and CliffWalking Dyna-Q with live value heatmap & policy arrows):
 ```bash
-./litorch examples/algorithms/rl_gui_demo.scm
+./litorch examples/deep-learning/rl_gui_demo.scm
 ```
 
 Or run the 4-panel static benchmark showcase (Bandits regret, CliffWalking tabular RL, CartPole-v1 Deep RL, and Pendulum-v1 Continuous Control):
 ```bash
-./litorch examples/algorithms/rl_demo.scm
+./litorch examples/deep-learning/rl_demo.scm
 ```
 
 ---

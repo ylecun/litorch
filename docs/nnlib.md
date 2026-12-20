@@ -1,30 +1,46 @@
 # `lib/nnlib` — Standard Deep Learning Module Library
 
-**`lib/nnlib`** is LiTorch's PyTorch-style OOP neural network library. Load the entire library with a single line:
+**`lib/nnlib`** is LiTorch's PyTorch-style OOP neural network library. Load it into global scope or into a Python-style module namespace:
 
 ```scheme
+(import "nnlib")                  ; loads all core nnlib submodules into global scope
+;; Or use an isolated Python-style namespace (also exposes unprefixed `nn.linear`, `nn.relu`, ...):
+(import "nnlib" as 'nn)           ; nn.Sequential, nn.Linear, nn.Conv2d, nn.mse-loss, ...
+;; Legacy equivalent:
 (load "lib/nnlib/nnlib.scm")
 ```
 
-All classes include inline docstrings so you can inspect any module live in the REPL (e.g. `(help Module)`, `(help Conv3d)`, `(help GPT)`, `(help Sequential)`).
+All classes include inline docstrings so you can inspect any module live in the REPL (e.g. `(help Module)`, `(help Conv3d)`, `(help GPT)`, `(help EBM)`, `(help AssociativeMemory)`).
 
 ---
 
 ## 1. Directory Layout
 
+### Core Submodules (Auto-Loaded by `nnlib.scm`, in Load Order)
+
 | File | Classes & Functions |
 |---|---|
-| [lib/nnlib/nnlib.scm](../lib/nnlib/nnlib.scm) | Umbrella loader importing all submodules in order |
+| [lib/nnlib/nnlib.scm](../lib/nnlib/nnlib.scm) | Umbrella loader importing the 13 submodules below in order; also exposes unprefixed PyTorch `nn.*` functional ops when imported with `(import "nnlib" as 'nn)` |
 | [lib/nnlib/core.scm](../lib/nnlib/core.scm) | `Module`, `Sequential`, `ModuleList`, `Residual`, `Identity`, `Flatten` |
-| [lib/nnlib/layers.scm](../lib/nnlib/layers.scm) | `Linear`, `Conv1d`, `Conv2d` (`Conv2D`), `Conv3d` (`Conv3D`), `ConvTranspose2d`, `Embedding`, `Dropout` |
 | [lib/nnlib/activations.scm](../lib/nnlib/activations.scm) | `ReLU`, `LeakyReLU`, `GELU`, `SiLU`, `ELU`, `Tanh`, `Sigmoid`, `Softmax`, `LogSoftmax`, `Softplus` |
+| [lib/nnlib/layers.scm](../lib/nnlib/layers.scm) | `Linear`, `Conv1d`, `Conv2d` (`Conv2D`), `Conv3d` (`Conv3D`), `ConvTranspose2d`, `Embedding`, `Dropout` |
 | [lib/nnlib/pooling.scm](../lib/nnlib/pooling.scm) | `MaxPool1d`, `AvgPool1d`, `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d`, `MaxPool3d`, `AvgPool3d` |
 | [lib/nnlib/norm.scm](../lib/nnlib/norm.scm) | `LayerNorm`, `RMSNorm`, `BatchNorm1d`, `BatchNorm2d`, `GroupNorm` |
 | [lib/nnlib/attention.scm](../lib/nnlib/attention.scm) | `MultiHeadAttention`, `CausalSelfAttention`, `MLP`, `SwiGLUMLP`, `TransformerBlock`, `TransformerEncoderBlock` |
 | [lib/nnlib/tokenizer.scm](../lib/nnlib/tokenizer.scm) | `Tokenizer`, `CharTokenizer`, `WordTokenizer` |
 | [lib/nnlib/models.scm](../lib/nnlib/models.scm) | `LeNet5`, `ResBlock2d`, `Bottleneck2d`, `ResNet` (`ResNet18`/`34`/`50`/`101`), `ResNeXt` (`ResNeXt50`/`101`), `LayerNorm2d`, `ConvNeXtBlock`, `ConvNeXt` (`ConvNeXtTiny`/`Small`/`Base`), `ViT` (`ViTTiny`/`Small`/`Base`), `InvertedResidual`, `MobileNetV2`, `VGG` (`VGG11`/`16`), `UNetDoubleConv`, `UNet`, `MixerBlock`, `MLPMixer`, `GPT` (`GPT2`) |
+| [lib/nnlib/cost.scm](../lib/nnlib/cost.scm) | `make-input-spec`, `Cost`, `FunctionalCost`, `MSECost`, `L1Cost`, `SmoothL1Cost`, `CosineCost`, `CrossEntropyCost`, `DiscreteCost`, `CompositeCost` (`SumCost`), `Constraints`, `BoxConstraint`, `NormConstraint`, `ForbiddenZoneConstraint`, `FunctionalConstraint`, `CompositeConstraints` |
+| [lib/nnlib/ebm.scm](../lib/nnlib/ebm.scm) | `EBM`, `FunctionalEBM`, `RegressorEBM` (`FeedforwardEBM`), `JointEmbeddingEBM`, `SiameseEBM`, `MLPEBM`, `BilinearEBM`, `SumEBM`, `MinEBM`, `FreeEnergyEBM`, `Inferencer` (`GDInfer`, `AdamInfer`, `LBFGSInfer`, `CGInfer`, `LangevinInfer`, `DiscreteInfer`, `CEMInfer`, `NevergradInfer`, `ConstrainedInfer`), `EBMLoss` (`DirectEnergyLoss`, `PerceptronLoss`, `HingeLoss`/`MarginLoss`, `LogLoss`, `ContrastiveLoss`, `GibbsNLLLoss`, `ContrastiveDivergenceLoss`), and functional `ebm-*-loss` primitives |
+| [lib/nnlib/memory.scm](../lib/nnlib/memory.scm) | `AssociativeMemory` (`KeyValueMemory`), `mem-similarity-dense`, `mem-similarity-batched`, `mem-normalize`, `mem-sparsemax`, `mem-entmax15` |
+| [lib/nnlib/hub.scm](../lib/nnlib/hub.scm) | Native C++17 `.safetensors` reader (`safetensors-keys`, `safetensors-load`, `safetensors-load-tensor`), Hugging Face Hub downloader & pretrained vision loaders (`hf-download`, `hf-load-pretrained`, `hf-list-pretrained`, `hf-preproc-stats`, `hf-renormalize-from-imagenet`, `hf-load-resnet!`, `hf-load-convnext!`, `hf-load-vit!`) |
 | [lib/nnlib/train.scm](../lib/nnlib/train.scm) | `DataLoader`, `Trainer`, `CosineLRScheduler`, `clip-grad-norm!`, `classification-accuracy`, `classification-error`, `evaluate-classifier` |
+
+### On-Demand Dataset Loaders (Loaded Explicitly)
+
+| File | Classes & Functions |
+|---|---|
 | [lib/nnlib/data_mnist.scm](../lib/nnlib/data_mnist.scm) | Native C++17 MNIST downloader & IDX loader (`load-idx-images`, `load-idx-labels`, `load-mnist-dataset`) |
+| [lib/nnlib/data_imagenet.scm](../lib/nnlib/data_imagenet.scm) | Streaming ImageNet-1k Parquet dataset loader & label utilities (`ImageNetLoader`, `imagenet-load-batch`, `load-imagenet-classes`, `imagenet-class-name`, `imagenet-unnormalize`) |
 
 ---
 
@@ -188,33 +204,38 @@ For GUI timers or interactive REPL loops, call `(trainer 'train-step! bx by)` on
 
 ---
 
-## 5. Modular Energy-Based Models (`lib/nnlib/ebm.scm`)
+## 5. Unified `Cost`, `Constraints` & Modular EBMs (`lib/nnlib/cost.scm`, `lib/nnlib/ebm.scm`)
 
-Inspired by LeCun et al. (2006), *A Tutorial on Energy-Based Learning*, `lib/nnlib/ebm.scm` separates **energy computation**, **inference**, and **training losses** into small, composable `Module` hierarchies:
+Inspired by LeCun et al. (2006), *A Tutorial on Energy-Based Learning*, `lib/nnlib` separates **scalar costs & safety guardrails** (`cost.scm`) from **inference-by-search & EBM training losses** (`ebm.scm`):
 
-### 5a. `EBM` (`< Module`) — Pure Trainable/Stateless Cost Contract
-An `EBM` is simply a scalar cost module computing `(ebm x ... y)` / `(ebm 'energy x ... y)` → `[B]` (or `[]`):
-- **Primitive Cost EBMs:** `MSECost`, `L1Cost`, `CosineCost`, `CrossEntropyCost`, `FunctionalEBM`
+### 5a. `Cost` & `Constraints` (`lib/nnlib/cost.scm`, `< Module`)
+- **`Cost` (`< Module`)**: scalar-valued module computing `(cost args...)` / `(cost 'energy args...)` → `[B]` (works on BOTH raw PyTorch `Tensor`s and multi-modal `State` objects) and declaring **`(cost 'input-specs)`** (for each input: `'continuous` | `'discrete` | `'mixed`, `'grad?` `#t` | `#f`, optional `'bounds`, `'candidates`).
+  - Concrete costs: `MSECost`, `L1Cost`, `SmoothL1Cost`, `CosineCost`, `CrossEntropyCost`, `FunctionalCost`, `DiscreteCost`, `CompositeCost` (`SumCost`).
+- **`Constraints` (`< Module`)**: safety guardrails (`BoxConstraint`, `NormConstraint`, `ForbiddenZoneConstraint`, `FunctionalConstraint`, `CompositeConstraints`) enforced via Augmented Lagrangian optimization.
+
+### 5b. `EBM` (`< Cost`) — A `Cost` with Inference-by-Search
+An **`EBM`** inherits directly from `Cost` and adds built-in polymorphic **inference-by-search**:
+- `(ebm 'infer x ... ['inferencer (LBFGSInfer 'steps 20)])` — accepts ANY bound or unbound `Inferencer` object (including user-defined subclasses!)
+- When `'inferencer` is omitted, `EBM.default-inferencer` inspects `(ebm 'input-specs)` and automatically instantiates `DiscreteInfer` (discrete), `LBFGSInfer` (continuous + differentiable), or `CEMInfer` (continuous + non-differentiable), wrapping it in `ConstrainedInfer` (Augmented Lagrangian) if safety `constraints` are attached.
 - **Trainable & Composite EBMs:**
-  - `RegressorEBM` (`FeedforwardEBM`): `(cost (net x) y)`
-  - `JointEmbeddingEBM`: `(cost (net-x x) (net-y y))`
-  - `SiameseEBM`: shared encoder `(cost (encoder x) (encoder y))`
-  - `MLPEBM`: `(net (concat x ... y))`
-  - `BilinearEBM`: $-\langle W x + b, y \rangle$
-  - `SumEBM`: additive / weighted sum $\sum_i w_i E_i(x, y)$
-- **Latent-Variable EBMs (also `< EBM`, so they nest inside any outer `Inferencer`!):**
+  - `FunctionalEBM`, `RegressorEBM` (`FeedforwardEBM`), `JointEmbeddingEBM`, `SiameseEBM`, `MLPEBM`, `BilinearEBM`, `SumEBM`
+- **Latent-Variable EBMs (also `< EBM < Cost`, so they nest inside any outer `Inferencer`!):**
   - `MinEBM(inner-ebm, z-infer)` → $F(x, y) = \min_z E(x, y, z)$
   - `FreeEnergyEBM(inner-ebm, z-cands, ['beta 1.0])` → $F_\beta(x, y) = -\frac{1}{\beta}\log\sum_z e^{-\beta E(x, y, z)}$
 
-### 5b. Inference Containers (`Inferencer < Module`)
-Each inference mode holds an `EBM` member (`ebm`, tracked in `submodules`) and exposes `(inf x)` / `(inf 'infer x)` / `(inf 'infer-info x)` / `(inf 'infer-multi obs-list)`:
+### 5c. Standalone Inference Containers (`Inferencer < Module`)
+Each inference container holds any `Cost` or `EBM` and exposes `(inf x)` / `(inf 'infer x)` / `(inf 'infer-info x)` / `(inf 'infer-multi obs-list)`:
 - **`GDInfer`**: gradient descent, momentum, box/custom projection, trajectory logging, and differentiable unrolled inference (`'create-graph? #t`)
 - **`AdamInfer`**: adaptive Adam optimization over $y$ for stiff landscapes
+- **`LBFGSInfer`**: Limited-Memory BFGS quasi-Newton with Armijo backtracking line search
+- **`CGInfer`**: Nonlinear Conjugate Gradient (Polak–Ribière+) with line search
 - **`LangevinInfer`**: Stochastic Gradient Langevin Dynamics (SGLD) MCMC sampler
 - **`DiscreteInfer`**: exact $\arg\min$, `'energies`, `'gibbs-probs`, and `'free-energy` over finite candidate set $\mathcal{Y}$
 - **`CEMInfer`**: derivative-free Cross-Entropy Method (works with non-differentiable energies)
+- **`NevergradInfer`**: zeroth-order optimization (`CMA`, `NGOpt`, `DE`, `PSO`, `Powell`, etc. via `packages/nevergrad`)
+- **`ConstrainedInfer`**: Augmented Lagrangian Method (ALM) enforcing `Constraints` safety guardrails around any inner inferencer!
 
-### 5c. Training Loss Modules (`EBMLoss < Module`)
+### 5d. Training Loss Modules (`EBMLoss < Module`)
 Wrap any `EBM` (plus optional negative-sampling `Inferencer`) and plug directly into `(Trainer loss-mod 'loss-fn 'model-loss ...)`:
 - `DirectEnergyLoss`, `PerceptronLoss`, `HingeLoss` (`MarginLoss`), `LogLoss`, `ContrastiveLoss`, `GibbsNLLLoss`, `ContrastiveDivergenceLoss`
 - Functional primitives: `ebm-energy-loss`, `ebm-perceptron-loss`, `ebm-hinge-loss` (`ebm-margin-loss`), `ebm-log-loss`, `ebm-contrastive-loss`, `ebm-nll-loss`, `ebm-cd-loss`.
@@ -230,20 +251,7 @@ Wrap any `EBM` (plus optional negative-sampling `Inferencer`) and plug directly 
 
 ---
 
-## 6. Examples Powered by `lib/nnlib`
-- [examples/neural/oop_nn.scm](../examples/neural/oop_nn.scm) — `Sequential` MLP learning XOR.
-- [examples/neural/lenet_mnist.scm](../examples/neural/lenet_mnist.scm) — Minimalist terminal `LeNet5` + `DataLoader` + `Trainer` printing per-epoch train/test loss and error rates.
-- [examples/neural/lenet_mnist_gui.scm](../examples/neural/lenet_mnist_gui.scm) — Full interactive Qt 6 hyperparameter dashboard for `LeNet5` on MNIST with Intel Arc `xpu` switching and OpenVINO inference.
-- [examples/neural/gpt2_text.scm](../examples/neural/gpt2_text.scm) — `CharTokenizer` + `GPT` + `CosineLRScheduler` + `Trainer` trained on Shakespeare text.
-- [examples/neural/ebm_demo.scm](../examples/neural/ebm_demo.scm) — Multi-modal continuous `EBM` (unit circle), discrete `JointEmbeddingEBM` (Gibbs NLL), and `LatentEBM`.
-- [examples/neural/ctp_jepa_demo.scm](../examples/neural/ctp_jepa_demo.scm) — Self-supervised `CTPJEPA` (EMA + `CausalTransformerPredictor` + VICReg + linear probe) and `ActionConditionedCTPJepa` latent-space MPC / CEM planning.
-- [examples/neural/associative_memory_demo.scm](../examples/neural/associative_memory_demo.scm) — Differentiable `AssociativeMemory` with configurable similarities/normalizations, autograd training, and 50k-slot FAISS top-$m$ retrieval benchmark.
-- [examples/neural/imagenet_train.scm](../examples/neural/imagenet_train.scm) — Streaming ImageNet-1k Parquet trainer & evaluator (`ResNet18/34/50`, `ResNeXt50`, `ConvNeXtTiny`, `ViTTiny`, `MobileNetV2`, `VGG11`) with automatic Intel Arc `xpu` acceleration and Top-1/Top-5 metrics.
-- [examples/neural/imagenet_retrieval_demo.scm](../examples/neural/imagenet_retrieval_demo.scm) — ImageNet-1k `ResNet18` visual embedding extraction, FAISS `Flat`/`HNSW32` retrieval, differentiable `AssociativeMemory` metric learning, and visual contact-sheet PNG output.
-
----
-
-## 7. Differentiable Key-Value Associative Memory (`lib/nnlib/memory.scm`)
+## 6. Differentiable Key-Value Associative Memory (`lib/nnlib/memory.scm`)
 
 `AssociativeMemory` (alias `KeyValueMemory`, subclass of `Module`) computes:
 
@@ -274,34 +282,7 @@ $$y = \sum_{i \in \mathcal{S}(q)} a_i \, v_i, \qquad a_i = \mathcal{N}\!\left(\f
 
 ---
 
-## Causal Temporal JEPA (`lib/nnlib/jepa.scm`)
-
-A **CTP-JEPA** places a strictly causal auto-regressive predictor in the latent space of a temporal encoder, trained with non-contrastive embedding-space prediction energy and anti-collapse regularization (EMA target encoder, VICReg, or SIGReg):
-
-```text
-Module
-├── JEPAEncoder                     ([B, T, ...] -> [B, T, D])
-│   ├── MLPEncoder                  (vector sequences)
-│   ├── Conv2DEncoder               (video / image sequences)
-│   └── PatchViTEncoder             (patchified ViT video encoder)
-├── CausalPredictor                 (causal P(s_{<=t}, [a], [z]) -> s_hat_{t+1} + rollout)
-│   ├── CausalTransformerPredictor  (Pre-LN GPT-2 / RMSNorm / SwiGLU causal Transformer)
-│   ├── CausalGRUPredictor          (recurrent GRU predictor with O(1) step-state)
-│   └── CausalConvPredictor         (dilated causal 1D ConvNet)
-├── EBM
-│   └── CTPJEPA                     (EMA/shared target, 1-step & k-step AR loss, VICReg/SIGReg)
-│       ├── ActionConditionedCTPJepa (world model + gradient MPC `plan` & `plan-cem`)
-│       └── LatentCTPJepa           (stochastic / multimodal futures with latent `z*` inference)
-└── HierarchicalCTPJepa             (multi-timescale H-JEPA with temporal striding)
-```
-
-- **Losses & Utilities**: `jepa-prediction-loss` (`'l2`, `'l1`, `'smooth-l1`, `'cosine`), `vicreg-variance-loss`, `vicreg-covariance-loss`, `vicreg-loss`, `sigreg-loss`, `ema-copy!`, `ema-update!`, `cosine-ema-momentum`.
-- **Key `CTPJEPA` methods**: `encode`, `encode-target`, `predict`, `rollout`, `energy`, `loss`, `loss-dict`, `update-target!`, `train-step!`.
-
-
----
-
-## 8. Hugging Face Pretrained Checkpoints & Safetensors (`lib/nnlib/hub.scm`)
+## 7. Hugging Face Pretrained Checkpoints & Safetensors (`lib/nnlib/hub.scm`)
 
 `lib/nnlib/hub.scm` includes a zero-dependency **native C++17 `.safetensors` reader** (`safetensors-keys`, `safetensors-load`, `safetensors-load-tensor`), a Hugging Face Hub downloader (`hf-download`), and exact weight mappers for LiTorch's built-in vision models (`hf-load-resnet!`, `hf-load-convnext!`, `hf-load-vit!`, and one-line `hf-load-pretrained`):
 
@@ -322,7 +303,38 @@ Module
 
 Supported presets (`(hf-list-pretrained)`): `'resnet18`, `'resnet34`, `'resnet50`, `'resnet101`, `'resnext50`, `'resnext101`, `'convnext-tiny`, `'convnext-small`, `'convnext-base`, `'vit-tiny`, `'vit-small`, `'vit-base`.
 
+**Local checkpoint cache:** `hf-download` checks the standard Hugging Face cache (`~/.cache/huggingface/hub/models--<org>--<repo>/snapshots/*/`) first and falls back to `~/.cache/litorch/hub/<org>/<repo>/` when downloading via `curl` (so models are downloaded once and reused across runs; see [Local Caches & Disk Storage](README.md#local-caches--disk-storage)).
+
+---
+
+## 8. On-Demand Dataset Loaders (`data_mnist.scm`, `data_imagenet.scm`)
+
+- **MNIST (`lib/nnlib/data_mnist.scm`)**: Load via `(load "lib/nnlib/data_mnist.scm")`. Downloads and parses IDX binary files with a native C++17 `define-native` loader (`load-idx-images`, `load-idx-labels`, `load-mnist-dataset`).
+- **ImageNet-1k Parquet Streaming (`lib/nnlib/data_imagenet.scm`)**: Load via `(load "lib/nnlib/data_imagenet.scm")`. Streams resized/normalized ImageNet-1k batches from Parquet shards via `ImageNetLoader` and `imagenet-load-batch`, with class-label lookup (`load-imagenet-classes`, `imagenet-class-name`) and visualization helpers (`imagenet-unnormalize`).
+
+---
+
+## 9. Related Deep Learning Packages (`packages/jepa`, `packages/llm`)
+
+- **JEPA, XP-JEPA, CTP-JEPA & Hierarchical JEPA (`packages/jepa`)**: The full JEPA hierarchy (`State`, `JEPAbase`, `RolloutJEPA`, `XPJEPA`/`SiameseJEPA`/`EMAJEPA`, `CTPJEPA`, `ActionConditionedJEPA`, `HierarchicalJEPA`, SVReg, Slow-SVReg & `GatedResidualStatePredictor`) lives in `packages/jepa` (`(import "jepa" as 'jepa)`). See **[docs/jepa.md](jepa.md)**.
+- **Open-Weights LLM Runtime (`packages/llm`)**: Native Qwen3, Llama 3, and Mistral/Ministral 3 inference with RoPE, GQA, KV-cache, and C++17 BPE tokenizer lives in `packages/llm` (`(import "llm" as 'llm)`). See **[docs/llm.md](llm.md)**.
+
+---
+
+## 10. Examples Powered by `lib/nnlib`
+
+- [examples/deep-learning/oop_nn.scm](../examples/deep-learning/oop_nn.scm) — `Sequential` MLP learning XOR.
+- [examples/deep-learning/lenet_mnist.scm](../examples/deep-learning/lenet_mnist.scm) — Minimalist terminal `LeNet5` + `DataLoader` + `Trainer` printing per-epoch train/test loss and error rates.
+- [examples/deep-learning/lenet_mnist_gui.scm](../examples/deep-learning/lenet_mnist_gui.scm) — Full interactive Qt 6 hyperparameter dashboard for `LeNet5` on MNIST with Intel Arc `xpu` switching and OpenVINO inference.
+- [examples/deep-learning/gpt2_text.scm](../examples/deep-learning/gpt2_text.scm) — `CharTokenizer` + `GPT` + `CosineLRScheduler` + `Trainer` trained on Shakespeare text.
+- [examples/deep-learning/ebm_demo.scm](../examples/deep-learning/ebm_demo.scm) — Multi-modal continuous `EBM` (unit circle), discrete `JointEmbeddingEBM` (Gibbs NLL), and `LatentEBM`.
+- [examples/deep-learning/ctp_jepa_demo.scm](../examples/deep-learning/ctp_jepa_demo.scm) — Self-supervised `CTPJEPA` (SVReg + `CausalTransformerStatePredictor`) and action-conditioned Slow-SVReg planning via `packages/jepa`.
+- [examples/deep-learning/associative_memory_demo.scm](../examples/deep-learning/associative_memory_demo.scm) — Differentiable `AssociativeMemory` with configurable similarities/normalizations, autograd training, and 50k-slot FAISS top-$m$ retrieval benchmark.
+- [examples/deep-learning/imagenet_train.scm](../examples/deep-learning/imagenet_train.scm) — Streaming ImageNet-1k Parquet trainer & evaluator (`ResNet18/34/50`, `ResNeXt50`, `ConvNeXtTiny`, `ViTTiny`, `MobileNetV2`, `VGG11`) with automatic Intel Arc `xpu` acceleration and Top-1/Top-5 metrics.
+- [examples/deep-learning/imagenet_retrieval_demo.scm](../examples/deep-learning/imagenet_retrieval_demo.scm) — ImageNet-1k `ResNet18` visual embedding extraction, FAISS `Flat`/`HNSW32` retrieval, differentiable `AssociativeMemory` metric learning, and visual contact-sheet PNG output.
+- [examples/deep-learning/camera_convnext_demo.scm](../examples/deep-learning/camera_convnext_demo.scm) — Real-time V4L2/AVFoundation camera or FFmpeg video classifier using pretrained Hugging Face `ConvNeXt-Tiny` with live Top-5 bars.
+
 <!-- doc-nav -->
 ---
 
-← Previous: [PyTorch Tensors](tensors.md) · [Documentation Index](README.md) · Next: [Numerical Optimization](optim.md) →
+← Previous: [PyTorch Tensors](tensors.md) · [Documentation Index](README.md) · Next: [Hardware Acceleration & OpenVINO](accelerators.md) →

@@ -145,7 +145,7 @@ In LiTorch, **GUIs, 3D scenes, physics simulations, and audio synths never block
 
 - **Live GUI multiplexing**: Load a Qt 6 training dashboard, an OpenGL 3D heightfield, a MuJoCo robot, or an interactive Eurorack modular synth—and keep typing in the REPL while it runs:
   ```scheme
-  litorch> (load "examples/games/lunar_lander.scm")
+  litorch> (load "examples/simulation-games/lunar_lander.scm")
   litorch> (game.set-autopilot! #t)          ; flip autopilot live!
   ```
 - **Hot-patch running objects**: Redefine a method with `(define-method (MyModel forward x) ...)` and every existing instance immediately picks up the new behavior—without restarting or losing trained weights.

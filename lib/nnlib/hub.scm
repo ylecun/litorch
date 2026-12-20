@@ -377,9 +377,12 @@ Returns the local file path."
           ;; Try `hf download` first (uses HF token & cache), fall back to `curl`
           (let* ((r1 (shell-exec (format "hf download \"~a\" \"~a\" 2>/dev/null | tail -n 1" repo-id filename)))
                  (lines (if (= (car r1) 0) (%hub-split-lines (cadr r1)) '()))
-                 (p1 (if (not (null? lines)) (car lines) "")))
-            (if (and (> (string-length p1) 0) (file-exists? p1))
-                p1
+                 (p1 (if (not (null? lines)) (car lines) ""))
+                 (found (cond ((and (> (string-length p1) 0) (file-exists? p1)) p1)
+                              ((= (car r1) 0) (%hub-find-cached repo-id filename))
+                              (else #f))))
+            (if found
+                found
                 (begin
                   (mkdir-p dst-dir)
                   (let ((r2 (shell-exec (format "curl -fSL --retry 3 \"~a\" -o \"~a\"" url dst-file))))

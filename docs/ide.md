@@ -26,13 +26,13 @@ It combines:
 ./litorch lib/litorch_ide.scm
 
 # Open a specific file in Standard (regular) mode
-./scripts/litorch-ide examples/neural/mlp_xor.scm --standard
+./scripts/litorch-ide examples/deep-learning/mlp_xor.scm --standard
 
 # Open a specific file in Emacs mode
-./scripts/litorch-ide examples/gofai/gofai_demo.scm --emacs
+./scripts/litorch-ide examples/algorithms/gofai_demo.scm --emacs
 
 # Open a specific file in Vim mode
-./scripts/litorch-ide examples/neural/mlp_xor.scm --vim
+./scripts/litorch-ide examples/deep-learning/mlp_xor.scm --vim
 ```
 
 ### From an Interactive LiTorch REPL

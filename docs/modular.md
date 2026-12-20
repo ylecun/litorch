@@ -127,10 +127,10 @@ Filter cutoffs are parameterized logarithmically in V/Oct (`'cutoff-voct`) so `A
 
 Run the full generative + differentiable sound-matching demo, or launch the interactive **VCS3 / Arturia MatrixBrute Pin Matrix GUI**:
 ```bash
-./litorch examples/modular/modular_demo.scm          # generative patch + differentiable sound matching
-./litorch examples/modular/modular_demo.scm --play   # hear the generative patch via PipeWire/ALSA
-./litorch examples/modular/modular_demo.scm --midi   # play live via ALSA/PipeWire MIDI-to-CV
-./litorch examples/modular/modular_matrix_gui.scm    # Qt 6 VCS3 / MatrixBrute 12x14 bipolar pin-matrix GUI
+./litorch examples/music-audio/modular_demo.scm          # generative patch + differentiable sound matching
+./litorch examples/music-audio/modular_demo.scm --play   # hear the generative patch via PipeWire/ALSA
+./litorch examples/music-audio/modular_demo.scm --midi   # play live via ALSA/PipeWire MIDI-to-CV
+./litorch examples/music-audio/modular_matrix_gui.scm    # Qt 6 VCS3 / MatrixBrute 12x14 bipolar pin-matrix GUI
 ```
 
 <!-- doc-nav -->

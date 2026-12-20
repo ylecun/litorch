@@ -95,10 +95,10 @@ Backed by depthwise `nn-conv2d` and vectorized `nn-unfold`:
 ```
 
 ## Included Interactive Example
-See [examples/image/image_demo.scm](../examples/image/image_demo.scm) for a full 10-stage tensor image processing showcase with an interactive Qt 6 viewer (live rotation & Gaussian blur sliders, 8-panel contact sheet, PSNR/SSIM metrics):
+See [examples/vision/image_demo.scm](../examples/vision/image_demo.scm) for a full 10-stage tensor image processing showcase with an interactive Qt 6 viewer (live rotation & Gaussian blur sliders, 8-panel contact sheet, PSNR/SSIM metrics):
 ```bash
-./litorch examples/image/image_demo.scm             # synthetic multi-feature scene
-./litorch examples/image/image_demo.scm photo.png   # run on your own PNG/JPG image
+./litorch examples/vision/image_demo.scm             # synthetic multi-feature scene
+./litorch examples/vision/image_demo.scm photo.png   # run on your own PNG/JPG image
 ```
 
 <!-- doc-nav -->

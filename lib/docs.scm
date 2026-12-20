@@ -118,14 +118,56 @@
   Utilities:       midi->voct, voct->hz, hz->voct, eurorack-param, multi-scale-stft-loss")
 
 (set-doc! 'jepa
-  "LiTorch Causal Temporal JEPA (CTP-JEPA) Hierarchy (lib/nnlib/jepa.scm):
-  Loaded automatically with `(load \"lib/nnlib/nnlib.scm\")`.
-  Encoders:        JEPAEncoder, MLPEncoder, Conv2DEncoder, PatchViTEncoder
-  Predictors:      CausalPredictor, CausalTransformerPredictor, CausalGRUPredictor, CausalConvPredictor
-  World Models:    CTPJEPA (inherits EBM), ActionConditionedCTPJepa (plan, plan-cem),
-                   LatentCTPJepa (infer-latents), HierarchicalCTPJepa (multi-timescale H-JEPA)
-  Losses & EMA:    jepa-prediction-loss, vicreg-variance-loss, vicreg-covariance-loss,
-                   vicreg-loss, sigreg-loss, ema-copy!, ema-update!, cosine-ema-momentum")
+  "LiTorch Principled JEPA, XP-JEPA, CTP-JEPA & Hierarchical JEPA Library (`packages/jepa`):
+  Import via `(import \"jepa\" as 'jepa)`.
+  State & Specs:   State (5D [B,T,C,H,W] multi-modal + shared period), make-input-spec
+  Cost & Safety:   Cost (input-specs: continuous/discrete & grad?), StateMSECost, StateL1Cost,
+                   StateSmoothL1Cost, StateCosineCost, StateFunctionalCost, StateDiscreteCost,
+                   CompositeCost, Constraints, BoxConstraint, NormConstraint, ForbiddenZoneConstraint
+  Modules:         StateEncoder (temporal/spatial strides, min/max-window), MLPStateEncoder,
+                   ConvStateEncoder, MultiModalStateEncoder, StatePredictor (min-context, causal),
+                   MLPStatePredictor, GatedResidualStatePredictor (arXiv:2611.35007 Eq. 3),
+                   CausalTransformerStatePredictor, CausalGRUStatePredictor, CausalConvStatePredictor
+  Inference:       JEPAbase (< EBM), RolloutJEPA (< JEPAbase), LBFGSInfer, CGInfer, AdamInfer,
+                   GDInfer, CEMInfer, NevergradInfer, DiscreteInfer, ConstrainedInfer (ALM)
+  Training:        XPJEPA (< JEPAbase), SiameseJEPA, EMAJEPA (DINO/I-JEPA/V-JEPA),
+                   CTPJEPA (< RolloutJEPA, exact diminishing-window rollouts), HierarchicalJEPA
+  Losses:          svreg-loss, slowness-loss, slow-svreg-loss (arXiv:2611.35007), vicreg-loss,
+                   sigreg-loss, barlow-twins-loss, state-info-max-loss (4 spatial modes),
+                   xp-infonce-loss, xp-contrastive-energy-loss, state-aux-regularizer
+  Diagnostics:     ridge-probe-r2, roc-auc-score, distance-rank-correlation, knn-overlap,
+                   trajectory-jaggedness, participation-ratio, effective-rank, evaluate-world-model")
+
+(set-doc! 'sat
+  "LiTorch Industrial-Style CDCL SAT, MaxSAT & Constraint Encoding Suite (`packages/sat`):
+  Import via `(import \"sat\" as 'sat)`.
+  Core CDCL:       CDCLSolver (2-watched literals, 1-UIP learning, minimization, VSIDS heap,
+                   phase saving, Luby restarts, push!/pop!, assumptions, unsat-core, all-models),
+                   sat-solve, sat-verify, sat-seed!
+  Symbolic/CNF:    SatModel (Tseitin formula compiler, at-most-one!, exactly-one!, at-most-k!,
+                   at-least-k!, exactly-k!, pb-le!, pb-ge!, pb-eq!), formula-solve, tautology?,
+                   entails?, parse-dimacs-cnf, load-dimacs-cnf, write-dimacs-cnf, parse-dimacs-wcnf
+  MaxSAT & SLS:    maxsat-solve (Core-Guided WPM1/Fu-Malik), MaxSATModel, walksat, probsat,
+                   tensor-maxsat-search (PyTorch parallel batched MaxSAT)
+  Encodings:       solve-n-queens, solve-sudoku, solve-graph-coloring, solve-latin-square,
+                   pigeonhole-cnf, random-ksat-cnf")
+
+(set-doc! 'combopt
+  "LiTorch Combinatorial Optimization Suite (`packages/combopt`):
+  Import via `(import \"combopt\" as 'co)`.
+  LP & MILP:       lp-solve (Two-Phase Simplex + Bland), milp-solve (Branch-and-Bound + Gomory cuts),
+                   MILPModel (OOP DSL with continuous/integer/binary variables)
+  QUBO & Ising:    QUBO (OOP builder & penalty gadgets), qubo->ising, ising->qubo, qubo-energy,
+                   qubo-exact, qubo-simulated-annealing (PyTorch batched), qubo-parallel-tempering,
+                   qubo-tabu-search, qubo-soft-relax (PyTorch autograd), maxcut-sdp (Goemans-Williamson)
+  Classic Exact:   hungarian-solve (O(n^3)), knapsack-01, knapsack-unbounded, knapsack-bounded,
+                   bin-packing (FFD/BFD/Exact), tsp-distance-matrix, tsp-tour-length,
+                   tsp-solve (Held-Karp/B&B/2-Opt/Or-Opt/ILS/SA/ACO), cvrp-solve,
+                   exact-cover-solve (Knuth Algorithm X), set-cover-solve (Greedy/Exact/MILP)
+  Graph & Sched:   max-cut, min-vertex-cover, max-independent-set, max-clique, min-graph-coloring,
+                   makespan-schedule (LPT/SA/MILP), job-shop-solve (SA & exact SAT)
+  Metaheuristics:  simulated-annealing, tabu-search, genetic-algorithm (binary/permutation/custom),
+                   large-neighborhood-search, multi-start-local-search, combopt-seed!")
 
 (set-doc! 'gc
   "LiTorch Reference-Counted Garbage Collector:
@@ -636,7 +678,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
               csg-color, csg-polar-array, csg-linear-array.
   Viewer/IO:  CSGViewer (Widget subclass with Orbit/Pan/Zoom, `set-solid!`, `set-algorithm!`,
               `raycast`, `->tensor`, `save!`, `export-stl!`), `csg-show`, `opencsg-version`.
-  See docs/opencsg.md and examples/opencsg/opencsg_demo.scm.")
+  See docs/opencsg.md and examples/3d-cad/opencsg_demo.scm.")
 
 (set-doc! 'cgal
   "CGAL 6.x Exact Computational Geometry & B-Rep Solid Modeling (packages/cgal):
@@ -650,7 +692,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Operators:  cgal+ / cgal- / cgal&, cgal-hull, cgal-minkowski, cgal-poly2d-offset,
               cgal-polar-array, cgal-linear-array, csg->cgal (bridge from packages/opencsg),
               cgal-show, cgal-version.
-  See docs/cgal.md and examples/cgal/cgal_demo.scm.")
+  See docs/cgal.md and examples/3d-cad/cgal_demo.scm.")
 
 (set-doc! 'video
   "Live Camera (Linux V4L2 / macOS AVFoundation) & FFmpeg Video I/O (lib/video.scm):
@@ -661,7 +703,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
               VideoWriter (FFmpeg MP4/MKV encoder: `write!`, `write-batch!`, `close!`).
   Helpers:    camera-list, camera-formats, video-open, video-read-all, video-write-tensor,
               video-capabilities, ffmpeg-version.
-  See docs/video.md and examples/video/video_camera_demo.scm.")
+  See docs/video.md and examples/vision/video_camera_demo.scm.")
 
 (set-doc! 'packages
   "LiTorch Python-Style Module & Package System (`lib/pkg.scm` & standalone `./lipip`):
@@ -712,7 +754,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
     `verify-expr-shapes`) and backwards input shape synthesis (`solve-valid-input-shape`).
   - `(import \"ad_compile\")`: source-to-source Reverse (VJP) & Forward (JVP) AD compiled
     to zero-tape OpenMP C++17 kernels (`define-native-vjp`, `define-native-jvp`, `ad-vjp-ast`).
-  See docs/dl_compiler.md and examples/dl_opt/homoiconic_dl_compiler_demo.scm.")
+  See docs/dl_compiler.md and examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm.")
 
 (set-doc! 'dl_opt
   "Homoiconic DL Graph Optimizer & Automatic C++17 Fuser (packages/dl_opt):
@@ -767,7 +809,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   6 engines: Robinson unification, Prolog backward chaining with proof trees, MYCIN
   forward chaining with certainty factors, differentiable PyTorch soft-logic, AC-3/MRV
   CSP solver, STRIPS A* planner, and Minsky Frames.
-  See docs/gofai.md and examples/gofai/gofai_demo.scm.")
+  See docs/gofai.md and examples/algorithms/gofai_demo.scm.")
 
 (set-doc! 'lean
   "Lean 4 Persistent Tactic Server Bridge (packages/lean):
@@ -781,14 +823,14 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Load via `(import \"proof_world_model\")`.
   Records kernel-verified CWM JSONL proof traces, trains an EMA/VICReg JEPA `ProofWorldModel`,
   and runs Best-First tactic search over Lean 4 goals.
-  See docs/lean.md and examples/proof_world_model/proof_world_model_demo.scm.")
+  See docs/lean.md and examples/homoiconic-ai/proof_world_model_demo.scm.")
 
 (set-doc! 'trace
   "C++ VM Execution Tracer for Code World Models (packages/trace):
   Load via `(import \"trace\")`.
   Zero-overhead C++ VM hook (`trace-run`) recording `(state_t, instruction, state_t1, delta)`
   JSONL/S-expr execution trajectories with call stacks, locals, OOP fields, and tensor summaries.
-  See docs/tracing.md and examples/trace/cwm_trace_demo.scm.")
+  See docs/tracing.md and examples/homoiconic-ai/cwm_trace_demo.scm.")
 
 (set-doc! 'dwim
   "DWIM ('Do What I Mean') Compile-Time Natural-Language Code Synthesis (packages/dwim):
@@ -800,6 +842,32 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Key forms: dwim, define-dwim, dwim-expand, *dwim-model*, *dwim-effort*.
   See docs/translators.md.")
 
+(set-doc! 'diffusion
+  "Unified EBM-Based Diffusion, Score-Based, Flow Matching, Consistency & DAE Library (packages/diffusion):
+  Load via `(import \"diffusion\" as 'diff)`.
+  Built on `lib/nnlib/ebm.scm` (`VectorFieldEBM < EBM < Cost < Module`, `Inferencer`, `EBMLoss`).
+  Unifies scalar EBMs (`EnergyGradientEBM`, `DenoisingScoreMatchingLoss`, `SlicedScoreMatchingLoss`)
+  with direct vector-field models: `DenoisingAutoencoder` (Tweedie score & manifold energy),
+  `ScoreModel` (NCSN + Annealed Langevin), `DDPM`/`DDIM` (`eps`/`x0`/`v`-pred, cosine/linear/quadratic/sigmoid,
+  CFG, `DDIMInfer`), `EDMDiffusion` (Karras preconditioning + Heun ODE/churn), `FlowMatching`
+  (Rectified Flow, OT-CFM, Trig/VP, Euler/Midpoint/Heun/RK4, Reflow, continuous `log-prob`),
+  `ConsistencyModel` (1-step & multistep), `NoiseSchedule`, `EMAWeights`, `TimeCondMLP`, `TimeCondUNet2d`.
+  See docs/diffusion.md and examples/deep-learning/diffusion_demo.scm.")
+
+(set-doc! 'fixedpoint
+  "Implicit Fixed-Point Dynamical Systems & O(1)-Memory Recurrent Backpropagation (packages/fixedpoint):
+  Load via `(import \"fixedpoint\" as 'fp)`.
+  Trains neural dynamical systems z* = f_theta(z*, x) or F_theta(z*, x) = 0 solely through their
+  fixed points via native `autograd-function` O(1)-memory implicit differentiation (Almeida 1987,
+  Pineda 1987, LeCun 1988, Bai et al. 2019 DEQ, Winston & Kolter 2020 monDEQ, Amos OptNet) — NO BPTT!
+  Forward solvers: fp-solve-picard, fp-solve-anderson, fp-solve-broyden, fp-solve-ode, fp-solve.
+  Adjoint solvers: fp-adjoint-rbp, fp-adjoint-anderson, fp-adjoint-gmres, fp-adjoint-bicgstab,
+                   fp-adjoint-exact, fp-adjoint-jfb, fp-solve-adjoint.
+  Models & bridges: FixedPointSystem, ContinuousFixedPoint, AlmeidaPinedaRNN, DEQLayer, MonotoneDEQ,
+                    AttractorMemory, ImplicitOptLayer, EnergyFixedPoint, FixedPointInfer, AttractorLoss,
+                    implicit-fixed-point, jacobian-frobenius-reg, spectral-radius-estimate.
+  See docs/fixedpoint.md, examples/deep-learning/fixedpoint_demo.scm & fixedpoint_gui_demo.scm.")
+
 (set-doc! 'llm
   "Native Hugging Face Open-Weights LLM Runtime (packages/llm):
   Load via `(import \"llm\")`.
@@ -807,7 +875,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   with RoPE, GQA, QK-RMSNorm, SwiGLU, incremental KV-cache, sharded .safetensors loader/saver,
   and a zero-dependency C++17 Hugging Face `tokenizer.json` BPE tokenizer.
   Key APIs: llm-load, llm-load-local, llm-save-checkpoint, CausalLM, BPETokenizer, llm-format-chat.
-  See docs/llm.md and examples/neural/llm_generate_demo.scm.")
+  See docs/llm.md and examples/deep-learning/llm_generate_demo.scm.")
 
 (set-doc! 'translate
   "100% Local Offline Bidirectional PyTorch <-> LiTorch AST Translators (packages/translate):
@@ -828,21 +896,21 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Load via `(import \"raylib\")` (build via `bash scripts/setup_raylib.sh && make raylib`).
   Hardware 2D/3D rendering, custom GLSL shaders, procedural meshes/heightfields, audio, input,
   and zero-copy RenderTexture <-> PyTorch Tensor bridges.
-  See docs/raylib.md and examples/raylib/raylib_demo.scm.")
+  See docs/raylib.md and examples/simulation-games/raylib_demo.scm.")
 
 (set-doc! 'neural_synth
   "Causal A Trous ConvNet Neural Audio Synthesizer (packages/neural_synth):
   Load via `(import \"neural_synth\")`.
   Classes: CausalAtrousConv1d, AtrousBlock, NeuralSynth, TimbreBank, NeuralSynthStreamer.
   Functions: neural-synth-encode-features, neural-synth-loss, neural-synth-extract-from-wav.
-  See docs/neural_music.md and examples/neural_synth/neural_synth_demo.scm.")
+  See docs/neural_music.md and examples/music-audio/neural_synth_demo.scm.")
 
 (set-doc! 'jazz_composer
   "Bebop & Hardbop 3-Track Piano-Roll Jazz Composer (packages/jazz_composer):
   Load via `(import \"jazz_composer\")`.
   Causal Transformer (`JazzPianoRollPredictor`) conditioned on chord chroma & metrical features,
   8 built-in bebop/hardbop standards, and direct rendering via `packages/neural_synth`.
-  See docs/neural_music.md and examples/jazz_composer/jazz_composer_demo.scm.")
+  See docs/neural_music.md and examples/music-audio/jazz_composer_demo.scm.")
 
 (set-doc! 'jazz_chords
   "Jazz Chord Progressions Corpus Dataset & Causal Transformer (packages/jazz_chords):
@@ -850,16 +918,28 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   2,614 jazz standards (230,308 bar-aligned tokens, 140-token vocab, O(1) 12-key transposition).
   Classes & functions: JazzChordsDataset, JazzChordPredictor, jazz-chords-train!.
   Bridges directly into `packages/jazz_composer` via `(ds 'tokens->chart toks)`.
-  See docs/neural_music.md and examples/jazz_chords/jazz_chords_demo.scm.")
+  See docs/neural_music.md and examples/music-audio/jazz_chords_demo.scm.")
 
 (set-doc! 'analog_synth
   "Polyphonic Minimoog / EMS VCS3 Analog Synthesizer (packages/analog_synth):
   Load via `(import \"analog_synth\")`.
   8-voice polyphonic analog synth with ladder filter, ADSR, LFO, and real-time audio/MIDI I/O.
-  See examples/analog_synth/poly_analog_synth.scm.")
+  See examples/music-audio/poly_analog_synth.scm.")
 
 (set-doc! 'eurorack_gui
   "Interactive Eurorack Modular Studio Qt 6 GUI (packages/eurorack_gui):
   Load via `(import \"eurorack_gui\")`.
   Interactive rack builder & VCS3/MatrixBrute bipolar pin-matrix GUI for all 26 `packages/modular`
-  modules with live gradient sound matching. See docs/modular.md and examples/eurorack_gui/eurorack_studio.scm.")
+  modules with live gradient sound matching. See docs/modular.md and examples/music-audio/eurorack_studio.scm.")
+
+(set-doc! 'os
+  "System, POSIX & Lisp Shell Library (packages/os, native build/liblitorch_os.so):
+  Load via `(import \"os\" as 'os)` or globally for REPL shell use via `(import \"os\")`.
+  Covers low-level POSIX syscalls (FDs, pipes, poll, flock, stat/lstat, signals, uname, users/groups),
+  Pythonic `Path` OOP class, `walk`/`glob`/`rglob`/tempfiles/`with-temp-dir`/`with-cwd`/`with-env`,
+  safe argv `Process`/`run`/`spawn`/kernel `pipeline`/`sh-pipe`/`$`, Lisp shell commands
+  (`ls`, `ll`, `cd`, `pwd`, `pushd`/`popd`, `tree`, `find`, `grep`, `sed`, `tr`, `cut`, `wc`,
+  `head`, `tail`, `sort-lines`, `uniq`, `diff-lines`, `tee`, `cp`, `mv`, `rm`, `ln`, `chmod`,
+  `ps`, `pgrep`, `df`, `du`, `free-mem`, `tar-*`, `gzip-*`, `zip-*`, `|>`), TCP/UDP sockets & HTTP,
+  time/dates, regex, SHA-256/MD5/CRC32/Base64, and JSON/CSV/INI/TOML config I/O.
+  See docs/os.md and examples/system/os_shell_demo.scm.")

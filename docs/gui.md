@@ -145,43 +145,43 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
 
 ## 3. Included GUI Examples
 
-1. **Qt 6 Widgets, Timed Drawings & Callbacks Showcase** ([examples/gui/qt_widgets_demo.scm](../examples/gui/qt_widgets_demo.scm)):
+1. **Qt 6 Widgets, Timed Drawings & Callbacks Showcase** ([examples/gui-plotting/qt_widgets_demo.scm](../examples/gui-plotting/qt_widgets_demo.scm)):
    Showcases all standard widgets and layouts (`VBox`, `HBox`, `Grid`, `ComboBox`, `LineEdit`, `Slider`, `SpinBox`, `CheckBox`, `ProgressBar`, `Button`, read-only `TextEdit` event log, modal `message-box`), 30 FPS `Timer`-driven 2D vector drawing on `Canvas` (Harmonic Orbit, Lissajous Curve, Bouncing Particles), live scrolling `PlotCanvas`, and Scheme closure callbacks (`on-click`, `on-change`, `on-return`, `on-toggle`, `on-timeout`, `on-mouse-press`/`move`/`release`, `on-key-press`).
    ```bash
-   ./litorch examples/gui/qt_widgets_demo.scm
+   ./litorch examples/gui-plotting/qt_widgets_demo.scm
    ```
    Or load interactively inside the REPL without blocking:
    ```scheme
-   litorch> (load "examples/gui/qt_widgets_demo.scm")
+   litorch> (load "examples/gui-plotting/qt_widgets_demo.scm")
    litorch> (win 'log! "Hello from REPL!")
    ```
 
-2. **PyTorch Live Tensor Wave Visualizer** ([examples/gui/gui_tensor_demo.scm](../examples/gui/gui_tensor_demo.scm)):
+2. **PyTorch Live Tensor Wave Visualizer** ([examples/gui-plotting/gui_tensor_demo.scm](../examples/gui-plotting/gui_tensor_demo.scm)):
    Computes a 2D interference wave field on `libtorch`, renders the RGB `[160, 160, 3]` tensor onto a `Canvas` at 30 FPS, plots a 1D slice on `PlotCanvas`, and exposes live controls.
    ```bash
-   ./litorch examples/gui/gui_tensor_demo.scm --run
+   ./litorch examples/gui-plotting/gui_tensor_demo.scm --run
    ```
 
-3. **Lunar Lander Arcade Game** ([examples/games/lunar_lander.scm](../examples/games/lunar_lander.scm)):
+3. **Lunar Lander Arcade Game** ([examples/simulation-games/lunar_lander.scm](../examples/simulation-games/lunar_lander.scm)):
    Complete OOP game (`Particle`, `Terrain`, `Lander`, `LunarLanderGame`) with 60 FPS flight physics, procedural lunar terrain & blinking `LZ-1` pad, exhaust/crash particle system, keyboard controls (`Up`/`W`/`Space`, `Left`/`A`, `Right`/`D`, `R`, `P`, `G`), and an optional PD Autopilot.
    ```bash
-   ./litorch examples/games/lunar_lander.scm --run
+   ./litorch examples/simulation-games/lunar_lander.scm --run
    ```
    Or launch live from the REPL and tweak gravity or autopilot interactively:
    ```scheme
-   litorch> (load "examples/games/lunar_lander.scm")
+   litorch> (load "examples/simulation-games/lunar_lander.scm")
    litorch> (game 'set-gravity! 18.0)
    litorch> (game 'set-autopilot! #t)
    ```
 
-4. **LeNet-5 MNIST Live Trainer & Hyperparameter Dashboard** ([examples/neural/lenet_mnist_gui.scm](../examples/neural/lenet_mnist_gui.scm)):
+4. **LeNet-5 MNIST Live Trainer & Hyperparameter Dashboard** ([examples/deep-learning/lenet_mnist_gui.scm](../examples/deep-learning/lenet_mnist_gui.scm)):
    Trains a LeNet-5 convolutional neural network on real MNIST (using a `define-native-module` C++17 IDX binary loader and tensor visualization kernels), with dual Train/Test Loss & Accuracy curves, a 10-digit live prediction grid, Conv1 5×5 filter heatmaps, an interactive mouse digit drawing pad with live softmax probabilities, and live hyperparameter controls (Optimizer `Adam`/`AdamW`/`SGD`, Learning Rate, Weight Decay, SGD Momentum, Batch Size, Activation, Pooling, Dropout).
    ```bash
-   ./litorch examples/neural/lenet_mnist_gui.scm --run
+   ./litorch examples/deep-learning/lenet_mnist_gui.scm --run
    ```
    Or load live inside the REPL:
    ```scheme
-   litorch> (load "examples/neural/lenet_mnist_gui.scm")
+   litorch> (load "examples/deep-learning/lenet_mnist_gui.scm")
    litorch> (dash 'start!)
    litorch> (dash 'set-lr! 0.0005)
    litorch> (dash 'set-optimizer! "SGD")

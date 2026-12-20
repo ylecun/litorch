@@ -812,10 +812,10 @@ class SmallCNN(nn.Module):
 ### Included Deep Learning Examples
 
 ```bash
-./litorch examples/neural/mlp_xor.scm                # 2-layer PyTorch MLP on XOR
-./litorch examples/neural/lenet_mnist.scm            # Minimalist LeNet-5 on MNIST (terminal)
-./litorch examples/neural/lenet_mnist_gui.scm --run  # Interactive Qt 6 MNIST dashboard + XPU/OpenVINO
-./litorch examples/neural/gpt2_text.scm              # Mini GPT-2 causal Transformer trained on text
+./litorch examples/deep-learning/mlp_xor.scm                # 2-layer PyTorch MLP on XOR
+./litorch examples/deep-learning/lenet_mnist.scm            # Minimalist LeNet-5 on MNIST (terminal)
+./litorch examples/deep-learning/lenet_mnist_gui.scm --run  # Interactive Qt 6 MNIST dashboard + XPU/OpenVINO
+./litorch examples/deep-learning/gpt2_text.scm              # Mini GPT-2 causal Transformer trained on text
 ```
 
 ---
@@ -869,8 +869,8 @@ All built-in architectures match torchvision / `timm` parameter counts and expos
 ```
 
 ```bash
-./litorch examples/neural/imagenet_train.scm --model convnext-tiny --pretrained --eval-only --max-val 500
-./litorch examples/neural/imagenet_retrieval_demo.scm --model resnet18 --num-classes 20 --max-samples 500
+./litorch examples/deep-learning/imagenet_train.scm --model convnext-tiny --pretrained --eval-only --max-val 500
+./litorch examples/deep-learning/imagenet_retrieval_demo.scm --model resnet18 --num-classes 20 --max-samples 500
 ```
 
 ---
@@ -1102,8 +1102,8 @@ An `EBM` is a trainable scalar cost module $F(x, y) \to \mathbb{R}$, cleanly sep
 ```
 
 ```bash
-./litorch examples/neural/ebm_demo.scm         # live Qt 6 energy landscape during training
-./litorch examples/neural/ctp_jepa_demo.scm    # Causal Temporal JEPA & action-conditioned MPC
+./litorch examples/deep-learning/ebm_demo.scm         # live Qt 6 energy landscape during training
+./litorch examples/deep-learning/ctp_jepa_demo.scm    # Causal Temporal JEPA & action-conditioned MPC
 ```
 
 ---
@@ -1126,8 +1126,8 @@ Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants (`Pola
 ```
 
 ```bash
-./litorch examples/nummath/optim_demo.scm
-./litorch examples/nummath/optim_gui_demo.scm  # click anywhere to race optimizers live!
+./litorch examples/applied-math/optim_demo.scm
+./litorch examples/applied-math/optim_gui_demo.scm  # click anywhere to race optimizers live!
 ```
 
 ### Meta FAISS & Differentiable Key-Value `AssociativeMemory`
@@ -1151,8 +1151,8 @@ Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants (`Pola
 ```
 
 ```bash
-./litorch examples/faiss/faiss_demo.scm
-./litorch examples/neural/associative_memory_demo.scm
+./litorch examples/algorithms/faiss_demo.scm
+./litorch examples/deep-learning/associative_memory_demo.scm
 ```
 
 ---
@@ -1180,15 +1180,15 @@ In LiTorch, **Qt 6 windows run concurrently with the REPL** — you can edit wid
 ```
 
 ```bash
-./litorch examples/gui/qt_widgets_demo.scm     # Qt 6 widgets, sliders & timed painting
-./litorch examples/image/image_demo.scm          # Tensor image processing (Canny, Harris, FFT, SSIM)
-./litorch examples/gl3d/gl3d_demo.scm           # Qt 6 + OpenGL 3.3 Core 3D studio
-./litorch examples/raylib/raylib_demo.scm         # raylib 5.5 60 FPS 3D Tensor terrain & GLSL shaders
-./litorch examples/mujoco/mujoco_demo.scm          # MuJoCo 3D robotics + PyTorch DARE-LQR
-./litorch examples/control/truck_backer_upper.scm   # Widrow-Nguyen (1989) Truck Backer-Upper (BPTT)
-./litorch examples/games/lunar_lander.scm           # Lunar Lander arcade game (with PD Autopilot)
-./litorch examples/games/air_taxi.scm               # Neon skyline Air Taxi game
-./litorch examples/games/spacewar.scm               # Orbital Spacewar! around Jupiter
+./litorch examples/gui-plotting/qt_widgets_demo.scm     # Qt 6 widgets, sliders & timed painting
+./litorch examples/vision/image_demo.scm          # Tensor image processing (Canny, Harris, FFT, SSIM)
+./litorch examples/3d-cad/gl3d_demo.scm           # Qt 6 + OpenGL 3.3 Core 3D studio
+./litorch examples/simulation-games/raylib_demo.scm         # raylib 5.5 60 FPS 3D Tensor terrain & GLSL shaders
+./litorch examples/simulation-games/mujoco_demo.scm          # MuJoCo 3D robotics + PyTorch DARE-LQR
+./litorch examples/simulation-games/truck_backer_upper.scm   # Widrow-Nguyen (1989) Truck Backer-Upper (BPTT)
+./litorch examples/simulation-games/lunar_lander.scm           # Lunar Lander arcade game (with PD Autopilot)
+./litorch examples/simulation-games/air_taxi.scm               # Neon skyline Air Taxi game
+./litorch examples/simulation-games/spacewar.scm               # Orbital Spacewar! around Jupiter
 ```
 
 ---
@@ -1198,12 +1198,12 @@ In LiTorch, **Qt 6 windows run concurrently with the REPL** — you can edit wid
 ### Audio DSP, Real-Time MIDI & Differentiable Modular Synths
 
 ```bash
-./litorch examples/audio/audio_demo.scm             # Time-Domain CQT, LPC, Cepstrum, TD-PSOLA
-./litorch examples/music/music_synth_demo.scm       # PipeWire/ALSA audio & MIDI polyphonic synth
-./litorch examples/analog_synth/poly_analog_synth.scm      # "PolyPutney D" 8-voice Minimoog/VCS3 synth
-./litorch examples/modular/modular_demo.scm           # Differentiable Eurorack inverse synthesis
-./litorch examples/modular/modular_matrix_gui.scm     # VCS3 / MatrixBrute pin-matrix GUI + Autograd Match
-./litorch examples/jazz_composer/jazz_composer_demo.scm     # Bebop/Hardbop jazz composer + neural synth
+./litorch examples/music-audio/audio_demo.scm             # Time-Domain CQT, LPC, Cepstrum, TD-PSOLA
+./litorch examples/music-audio/music_synth_demo.scm       # PipeWire/ALSA audio & MIDI polyphonic synth
+./litorch examples/music-audio/poly_analog_synth.scm      # "PolyPutney D" 8-voice Minimoog/VCS3 synth
+./litorch examples/music-audio/modular_demo.scm           # Differentiable Eurorack inverse synthesis
+./litorch examples/music-audio/modular_matrix_gui.scm     # VCS3 / MatrixBrute pin-matrix GUI + Autograd Match
+./litorch examples/music-audio/jazz_composer_demo.scm     # Bebop/Hardbop jazz composer + neural synth
 ```
 
 ### C/C++ FFI, Distributed Tensor RPC & DWIM

@@ -159,9 +159,9 @@
               (if (> (string-length cur-dir) 0) (list cur-dir) '())
               (if (directory? local-pk) (list local-pk) '())
               (if (directory? *package-dir*) (list *package-dir*) '())
-              *load-path*
               (if (directory? "packages") (list "packages") '())
-              (if (and exe-pkgs (directory? exe-pkgs)) (list exe-pkgs) '())))))
+              (if (and exe-pkgs (directory? exe-pkgs)) (list exe-pkgs) '())
+              *load-path*))))
 
 (define (resolve-package-path name)
   "Resolve a package or module name (`\"nnlib\"`, `\"my_pkg\"`, `\"pkg.submod\"`, or a path)

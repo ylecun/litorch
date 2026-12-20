@@ -123,7 +123,7 @@ Both reading (`x`) and writing (`(setq x val)` or `(set! x val)`) follow this ex
 
 ## 6. Callable Objects & PyTorch `nn.Module` Pattern
 
-Defining a `call` method lets instances behave like functions (see [examples/neural/oop_nn.scm](../examples/neural/oop_nn.scm)):
+Defining a `call` method lets instances behave like functions (see [examples/deep-learning/oop_nn.scm](../examples/deep-learning/oop_nn.scm)):
 
 ```scheme
 (define-class Module ()

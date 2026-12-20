@@ -203,6 +203,7 @@ TARGET := litorch
 TORCH_SO := build/liblitorch_torch.so
 EXT_SO := build/libcpp_ext_sample.so
 DATA_SO := build/liblitorch_data.so
+OS_SO   := build/liblitorch_os.so
 GUI_SO := build/liblitorch_qt.so
 GL3D_SO := build/liblitorch_gl3d.so
 OV_SO  := build/liblitorch_ov.so
@@ -219,9 +220,9 @@ HAS_OPENCSG := $(and $(HAS_QT_GL),$(wildcard $(OPENCSG_PREFIX_ABS)/include/openc
 HAS_CGAL   := $(wildcard $(CGAL_PREFIX_ABS)/include/CGAL/version.h)
 OPTIONAL_SOS := $(if $(HAS_QT_GUI),$(GUI_SO),) $(if $(HAS_MUSIC),$(MUSIC_SO),) $(if $(HAS_QT_GL),$(GL3D_SO),) $(if $(HAS_MUJOCO),$(MUJOCO_SO),) $(if $(HAS_RAYLIB),$(RAYLIB_SO),) $(if $(HAS_FAISS),$(FAISS_SO),) $(if $(HAS_OPENCSG),$(OPENCSG_SO),) $(if $(HAS_CGAL),$(CGAL_SO),) $(if $(HAS_VIDEO),$(VIDEO_SO),)
 
-.PHONY: all core torch test test-translate ext data gui gl3d music mujoco raylib faiss opencsg cgal video openvino clean
+.PHONY: all core torch test test-translate ext data os gui gl3d music mujoco raylib faiss opencsg cgal video openvino clean
 
-all: $(TARGET) $(TORCH_SO) $(EXT_SO) $(DATA_SO) $(OPTIONAL_SOS)
+all: $(TARGET) $(TORCH_SO) $(EXT_SO) $(DATA_SO) $(OS_SO) $(OPTIONAL_SOS)
 
 core: $(TARGET)
 torch: $(TORCH_SO)
@@ -248,6 +249,9 @@ $(EXT_SO): examples/core/cpp_ext_sample.cpp include/litorch_ffi.hpp $(HEADERS) |
 
 $(DATA_SO): src/dataloader_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(TORCH_LIBS) -pthread -o $@
+
+$(OS_SO): src/os_ext.cpp include/litorch_ffi_core.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) -Isrc -Iinclude $< -pthread -o $@
 
 $(GUI_SO): src/gui_qt.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(TORCH_LIBS) $(QT_LIBS) -o $@
@@ -289,6 +293,7 @@ $(CGAL_SO): src/cgal_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 
 ext: $(EXT_SO)
 data: $(DATA_SO)
+os: $(OS_SO)
 gui: $(GUI_SO)
 gl3d: $(GL3D_SO)
 music: $(MUSIC_SO)
@@ -318,10 +323,14 @@ test: all
 	./$(TARGET) tests/test_symreg.scm
 	./$(TARGET) tests/test_nevergrad.scm
 	./$(TARGET) tests/test_graph.scm
+	./$(TARGET) tests/test_sat.scm
+	./$(TARGET) tests/test_combopt.scm
 	./$(TARGET) tests/test_rl.scm
 	./$(TARGET) tests/test_gofai.scm
 	./$(TARGET) tests/test_ebm.scm
 	./$(TARGET) tests/test_jepa.scm
+	./$(TARGET) tests/test_diffusion.scm
+	./$(TARGET) tests/test_fixedpoint.scm
 	./$(TARGET) tests/test_memory.scm
 	./$(TARGET) tests/test_hub.scm
 	./$(TARGET) tests/test_translate.scm
@@ -331,6 +340,7 @@ test: all
 	./$(TARGET) tests/test_dwim.scm
 	./$(TARGET) tests/test_pretty.scm
 	./$(TARGET) tests/test_remote.scm
+	./$(TARGET) tests/test_os.scm
 	./$(TARGET) tests/test_systems.scm
 	@if [ -f $(DATA_SO) ]; then ./$(TARGET) tests/test_data.scm; fi
 	./$(TARGET) tests/test_sym.scm

@@ -66,7 +66,7 @@ During search on **unseen theorems**, `(pwm 'score-action goal-text tactic)` ima
 ./litorch tests/test_lean.scm
 
 # Run end-to-end collection -> JEPA Proof World Model training -> held-out theorem evaluation:
-./litorch examples/proof_world_model/proof_world_model_demo.scm
+./litorch examples/homoiconic-ai/proof_world_model_demo.scm
 ```
 
 <!-- doc-nav -->

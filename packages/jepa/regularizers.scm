@@ -1,0 +1,538 @@
+;; ============================================================================
+;; packages/jepa/regularizers.scm — Anti-Collapse Regularizers & EMA Utilities
+;; ============================================================================
+;;
+;; Implements the complete suite of non-contrastive anti-collapse regularizers
+;; for JEPA, CTP-JEPA, and Hierarchical JEPA:
+;;   - `svreg-loss`         : Sliced Variance Regularization (Ren et al., arXiv:2611.35007 Eq. 1)
+;;   - `slowness-loss`      : Variance-normalized Slow Channels Regularizer (arXiv:2611.35007 Eq. 2)
+;;   - `slow-svreg-loss`    : Combined Slow-SVReg objective (SVReg + slow channels)
+;;   - `slow-svreg-loss-dict`: Returns `#dict` with `'loss`, `'svreg-loss`, `'slow-loss`
+;;   - `vicreg-variance-loss`, `vicreg-covariance-loss`, `vicreg-loss`
+;;   - `sigreg-loss`        : Sketched Isotropic Gaussian Regularizer (LeJEPA)
+;;   - `barlow-twins-loss`  : Cross-correlation redundancy reduction (Zbontar et al.)
+;;   - `uniformity-loss`    : Hyperspherical Gaussian potential uniformity (Wang & Isola)
+;;   - `straightening-loss` : Temporal trajectory straightening penalty (cosine curvature)
+;;   - `compute-jepa-regularizer` : Unified dispatcher by name ('svreg, 'slow-svreg, 'vicreg, 'sigreg, 'barlow, 'uniformity, 'none)
+;;   - `jepa-prediction-loss`, `ema-copy!`, `ema-update!`, `cosine-ema-momentum`
+
+(define (jepa-prediction-loss s-pred s-target . opts)
+  "Compute embedding-space prediction energy between `s-pred` and `s-target` (shape [B, T, D] or [B, D]).
+Options:
+  'metric    : 'l2 (default, MSE per dim), 'l1, 'smooth-l1, 'cosine (1 - cos sim)
+  'reduction : 'mean (default), 'sum, 'per-sample ([B]), or 'none ([B, T] or [B])."
+  (let* ((cfg    (%nn-parse-opts opts '((metric . l2) (reduction . mean))))
+         (metric (dict-ref cfg 'metric 'l2))
+         (red    (dict-ref cfg 'reduction 'mean))
+         (nd     (s-pred 'ndim))
+         (ldim   (- nd 1))
+         (per-tok
+           (cond
+             ((eq? metric 'l1)
+              (((s-pred 'sub s-target) 'abs) 'mean ldim))
+             ((eq? metric 'smooth-l1)
+              (let* ((d   ((s-pred 'sub s-target) 'abs))
+                     (sq  ((d 'mul d) 'mul 0.5))
+                     (lin (d 'sub 0.5))
+                     (m   ((< d 1.0) 'to (s-pred 'dtype))))
+                ((+ (* m sq) (* (- 1.0 m) lin)) 'mean ldim)))
+             ((eq? metric 'cosine)
+              (let* ((un (((s-pred 'mul s-pred) 'sum ldim #t) 'add 1e-8))
+                     (vn (((s-target 'mul s-target) 'sum ldim #t) 'add 1e-8))
+                     (u  (s-pred 'div (un 'sqrt)))
+                     (v  (s-target 'div (vn 'sqrt)))
+                     (cs ((u 'mul v) 'sum ldim)))
+                ((cs 'neg) 'add 1.0)))
+             (else
+              (let ((d (s-pred 'sub s-target)))
+                ((d 'mul d) 'mean ldim))))))
+    (cond
+      ((eq? red 'none) per-tok)
+      ((eq? red 'per-sample)
+       (if (>= (per-tok 'ndim) 2) (per-tok 'mean 1) per-tok))
+      ((eq? red 'sum)  (per-tok 'sum))
+      (else            (per-tok 'mean)))))
+
+(define (%jepa-flatten-tokens z)
+  ;; Flatten [B, T, D], [B, D], or 5D [B, T, C, H, W] -> [N, D] for batch-level stats
+  (let ((nd (z 'ndim)))
+    (cond
+      ((= nd 2) z)
+      ((= nd 5)
+       (let ((perm (((z 'transpose 2 3) 'transpose 3 4) 'contiguous)))
+         (perm 'reshape (list -1 (z 'size 2)))))
+      (else
+       (z 'reshape (list -1 (z 'size (- nd 1))))))))
+
+(define (vicreg-variance-loss z . rest)
+  "VICReg variance hinge regularizer: mean_j max(0, gamma - sqrt(Var(z_{:,j}) + eps))."
+  (let* ((gamma (if (>= (length rest) 1) (car rest) 1.0))
+         (eps   (if (>= (length rest) 2) (cadr rest) 1e-4))
+         (zf    (%jepa-flatten-tokens z))
+         (n     (zf 'size 0))
+         (mu    (zf 'mean 0 #t))
+         (zc    (zf 'sub mu))
+         (var   (((zc 'mul zc) 'sum 0) 'div (exact->inexact (max 1 (- n 1)))))
+         (std   ((var 'add eps) 'sqrt)))
+    ((nn-relu ((std 'neg) 'add gamma)) 'mean)))
+
+(define (vicreg-covariance-loss z)
+  "VICReg off-diagonal covariance regularizer: (1/D) * sum_{i != j} C_{ij}^2."
+  (let* ((zf   (%jepa-flatten-tokens z))
+         (n    (zf 'size 0))
+         (d    (zf 'size 1))
+         (mu   (zf 'mean 0 #t))
+         (zc   (zf 'sub mu))
+         (cov  (((zc 'transpose 0 1) 'matmul zc) 'div (exact->inexact (max 1 (- n 1)))))
+         (eye  ((tensor-eye d 'device (z 'device)) 'to (z 'dtype)))
+         (off  (cov 'mul ((eye 'neg) 'add 1.0))))
+    (((off 'mul off) 'sum) 'div (exact->inexact d))))
+
+(define (vicreg-loss z . opts)
+  "Combined VICReg anti-collapse regularizer (variance + covariance)."
+  (let* ((cfg (if (and (pair? opts) (not (symbol? (car opts))))
+                  (let ((d (make-dict)))
+                    (dict-set! d 'var-weight (car opts))
+                    (dict-set! d 'cov-weight (if (>= (length opts) 2) (cadr opts) 0.04))
+                    (dict-set! d 'gamma      (if (>= (length opts) 3) (caddr opts) 1.0))
+                    d)
+                  (%nn-parse-opts opts '((var-weight . 1.0) (cov-weight . 0.04) (gamma . 1.0)))))
+         (vw  (dict-ref cfg 'var-weight 1.0))
+         (cw  (dict-ref cfg 'cov-weight 0.04))
+         (gm  (dict-ref cfg 'gamma 1.0))
+         (vl  (if (> vw 0.0) ((vicreg-variance-loss z gm) 'mul vw) (tensor 0.0 'device (z 'device))))
+         (cl  (if (> cw 0.0) ((vicreg-covariance-loss z) 'mul cw)  (tensor 0.0 'device (z 'device)))))
+    (vl 'add cl)))
+
+(define (sigreg-loss z . rest)
+  "Sketched Isotropic Gaussian Regularizer (SIGReg / LeJEPA-style)."
+  (let* ((nslices (if (null? rest) 16 (car rest)))
+         (zf      (%jepa-flatten-tokens z))
+         (d       (zf 'size 1))
+         (dev     (z 'device))
+         (dt      (z 'dtype))
+         (dirs-r  ((tensor-randn (list d nslices) 'device dev) 'to dt))
+         (norms   ((((dirs-r 'mul dirs-r) 'sum 0 #t) 'add 1e-8) 'sqrt))
+         (dirs    (dirs-r 'div norms))
+         (proj    (zf 'matmul dirs))
+         (ts      '(0.5 1.0 1.5 2.0 3.0))
+         (acc     (tensor 0.0 'device dev 'dtype dt)))
+    (for-each
+      (lambda (tval)
+        (let* ((arg   (proj 'mul tval))
+               (ecos  ((arg 'cos) 'mean 0))
+               (esin  ((arg 'sin) 'mean 0))
+               (tgt   (exp (* -0.5 tval tval)))
+               (dc    (ecos 'sub tgt))
+               (err   (((dc 'mul dc) 'add (esin 'mul esin)) 'mean)))
+          (set! acc (acc 'add err))))
+      ts)
+    (acc 'div (exact->inexact (length ts)))))
+
+(define (svreg-loss z . opts)
+  "Sliced Variance Regularization (SVReg — Ren, Wang, Hoang, Kuang, LeCun, arXiv:2611.35007 Eq. 1):
+  R_SVReg(z) = E_{u ~ Unif(S^{D-1})}[ max(0, gamma - std_t(z_t . u))^2 ]."
+  (let* ((cfg (if (and (pair? opts) (not (symbol? (car opts))))
+                  (let ((d (make-dict)))
+                    (dict-set! d 'num-slices (car opts))
+                    (dict-set! d 'gamma (if (>= (length opts) 2) (cadr opts) 1.0))
+                    (dict-set! d 'eps   (if (>= (length opts) 3) (caddr opts) 1e-4))
+                    d)
+                  (%nn-parse-opts opts '((num-slices . 256) (gamma . 1.0) (eps . 1e-4)))))
+         (nslices (max 1 (dict-ref cfg 'num-slices 256)))
+         (gamma   (dict-ref cfg 'gamma 1.0))
+         (eps     (dict-ref cfg 'eps 1e-4))
+         (zf      (%jepa-flatten-tokens z))
+         (n       (zf 'size 0))
+         (d       (zf 'size 1))
+         (dev     (z 'device))
+         (dt      (z 'dtype))
+         (dirs-r  ((tensor-randn (list d nslices) 'device dev) 'to dt))
+         (norms   ((((dirs-r 'mul dirs-r) 'sum 0 #t) 'add 1e-8) 'sqrt))
+         (dirs    (dirs-r 'div norms))
+         (proj    (zf 'matmul dirs))
+         (mu      (proj 'mean 0 #t))
+         (pc      (proj 'sub mu))
+         (var     (((pc 'mul pc) 'sum 0) 'div (exact->inexact (max 1 (- n 1)))))
+         (std     ((var 'add eps) 'sqrt))
+         (hinge   (nn-relu ((std 'neg) 'add gamma))))
+    ((hinge 'mul hinge) 'mean)))
+
+(define (slowness-loss z . opts)
+  "Variance-normalized Slow Channels Regularizer (arXiv:2611.35007 Eq. 2):
+  R_slow(b) = E_t[ ||b_{t+1} - b_t||^2 ] / (2 * tr(Var(b)) + eps)."
+  (let* ((cfg  (%nn-parse-opts opts '((slow-fraction . 0.125) (slow-dim . #f) (eps . 1e-6))))
+         (sf   (dict-ref cfg 'slow-fraction 0.125))
+         (sd   (dict-ref cfg 'slow-dim #f))
+         (eps  (dict-ref cfg 'eps 1e-6))
+         (dev  (z 'device))
+         (dt   (z 'dtype))
+         (z3   (if (= (z 'ndim) 2) (z 'unsqueeze 0) z))
+         (T    (z3 'size 1))
+         (D    (z3 'size 2)))
+    (if (< T 2)
+        (tensor 0.0 'device dev 'dtype dt)
+        (let* ((d-slow (if (and sd (> sd 0))
+                           (min D sd)
+                           (max 1 (min D (inexact->exact (floor (* D sf)))))))
+               (b      (z3 'slice 2 (- D d-slow) D))
+               (db     ((b 'slice 1 1 T) 'sub (b 'slice 1 0 (- T 1))))
+               (num    (((db 'mul db) 'sum 2) 'mean))
+               (bf     (b 'reshape (list -1 d-slow)))
+               (n      (bf 'size 0))
+               (mu     (bf 'mean 0 #t))
+               (bc     (bf 'sub mu))
+               (tr-var (((bc 'mul bc) 'sum) 'div (exact->inexact (max 1 (- n 1))))))
+          (num 'div ((tr-var 'mul 2.0) 'add eps))))))
+
+(define (slow-svreg-loss z . opts)
+  "Combined Slow-SVReg anti-collapse + slow-channel regularizer (arXiv:2611.35007 Sec. 3)."
+  (dict-ref (apply slow-svreg-loss-dict z opts) 'loss))
+
+(define (ema-copy! target-mod online-mod)
+  "Copy all parameter tensors from `online-mod` into `target-mod` (no-grad) and disable grad on target."
+  (no-grad
+    (let loop ((tp (target-mod 'parameters))
+               (op (online-mod 'parameters)))
+      (when (and (not (null? tp)) (not (null? op)))
+        ((car tp) 'copy! ((car op) 'detach))
+        (tensor-requires-grad! (car tp) #f)
+        (loop (cdr tp) (cdr op)))))
+  target-mod)
+
+(define (ema-update! target-mod online-mod momentum)
+  "Exponential moving average update: target <- momentum * target + (1 - momentum) * online."
+  (no-grad
+    (let ((one-m (- 1.0 momentum)))
+      (let loop ((tp (target-mod 'parameters))
+                 (op (online-mod 'parameters)))
+        (when (and (not (null? tp)) (not (null? op)))
+          (let ((t (car tp)) (o ((car op) 'detach)))
+            (t 'copy! ((t 'mul momentum) 'add (o 'mul one-m))))
+          (loop (cdr tp) (cdr op))))))
+  target-mod)
+
+(define (cosine-ema-momentum step total-steps . rest)
+  "Cosine schedule ramping EMA momentum from `m-start` (default 0.99) to `m-end` (default 0.9995)."
+  (let* ((m0   (if (>= (length rest) 1) (car rest) 0.99))
+         (m1   (if (>= (length rest) 2) (cadr rest) 0.9995))
+         (frac (min 1.0 (max 0.0 (/ (exact->inexact step) (max 1.0 (exact->inexact total-steps)))))))
+    (- m1 (* 0.5 (- m1 m0) (+ 1.0 (cos (* 3.141592653589793 frac)))))))
+
+(define (slow-svreg-loss-dict z . opts)
+  "Compute Slow-SVReg anti-collapse + slow-channel regularizer (arXiv:2611.35007 Sec. 3)
+and return a `#dict` with keys `'loss`, `'svreg-loss`, `'slow-loss`, `'svreg-weight`, `'slow-weight`.
+  L_reg(z) = lambda * R_SVReg(z) + beta * R_slow(b)
+where `b` is the last `slow-dim` (default `floor(D * slow-fraction)`, `slow-fraction = 1/8`) channels,
+and default `beta = 1 / lambda` (Table 6 of arXiv:2611.35007) when `'slow-weight` is `'auto`."
+  (let* ((cfg (%nn-parse-opts opts '((svreg-weight  . 10.0)
+                                     (slow-weight   . auto)
+                                     (num-slices    . 256)
+                                     (gamma         . 1.0)
+                                     (slow-fraction . 0.125)
+                                     (slow-dim      . #f)
+                                     (eps           . 1e-4))))
+         (lam (dict-ref cfg 'svreg-weight 10.0))
+         (sw0 (dict-ref cfg 'slow-weight 'auto))
+         (bet (if (eq? sw0 'auto)
+                  (if (> lam 0.0) (/ 1.0 lam) 1.0)
+                  sw0))
+         (ns  (dict-ref cfg 'num-slices 256))
+         (gm  (dict-ref cfg 'gamma 1.0))
+         (sf  (dict-ref cfg 'slow-fraction 0.125))
+         (sd  (dict-ref cfg 'slow-dim #f))
+         (eps (dict-ref cfg 'eps 1e-4))
+         (sv  (svreg-loss z 'num-slices ns 'gamma gm 'eps eps))
+         (sl  (slowness-loss z 'slow-fraction sf 'slow-dim sd))
+         (tot ((sv 'mul lam) 'add (sl 'mul bet)))
+         (d   (make-dict)))
+    (dict-set! d 'loss         tot)
+    (dict-set! d 'svreg-loss   sv)
+    (dict-set! d 'slow-loss    sl)
+    (dict-set! d 'svreg-weight lam)
+    (dict-set! d 'slow-weight  bet)
+    d))
+
+(define (barlow-twins-loss z1 z2 . opts)
+  "Barlow Twins redundancy-reduction regularizer between paired embeddings `z1`, `z2` ([N, D] or [B, T, D]):
+  L_BT = sum_i (1 - C_ii)^2 + lambda_off * sum_{i != j} C_ij^2
+where C is the batch-normalized cross-correlation matrix.
+When called with a single view `(barlow-twins-loss z z ...)`, enforces unit-variance decorrelation.
+Options: `'lambda-off 0.005`, `'eps 1e-5`."
+  (let* ((cfg  (%nn-parse-opts opts '((lambda-off . 0.005) (eps . 1e-5))))
+         (loff (dict-ref cfg 'lambda-off 0.005))
+         (eps  (dict-ref cfg 'eps 1e-5))
+         (a    (%jepa-flatten-tokens z1))
+         (b    (%jepa-flatten-tokens z2))
+         (n    (a 'size 0))
+         (d    (a 'size 1))
+         (dev  (a 'device))
+         (dt   (a 'dtype))
+         (a-c  (a 'sub (a 'mean 0 #t)))
+         (b-c  (b 'sub (b 'mean 0 #t)))
+         (a-sd ((((a-c 'mul a-c) 'mean 0 #t) 'add eps) 'sqrt))
+         (b-sd ((((b-c 'mul b-c) 'mean 0 #t) 'add eps) 'sqrt))
+         (an   (a-c 'div a-sd))
+         (bn   (b-c 'div b-sd))
+         (C    (((an 'transpose 0 1) 'matmul bn) 'div (exact->inexact (max 1 n))))
+         (eye  ((tensor-eye d 'device dev) 'to dt))
+         (mask ((eye 'neg) 'add 1.0))
+         (diag-err ((C 'sub eye) 'mul eye))
+         (off-err  (C 'mul mask))
+         (on-loss  ((diag-err 'mul diag-err) 'sum))
+         (off-loss ((off-err 'mul off-err) 'sum)))
+    ((on-loss 'add (off-loss 'mul loff)) 'div (exact->inexact d))))
+
+(define (uniformity-loss z . opts)
+  "Hyperspherical uniformity loss (Wang & Isola, 2020):
+  L_unif(z) = log E_{i != j}[ exp(-t * ||z_hat_i - z_hat_j||^2) ]
+encouraging L2-normalized embeddings to spread uniformly on the unit hypersphere.
+Options: `'t 2.0`, `'max-samples 256`, `'eps 1e-6`."
+  (let* ((cfg  (%nn-parse-opts opts '((t . 2.0) (max-samples . 256) (eps . 1e-6))))
+         (tval (dict-ref cfg 't 2.0))
+         (maxs (dict-ref cfg 'max-samples 256))
+         (eps  (dict-ref cfg 'eps 1e-6))
+         (zf0  (%jepa-flatten-tokens z))
+         (n0   (zf0 'size 0))
+         (zf   (if (> n0 maxs) (zf0 'slice 0 0 maxs) zf0))
+         (n    (zf 'size 0))
+         (dev  (zf 'device))
+         (dt   (zf 'dtype))
+         (nrm  ((((zf 'mul zf) 'sum 1 #t) 'add eps) 'sqrt))
+         (zn   (zf 'div nrm))
+         ;; Pairwise squared distance: 2 - 2 * zn @ zn^T
+         (gram (zn 'matmul (zn 'transpose 0 1)))
+         (sqd  ((gram 'mul -2.0) 'add 2.0))
+         (sqd+ (nn-relu sqd))
+         (ker  ((sqd+ 'mul (- tval)) 'exp))
+         (eye  ((tensor-eye n 'device dev) 'to dt))
+         (mask ((eye 'neg) 'add 1.0))
+         (denom (exact->inexact (max 1 (* n (- n 1)))))
+         (avg  (((ker 'mul mask) 'sum) 'div denom)))
+    ((avg 'add eps) 'log)))
+
+(define (straightening-loss z . opts)
+  "Temporal trajectory straightening regularizer (Henaff et al. / arXiv:2611.35007 baseline):
+Penalizes curvature between consecutive latent velocity vectors:
+  v_t = z_{t+1} - z_t,  R_straight = E[ 1 - cos(v_t, v_{t+1}) ]
+skipping near-stationary steps whose speed ||v_t|| < `min-step` (default 1e-3).
+Input `z`: [B, T, D] (or [T, D]) with T >= 3.
+Options: `'min-step 1e-3`, `'eps 1e-6`."
+  (let* ((cfg  (%nn-parse-opts opts '((min-step . 1e-3) (eps . 1e-6))))
+         (ms   (dict-ref cfg 'min-step 1e-3))
+         (eps  (dict-ref cfg 'eps 1e-6))
+         (dev  (z 'device))
+         (dt   (z 'dtype))
+         (z3   (if (= (z 'ndim) 2) (z 'unsqueeze 0) z))
+         (T    (z3 'size 1)))
+    (if (< T 3)
+        (tensor 0.0 'device dev 'dtype dt)
+        (let* ((v    ((z3 'slice 1 1 T) 'sub (z3 'slice 1 0 (- T 1))))     ;; [B, T-1, D]
+               (v0   (v 'slice 1 0 (- T 2)))                               ;; [B, T-2, D]
+               (v1   (v 'slice 1 1 (- T 1)))                               ;; [B, T-2, D]
+               (n0   ((((v0 'mul v0) 'sum 2) 'add eps) 'sqrt))             ;; [B, T-2]
+               (n1   ((((v1 'mul v1) 'sum 2) 'add eps) 'sqrt))             ;; [B, T-2]
+               (dot  ((v0 'mul v1) 'sum 2))
+               (cosv (dot 'div ((n0 'mul n1) 'add eps)))
+               (curv ((cosv 'neg) 'add 1.0))
+               (m0   ((> n0 ms) 'to dt))
+               (m1   ((> n1 ms) 'to dt))
+               (mask (m0 'mul m1))
+               (cnt  ((mask 'sum) 'add 1e-6)))
+          (((curv 'mul mask) 'sum) 'div cnt)))))
+
+(define (sparse-std-loss-dict z . opts)
+  "Sparsity + Per-Component Std-Hinge Regularizer for state or latent variables
+(Garrido, Nagarajan, Terver, Ballas, LeCun & Rabbat, arXiv:2601.05230):
+  L(z) = l1_weight * L_L1(z) + std_weight * L_std(z)
+         [+ mean_weight * mean_j(mu_j^2) + cov_weight * L_cov(z)]
+where:
+  - L_L1(z)  = mean(|z|)  (or mean_i ||z_i||_1 when `'l1-reduction` is `'sum-dim`)
+  - L_std(z) = mean_j max(0, gamma - std_batch(z_{:,j}))      (`'hinge 'hinge`, default)
+            or mean_j max(0, gamma - std_batch(z_{:,j}))^2    (`'hinge 'squared-hinge` | `'square`)
+Minimizing the L1 norm while enforcing per-component batch std >= gamma (default 1.0)
+drives sparse, informative state/latent vectors without dimensional collapse.
+
+Options:
+  'l1-weight    : weight on L1 sparsity penalty (default 1.0)
+  'std-weight   : weight on per-component std hinge loss (default 1.0)
+  'gamma        : minimum per-component batch std threshold (default 1.0)
+  'hinge        : `'hinge` (default) | `'squared-hinge` | `'square` | `'squared`
+  'l1-reduction : `'mean` (default) | `'sum-dim`
+  'mean-weight  : optional batch-mean centering weight `mean(mu_j^2)` (default 0.0)
+  'cov-weight   : optional off-diagonal covariance penalty weight (default 0.0)
+  'eps          : numerical epsilon inside sqrt (default 1e-4)
+
+Returns `#dict` with `'loss`, `'l1-loss`, `'std-loss`, `'mean-loss`, `'cov-loss`,
+`'min-std`, `'mean-std`, `'l1-weight`, `'std-weight`, `'gamma`, `'hinge`."
+  (let* ((cfg (%nn-parse-opts opts '((l1-weight    . 1.0)
+                                     (std-weight   . 1.0)
+                                     (gamma        . 1.0)
+                                     (hinge        . hinge)
+                                     (l1-reduction . mean)
+                                     (mean-weight  . 0.0)
+                                     (cov-weight   . 0.0)
+                                     (eps          . 1e-4))))
+         (l1-w   (exact->inexact (dict-ref cfg 'l1-weight 1.0)))
+         (std-w  (exact->inexact (dict-ref cfg 'std-weight 1.0)))
+         (gamma  (exact->inexact (dict-ref cfg 'gamma 1.0)))
+         (hkind  (dict-ref cfg 'hinge 'hinge))
+         (l1-red (dict-ref cfg 'l1-reduction 'mean))
+         (mu-w   (exact->inexact (dict-ref cfg 'mean-weight 0.0)))
+         (cov-w  (exact->inexact (dict-ref cfg 'cov-weight 0.0)))
+         (eps    (exact->inexact (dict-ref cfg 'eps 1e-4)))
+         (zf     (%jepa-flatten-tokens z))
+         (n      (zf 'size 0))
+         (dev    (zf 'device))
+         (dt     (zf 'dtype))
+         (z0     (tensor 0.0 'device dev 'dtype dt))
+         ;; L1 sparsity norm
+         (abs-z  (zf 'abs))
+         (l1-l   (if (eq? l1-red 'sum-dim) ((abs-z 'sum 1) 'mean) (abs-z 'mean)))
+         ;; Per-component batch standard deviation >= gamma via hinge or squared hinge
+         (mu     (zf 'mean 0 #t))
+         (zc     (zf 'sub mu))
+         (var    (((zc 'mul zc) 'sum 0) 'div (exact->inexact (max 1 (- n 1)))))
+         (sd     ((var 'add eps) 'sqrt))
+         (h      (nn-relu ((sd 'neg) 'add gamma)))
+         (sq?    (and (memq hkind '(squared-hinge square squared)) #t))
+         (std-l  (if sq? ((h 'mul h) 'mean) (h 'mean)))
+         ;; Optional VCM-style mean centering & covariance decorrelation
+         (mu-l   (if (> mu-w 0.0) ((mu 'mul mu) 'mean) z0))
+         (cov-l  (if (> cov-w 0.0) (vicreg-covariance-loss zf) z0))
+         (tot0   ((if (> l1-w 0.0)  (l1-l 'mul l1-w)   z0)
+                  'add
+                  (if (> std-w 0.0) (std-l 'mul std-w) z0)))
+         (tot1   (if (> mu-w 0.0)  (tot0 'add (mu-l 'mul mu-w))   tot0))
+         (tot    (if (> cov-w 0.0) (tot1 'add (cov-l 'mul cov-w)) tot1))
+         (d      (make-dict)))
+    (dict-set! d 'loss       tot)
+    (dict-set! d 'l1-loss    l1-l)
+    (dict-set! d 'std-loss   std-l)
+    (dict-set! d 'mean-loss  mu-l)
+    (dict-set! d 'cov-loss   cov-l)
+    (dict-set! d 'min-std    (no-grad ((sd 'min) 'item)))
+    (dict-set! d 'mean-std   (no-grad ((sd 'mean) 'item)))
+    (dict-set! d 'l1-weight  l1-w)
+    (dict-set! d 'std-weight std-w)
+    (dict-set! d 'gamma      gamma)
+    (dict-set! d 'hinge      (if sq? 'squared-hinge 'hinge))
+    d))
+
+(define (sparse-std-loss z . opts)
+  "Scalar Sparsity + Std-Hinge Regularizer (arXiv:2601.05230):
+minimizes L1 norm of `z` while keeping each component's batch std >= `gamma` (default 1.0)
+via `'hinge` (`'hinge` or `'squared-hinge`). See `sparse-std-loss-dict` for all options."
+  (dict-ref (apply sparse-std-loss-dict z opts) 'loss))
+
+(define (compute-jepa-regularizer kind z . opts)
+  "Unified anti-collapse regularizer dispatcher.
+`kind` is one of:
+  - `'svreg`      : Sliced Variance Regularization (arXiv:2611.35007 Eq. 1)
+  - `'slow-svreg` : SVReg + variance-normalized Slow Channels (arXiv:2611.35007 Eq. 1+2)
+  - `'sparse-std` : L1 Sparsity + Per-Component Std Hinge/Squared-Hinge (arXiv:2601.05230, alias `'sparse-l1`)
+  - `'vicreg`     : VICReg variance + covariance
+  - `'sigreg`     : Sketched Isotropic Gaussian Regularizer (LeJEPA)
+  - `'barlow`     : Barlow Twins self-correlation decorrelation
+  - `'uniformity` : Hyperspherical uniformity loss
+  - `'none`       : zero tensor (no explicit regularizer; rely on stop-grad/EMA)
+Returns a `#dict` with `'loss` (weighted total regularizer) and component keys."
+  (let* ((cfg (%nn-parse-opts opts '((weight        . 1.0)
+                                     (svreg-weight  . #f)
+                                     (slow-weight   . auto)
+                                     (num-slices    . 256)
+                                     (gamma         . 1.0)
+                                     (slow-fraction . 0.125)
+                                     (slow-dim      . #f)
+                                     (var-weight    . 1.0)
+                                     (cov-weight    . 0.04)
+                                     (l1-weight     . 1.0)
+                                     (std-weight    . 1.0)
+                                     (hinge         . hinge)
+                                     (l1-reduction  . mean)
+                                     (mean-weight   . 0.0)
+                                     (sparse-cov-weight . 0.0)
+                                     (sigreg-slices . 16)
+                                     (lambda-off    . 0.005)
+                                     (uniformity-t  . 2.0)
+                                     (eps           . 1e-4))))
+         (w   (dict-ref cfg 'weight 1.0))
+         (dev (z 'device))
+         (dt  (z 'dtype))
+         (z0  (tensor 0.0 'device dev 'dtype dt))
+         (d   (make-dict)))
+    (dict-set! d 'kind kind)
+    (dict-set! d 'svreg-loss  z0)
+    (dict-set! d 'slow-loss   z0)
+    (dict-set! d 'l1-loss     z0)
+    (dict-set! d 'std-loss    z0)
+    (dict-set! d 'var-loss    z0)
+    (dict-set! d 'cov-loss    z0)
+    (dict-set! d 'sigreg-loss z0)
+    (cond
+      ((or (eq? kind 'none) (not kind))
+       (dict-set! d 'loss z0)
+       d)
+      ((or (eq? kind 'sparse-std) (eq? kind 'sparse-l1))
+       (let* ((sd (sparse-std-loss-dict z
+                    'l1-weight    (dict-ref cfg 'l1-weight 1.0)
+                    'std-weight   (dict-ref cfg 'std-weight 1.0)
+                    'gamma        (dict-ref cfg 'gamma 1.0)
+                    'hinge        (dict-ref cfg 'hinge 'hinge)
+                    'l1-reduction (dict-ref cfg 'l1-reduction 'mean)
+                    'mean-weight  (dict-ref cfg 'mean-weight 0.0)
+                    'cov-weight   (dict-ref cfg 'sparse-cov-weight 0.0)
+                    'eps          (dict-ref cfg 'eps 1e-4))))
+         (dict-set! d 'l1-loss  (dict-ref sd 'l1-loss))
+         (dict-set! d 'std-loss (dict-ref sd 'std-loss))
+         (dict-set! d 'cov-loss (dict-ref sd 'cov-loss))
+         (dict-set! d 'loss     ((dict-ref sd 'loss) 'mul w))
+         d))
+      ((eq? kind 'svreg)
+       (let* ((lam (or (dict-ref cfg 'svreg-weight #f) w))
+              (sv  (svreg-loss z 'num-slices (dict-ref cfg 'num-slices 256)
+                                 'gamma      (dict-ref cfg 'gamma 1.0)
+                                 'eps        (dict-ref cfg 'eps 1e-4))))
+         (dict-set! d 'svreg-loss sv)
+         (dict-set! d 'loss (sv 'mul lam))
+         d))
+      ((eq? kind 'slow-svreg)
+       (let* ((lam (or (dict-ref cfg 'svreg-weight #f) w))
+              (sd  (slow-svreg-loss-dict z
+                     'svreg-weight  lam
+                     'slow-weight   (dict-ref cfg 'slow-weight 'auto)
+                     'num-slices    (dict-ref cfg 'num-slices 256)
+                     'gamma         (dict-ref cfg 'gamma 1.0)
+                     'slow-fraction (dict-ref cfg 'slow-fraction 0.125)
+                     'slow-dim      (dict-ref cfg 'slow-dim #f)
+                     'eps           (dict-ref cfg 'eps 1e-4))))
+         (dict-set! d 'svreg-loss (dict-ref sd 'svreg-loss))
+         (dict-set! d 'slow-loss  (dict-ref sd 'slow-loss))
+         (dict-set! d 'loss       (dict-ref sd 'loss))
+         d))
+      ((eq? kind 'vicreg)
+       (let* ((vw (dict-ref cfg 'var-weight 1.0))
+              (cw (dict-ref cfg 'cov-weight 0.04))
+              (gm (dict-ref cfg 'gamma 1.0))
+              (vl (vicreg-variance-loss z gm))
+              (cl (vicreg-covariance-loss z))
+              (tot (((vl 'mul vw) 'add (cl 'mul cw)) 'mul w)))
+         (dict-set! d 'var-loss vl)
+         (dict-set! d 'cov-loss cl)
+         (dict-set! d 'loss tot)
+         d))
+      ((eq? kind 'sigreg)
+       (let* ((sg (sigreg-loss z (dict-ref cfg 'sigreg-slices 16))))
+         (dict-set! d 'sigreg-loss sg)
+         (dict-set! d 'loss (sg 'mul w))
+         d))
+      ((eq? kind 'barlow)
+       (let ((bt (barlow-twins-loss z z 'lambda-off (dict-ref cfg 'lambda-off 0.005))))
+         (dict-set! d 'loss (bt 'mul w))
+         d))
+      ((eq? kind 'uniformity)
+       (let ((ul (uniformity-loss z 't (dict-ref cfg 'uniformity-t 2.0))))
+         (dict-set! d 'loss (ul 'mul w))
+         d))
+      (else
+       (error "compute-jepa-regularizer: unknown regularizer kind" kind)))))

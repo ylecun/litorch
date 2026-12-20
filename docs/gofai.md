@@ -109,7 +109,7 @@ Supports multiple `is-a` inheritance, default slots, slot overrides, and procedu
 ## Demo & Tests
 
 ```bash
-./litorch examples/gofai/gofai_demo.scm
+./litorch examples/algorithms/gofai_demo.scm
 ./litorch tests/test_gofai.scm
 ```
 

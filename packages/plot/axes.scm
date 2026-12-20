@@ -103,7 +103,8 @@
     (elev-3d 28.0)
     (azim-3d -55.0)
     (last-rect #f)      ; `(px py pw ph x0 x1 y0 y1)` recorded during `render!` for mouse hit-testing
-    (init-view #f))     ; snapshot `(xlim ylim xscale yscale elev azim)` captured before interactive pan/zoom
+    (init-view #f)      ; snapshot `(xlim ylim xscale yscale elev azim)` captured before interactive pan/zoom
+    (aspect-mode 'auto)) ; `'auto | 'equal | numeric y/x ratio
 
   (constructor ()
     (setq artists '() color-idx 0))
@@ -127,7 +128,7 @@
           xlim-user #f ylim-user #f xscale 'linear yscale 'linear
           xticks-user #f xtick-labels #f yticks-user #f ytick-labels #f
           show-grid? 'auto show-legend? #f cbar-spec #f last-mappable #f
-          is-pie? #f is-3d? #f last-rect #f init-view #f)
+          is-pie? #f is-3d? #f last-rect #f init-view #f aspect-mode 'auto)
     self)
 
   ;; ==================== Labels, Limits, Scales, Ticks, Grid, Legend, Colorbar ====================
@@ -331,6 +332,10 @@
   (method (set-ylim! lo hi) (setq ylim-user (cons (* 1.0 lo) (* 1.0 hi))) self)
   (method (set-xscale! sc) (setq xscale (if (string? sc) (string->symbol sc) sc)) self)
   (method (set-yscale! sc) (setq yscale (if (string? sc) (string->symbol sc) sc)) self)
+  (method (set-aspect! mode)
+    "Set 2D plot box aspect ratio (`'equal`, `'auto`, or positive numeric `y/x` ratio)."
+    (setq aspect-mode (if (string? mode) (string->symbol mode) mode))
+    self)
   (method (set-xticks! vals . rest)
     (setq xticks-user (%plt-to-list vals)
           xtick-labels (if (pair? rest) (car rest) #f))
@@ -1076,10 +1081,10 @@ Options: `'cmap 'viridis`, `'annot? #t`, `'xticklabels`, `'yticklabels`, `'vmin`
                          ((or (> (string-length title-str) 0) long-y?)  34.0)
                          (else 18.0)))
               (mb  (if (> (string-length xlabel-str) 0) 48.0 34.0))
-              (px  (+ bx ml))
-              (py  (+ by mt))
-              (pw  (max 40.0 (- bw ml mr)))
-              (ph  (max 40.0 (- bh mt mb)))
+              (px0 (+ bx ml))
+              (py0 (+ by mt))
+              (pw0 (max 40.0 (- bw ml mr)))
+              (ph0 (max 40.0 (- bh mt mb)))
               (lims (self '%compute-limits))
               (x0  (list-ref lims 0)) (x1 (list-ref lims 1))
               (y0  (list-ref lims 2)) (y1 (list-ref lims 3))
@@ -1087,6 +1092,24 @@ Options: `'cmap 'viridis`, `'annot? #t`, `'xticklabels`, `'yticklabels`, `'vmin`
               (lx1 (if (eq? xscale 'log) (log (max 1e-30 x1)) x1))
               (ly0 (if (eq? yscale 'log) (log (max 1e-30 y0)) y0))
               (ly1 (if (eq? yscale 'log) (log (max 1e-30 y1)) y1))
+              ;; Enforce `'equal` or numeric aspect ratio by shrinking & centering the plot box
+              (ar  (cond ((eq? aspect-mode 'equal) 1.0)
+                         ((and (number? aspect-mode) (> aspect-mode 0.0)) (* 1.0 aspect-mode))
+                         (else #f)))
+              (box (if ar
+                       (let* ((dx     (max 1e-12 (- lx1 lx0)))
+                              (dy     (max 1e-12 (- ly1 ly0)))
+                              (target (/ dx (* dy ar))))
+                         (if (> (/ pw0 ph0) target)
+                             (let ((nw (* ph0 target)))
+                               (list (+ px0 (* 0.5 (- pw0 nw))) py0 nw ph0))
+                             (let ((nh (/ pw0 target)))
+                               (list px0 (+ py0 (* 0.5 (- ph0 nh))) pw0 nh))))
+                       (list px0 py0 pw0 ph0)))
+              (px  (list-ref box 0))
+              (py  (list-ref box 1))
+              (pw  (list-ref box 2))
+              (ph  (list-ref box 3))
               (fg  (dict-ref style 'fg))
               (ax-bg (dict-ref style 'ax-bg))
               (grid-c (dict-ref style 'grid-col))

@@ -20,6 +20,19 @@ LiTorch implements a Scheme-family Lisp with strict lexical scoping, first-class
 | Vectors | `#(1 2 3)` | Mutable contiguous array |
 | Quote shorthands | `'x`, `` `x ``, `,x`, `,@xs` | Expands to `quote`, `quasiquote`, `unquote`, `unquote-splicing` |
 
+### Symbol Naming Conventions
+
+LiTorch follows standard Scheme / Common Lisp identifier conventions — and actively enforces `%` and `__` privacy in its module & help systems:
+
+| Pattern | Meaning | Examples |
+|---|---|---|
+| `%name` | **Private / internal helper** or low-level runtime primitive (Lisp equivalent of Python's `_name`). Automatically hidden from `module-exports`, `module-dir`, `(help mod)`, and `:p mod`, though still callable directly for debugging. | `%hub-find-cached`, `%nn-parse-opts`, `%raw-load`, `%compile-context` |
+| `__name__` | **Module metadata / dunder** (also hidden from `module-exports`, `module-dir`, and `(help mod)`). | `__doc__`, `__exports__` |
+| `name?` | **Boolean predicate** returning `#t` or `#f`. | `tensor?`, `null?`, `module?`, `torch-loaded?` |
+| `name!` | **Mutating / side-effecting** operation (modifies state or a tensor in place). | `set!`, `dict-set!`, `tensor-add!`, `optim-step!` |
+| `a->b` | **Type / representation conversion**. | `tensor->list`, `symbol->string`, `string->number` |
+| `*name*` | **Dynamic / global configuration variable** ("earmuffs"). | `*load-path*`, `*args*`, `*dwim-model*`, `*native-cache-dir*` |
+
 ---
 
 ## 2. Data Types

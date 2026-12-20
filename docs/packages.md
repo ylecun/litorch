@@ -76,7 +76,7 @@ my-pkg/
 (export dot norm)                               ; optional explicit export list (`__all__`)
 ```
 
-Nested `(load "subfile.scm")` calls inside a package automatically evaluate into that package's isolated module environment rather than leaking into global scope. See [packages/vecmath/](../packages/vecmath/) for a complete working example.
+Nested `(load "subfile.scm")` calls inside a package automatically evaluate into that package's isolated module environment rather than leaking into global scope. When `(export ...)` is omitted, `module-exports`, `module-dir`, `(help mod)`, and `:p mod` automatically treat all top-level bindings as public **except** names starting with `%` (the Lisp convention for private/internal helpers, analogous to Python's `_helper`) or `__` (module metadata like `__doc__` and `__exports__`). Those private bindings remain ordinary symbols accessible directly when debugging. See [packages/vecmath/](../packages/vecmath/) for a complete working example.
 
 ---
 

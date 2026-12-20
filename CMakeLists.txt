@@ -74,3 +74,14 @@ if(APPLE)
     target_link_options(cpp_ext_sample PRIVATE -undefined dynamic_lookup)
 endif()
 target_link_libraries(cpp_ext_sample PRIVATE "${TORCH_LIBRARIES}")
+
+add_library(litorch_os SHARED src/os_ext.cpp)
+target_include_directories(litorch_os PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_options(litorch_os PRIVATE -Wall -Wextra -Wno-unused-parameter)
+if(APPLE)
+    target_link_options(litorch_os PRIVATE -undefined dynamic_lookup)
+endif()
+target_link_libraries(litorch_os PRIVATE pthread)

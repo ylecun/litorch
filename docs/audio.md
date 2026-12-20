@@ -93,9 +93,9 @@ Load it with:
 ```
 
 ## Included Interactive Example
-See [examples/audio/audio_demo.scm](../examples/audio/audio_demo.scm) for an end-to-end audio & speech DSP showcase with a live Qt 6 Time-Domain CQT scalogram, LPC-18 formant envelope plot, Real Cepstrum pitch plot, TD-PSOLA & Phase Vocoder pitch shifting, and one-click Play buttons:
+See [examples/music-audio/audio_demo.scm](../examples/music-audio/audio_demo.scm) for an end-to-end audio & speech DSP showcase with a live Qt 6 Time-Domain CQT scalogram, LPC-18 formant envelope plot, Real Cepstrum pitch plot, TD-PSOLA & Phase Vocoder pitch shifting, and one-click Play buttons:
 ```bash
-./litorch examples/audio/audio_demo.scm
+./litorch examples/music-audio/audio_demo.scm
 ```
 
 <!-- doc-nav -->

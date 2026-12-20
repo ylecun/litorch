@@ -17,10 +17,9 @@
 ;;                     TransformerBlock, TransformerEncoderBlock
 ;;   tokenizer.scm   — Tokenizer, CharTokenizer, WordTokenizer
 ;;   models.scm      — LeNet5, ResBlock2d, GPT (GPT2)
-;;   ebm.scm         — EBM, LatentEBM, JointEmbeddingEBM, and canonical energy losses
-;;   jepa.scm        — CTP-JEPA hierarchy (JEPAEncoder, MLPEncoder, Conv2DEncoder, PatchViTEncoder,
-;;                     CausalPredictor, CausalTransformer/GRU/ConvPredictor, CTPJEPA,
-;;                     ActionConditionedCTPJepa, LatentCTPJepa, HierarchicalCTPJepa, VICReg/SIGReg)
+;;   cost.scm        — Cost (< Module, input-specs), MSECost, L1Cost, SmoothL1Cost, CosineCost,
+;;                     CrossEntropyCost, DiscreteCost, CompositeCost & Constraints safety guardrails
+;;   ebm.scm         — EBM (< Cost + inference-by-search), Inferencers (GD/Adam/LBFGS/CG/CEM/Nevergrad/ALM), EBMLoss
 ;;   memory.scm      — Differentiable Key-Value Associative Memory (`AssociativeMemory`, `KeyValueMemory`,
 ;;                     configurable similarity & normalization, optional FAISS top-m retrieval)
 ;;   train.scm       — DataLoader, Trainer, CosineLRScheduler, clip-grad-norm!,
@@ -34,8 +33,8 @@
 (load "lib/nnlib/attention.scm")
 (load "lib/nnlib/tokenizer.scm")
 (load "lib/nnlib/models.scm")
+(load "lib/nnlib/cost.scm")
 (load "lib/nnlib/ebm.scm")
-(load "lib/nnlib/jepa.scm")
 (load "lib/nnlib/memory.scm")
 (load "lib/nnlib/hub.scm")
 (load "lib/nnlib/train.scm")

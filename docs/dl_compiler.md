@@ -8,7 +8,7 @@ Because LiTorch is **homoiconic** (`code == AST data`), has built-in algebraic p
 
 Run the live end-to-end showcase:
 ```bash
-./litorch examples/dl_opt/homoiconic_dl_compiler_demo.scm
+./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm
 ```
 
 For the broader architectural picture — with runnable examples of differentiable program synthesis, CEGIS verification-in-the-loop with Z3, self-modifying computation graphs, and hybrid symbolic–numeric AD — see **[Why Homoiconicity + Autograd? Superpowers Unlocked](homoiconicity_autograd.md)**.

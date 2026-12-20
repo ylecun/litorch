@@ -38,13 +38,13 @@ Every audio sample $t$ is conditioned on four explicit musical control streams:
 ### Quick Start
 ```bash
 # Train multi-timbre NeuralSynth on XPU/CPU & render bebop showcase + timbre morph WAV
-./litorch examples/neural_synth/neural_synth_demo.scm --steps 150 --play
+./litorch examples/music-audio/neural_synth_demo.scm --steps 150 --play
 
 # Fine-tune directly on a real solo instrument WAV recording
-./litorch examples/neural_synth/neural_synth_demo.scm --train-wav my_sax.wav --steps 200 --play
+./litorch examples/music-audio/neural_synth_demo.scm --train-wav my_sax.wav --steps 200 --play
 
 # Play the trained NeuralSynth live from a USB MIDI keyboard (PipeWire/ALSA)
-./litorch examples/neural_synth/neural_synth_demo.scm --load checkpoints/neural_synth --midi
+./litorch examples/music-audio/neural_synth_demo.scm --load checkpoints/neural_synth --midi
 ```
 
 ---
@@ -78,10 +78,10 @@ python3 scripts/extract_jazz_pianoroll.py path/to/bebop_collection/ -o data/jazz
 ```bash
 # Train both models (loading any .jazzroll.scm files in data/jazz/ + built-in standards),
 # compose a new chorus over Confirmation, and render through NeuralSynth!
-./litorch examples/jazz_composer/jazz_composer_demo.scm --standard "Confirmation" --play
+./litorch examples/music-audio/jazz_composer_demo.scm --standard "Confirmation" --play
 
 # Compose over Giant Steps with Muted Trumpet solo
-./litorch examples/jazz_composer/jazz_composer_demo.scm --standard "Giant Steps" --solo-inst trumpet --play
+./litorch examples/music-audio/jazz_composer_demo.scm --standard "Giant Steps" --solo-inst trumpet --play
 ```
 
 ---
@@ -145,10 +145,10 @@ python3 scripts/build_jazz_chords_dataset.py --raw-dir data/jazz_chords_raw/Song
 ### Quick Start CLI
 ```bash
 # Train a Causal Transformer (`JazzChordPredictor`) on 2,614 jazz standards with 12-key augmentation
-./litorch examples/jazz_chords/jazz_chords_demo.scm --steps 250
+./litorch examples/music-audio/jazz_chords_demo.scm --steps 250
 
 # Train in key-invariant (Roman-numeral / transposed-to-C) mode
-./litorch examples/jazz_chords/jazz_chords_demo.scm --mode relative --steps 250
+./litorch examples/music-audio/jazz_chords_demo.scm --mode relative --steps 250
 ```
 
 <!-- doc-nav -->

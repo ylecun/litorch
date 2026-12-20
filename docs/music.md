@@ -54,10 +54,10 @@ On modern Linux desktops (running **PipeWire** + WirePlumber), targeting **ALSA 
 ---
 
 ## Example
-Run the included polyphonic synth + MIDI demo ([examples/music/music_synth_demo.scm](../examples/music/music_synth_demo.scm)):
+Run the included polyphonic synth + MIDI demo ([examples/music-audio/music_synth_demo.scm](../examples/music-audio/music_synth_demo.scm)):
 ```bash
-./litorch examples/music/music_synth_demo.scm            # plays Am7 -> Dm7 -> G7 -> Cmaj7 via PipeWire/ALSA & MIDI
-./litorch examples/music/music_synth_demo.scm --midi-in  # play live from any USB MIDI keyboard (patch in qpwgraph/aconnect)
+./litorch examples/music-audio/music_synth_demo.scm            # plays Am7 -> Dm7 -> G7 -> Cmaj7 via PipeWire/ALSA & MIDI
+./litorch examples/music-audio/music_synth_demo.scm --midi-in  # play live from any USB MIDI keyboard (patch in qpwgraph/aconnect)
 ```
 
 <!-- doc-nav -->

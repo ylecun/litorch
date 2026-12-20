@@ -10,7 +10,7 @@
 
 Run the multi-panel Matplotlib-style gallery demo:
 ```bash
-./litorch examples/plot/plot_gallery_demo.scm
+./litorch examples/gui-plotting/plot_gallery_demo.scm
 ```
 
 ---
@@ -123,7 +123,7 @@ Or build an interactive parameter explorer in a single call with **`plt.interact
 
 Run the interactive 2D + 3D studio demo:
 ```bash
-./litorch examples/plot/plot_interactive_demo.scm
+./litorch examples/gui-plotting/plot_interactive_demo.scm
 ```
 
 ---

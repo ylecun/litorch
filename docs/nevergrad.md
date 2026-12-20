@@ -8,7 +8,7 @@
 
 Run the visual multi-optimizer benchmark & hyperparameter tuning showcase:
 ```bash
-./litorch examples/algorithms/nevergrad_demo.scm
+./litorch examples/applied-math/nevergrad_demo.scm
 ```
 
 ---

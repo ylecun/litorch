@@ -9,8 +9,8 @@
 
 Run the terminal or interactive animated Qt 6 GUI showcase:
 ```bash
-./litorch examples/pde/pde_demo.scm       # terminal benchmark showcase
-./litorch examples/pde/pde_gui_demo.scm   # interactive Qt 6 animated PDE Studio (7 PDEs!)
+./litorch examples/applied-math/pde_demo.scm       # terminal benchmark showcase
+./litorch examples/applied-math/pde_gui_demo.scm   # interactive Qt 6 animated PDE Studio (7 PDEs!)
 ```
 
 ---

@@ -1,0 +1,297 @@
+;; tests/test_fixedpoint.scm — Comprehensive Test Suite for `packages/fixedpoint`
+;;
+;; Verifies forward equilibrium solvers, exact O(1)-memory Almeida-Pineda-LeCun / Amos
+;; implicit differentiation (against BPTT & finite differences!), AlmeidaPinedaRNN,
+;; DEQLayer, MonotoneDEQ, non-conservative AttractorMemory, Amos ImplicitOptLayer
+;; (box/simplex/unconstrained QP), and the EnergyFixedPoint EBM bridge.
+
+(import "nnlib" as 'nn)
+(import "fixedpoint" as 'fp)
+
+(define (assert cond msg)
+  (when (not cond)
+    (error (string-append "AssertionError: " msg))))
+
+(define (assert-close a b tol msg)
+  (let ((d (abs (- a b))))
+    (when (> d tol)
+      (error (format "AssertionError: ~a (got ~a, expected ~a, diff ~a > ~a)" msg a b d tol)))))
+
+(define (max-abs-diff t1 t2)
+  ((((t1 'sub t2) 'abs) 'max) 'item))
+
+(define (repeat n fn)
+  (let loop ((i 0))
+    (when (< i n) (fn i) (loop (+ i 1)))))
+
+(torch-manual-seed! 42)
+(println "=== Running test_fixedpoint.scm ===")
+
+;; ----------------------------------------------------------------------------
+;; 1. Forward Fixed-Point Solvers (Picard, Anderson, Broyden, ODE)
+;; ----------------------------------------------------------------------------
+(let* ((W  (tensor '(( 0.35 -0.25  0.10  0.05)
+                     ( 0.20  0.30 -0.18  0.12)
+                     (-0.12  0.22  0.28 -0.15)
+                     ( 0.08 -0.10  0.18  0.32))))
+       (b  (tensor '((0.3 -0.4 0.5 -0.2)
+                     (-0.5 0.2 -0.3 0.4))))
+       (f  (lambda (z) (tensor-tanh ((z 'matmul (W 'transpose 0 1)) 'add b))))
+       (z0 (tensor-zeros '(2 4)))
+       (r-pic (fp.fp-solve-picard   f z0 'max-iter 80 'tol 1e-6))
+       (r-and (fp.fp-solve-anderson f z0 'max-iter 40 'tol 1e-6 'm 5))
+       (r-bro (fp.fp-solve-broyden  f z0 'max-iter 40 'tol 1e-6))
+       (r-ode (fp.fp-solve-ode (lambda (z) ((f z) 'sub z)) z0 'max-iter 120 'dt 0.3 'tol 1e-5 'method 'rk4)))
+  (assert (dict-ref r-pic 'converged?) "Picard converged")
+  (assert (dict-ref r-and 'converged?) "Anderson converged")
+  (assert (dict-ref r-bro 'converged?) "Broyden converged")
+  (assert (dict-ref r-ode 'converged?) "ODE RK4 converged")
+  (assert (< (max-abs-diff (dict-ref r-and 'z) (dict-ref r-pic 'z)) 1e-4) "Anderson matches Picard fixed point")
+  (assert (< (max-abs-diff (dict-ref r-bro 'z) (dict-ref r-pic 'z)) 1e-4) "Broyden matches Picard fixed point")
+  (assert (< (max-abs-diff (dict-ref r-ode 'z) (dict-ref r-pic 'z)) 2e-4) "ODE RK4 matches Picard fixed point")
+  (assert (<= (dict-ref r-and 'iters) (dict-ref r-pic 'iters)) "Anderson <= Picard iterations"))
+(println "  [PASS] 1. Forward Solvers (Picard, Anderson, Broyden, ODE RK4)")
+
+;; ----------------------------------------------------------------------------
+;; 2. Exact O(1)-Memory Implicit Gradient Verification vs 80-step BPTT & Finite Diff
+;; ----------------------------------------------------------------------------
+(let* ((rnn (fp.AlmeidaPinedaRNN 3 5 'act 'tanh 'init-scale 0.45 'tol 1e-6))
+       (x   (((tensor-randn '(4 3)) 'detach) 'requires-grad! #t))
+       (tgt (tensor-randn '(4 5)))
+       (W   (field (field rnn 'W-rec) 'weight))
+       (U   (field (field rnn 'W-in)  'weight))
+       (b   (field rnn 'bias))
+       ;; Reference gradient via explicit 80-step BPTT (unrolling the whole trajectory!)
+       (ref-grads
+         (begin
+           (for-each (lambda (p) (p 'zero-grad!)) (list W U b x))
+           (let loop ((k 0) (z (tensor-zeros '(4 5))))
+             (if (>= k 80)
+                 (let ((loss (((z 'sub tgt) 'mul (z 'sub tgt)) 'mean)))
+                   (loss 'backward!)
+                   (list ((W 'grad) 'clone) ((U 'grad) 'clone) ((b 'grad) 'clone) ((x 'grad) 'clone)))
+                 (loop (+ k 1) (rnn 'step-fn z x)))))))
+  ;; Verify ALL 5 exact O(1)-memory adjoint solvers match 80-step BPTT to < 5e-4!
+  (for-each
+    (lambda (solver)
+      (for-each (lambda (p) (p 'zero-grad!)) (list W U b x))
+      (let* ((zs   (rnn 'forward x 'fwd-solver 'anderson 'bwd-solver solver 'tol 1e-6))
+             (loss (((zs 'sub tgt) 'mul (zs 'sub tgt)) 'mean)))
+        (loss 'backward!)
+        (assert (< (max-abs-diff (W 'grad) (list-ref ref-grads 0)) 5e-4)
+                (format "~a dL/dW matches 80-step BPTT" solver))
+        (assert (< (max-abs-diff (U 'grad) (list-ref ref-grads 1)) 5e-4)
+                (format "~a dL/dU matches 80-step BPTT" solver))
+        (assert (< (max-abs-diff (b 'grad) (list-ref ref-grads 2)) 5e-4)
+                (format "~a dL/db matches 80-step BPTT" solver))
+        (assert (< (max-abs-diff (x 'grad) (list-ref ref-grads 3)) 5e-4)
+                (format "~a dL/dx matches 80-step BPTT" solver))))
+    '(rbp anderson gmres bicgstab exact))
+  ;; Verify JFB & Phantom Gradient produce valid descent directions (positive cosine with exact grad)
+  (for-each
+    (lambda (solver)
+      (for-each (lambda (p) (p 'zero-grad!)) (list W U b x))
+      (let* ((zs   (rnn 'forward x 'bwd-solver solver))
+             (loss (((zs 'sub tgt) 'mul (zs 'sub tgt)) 'mean)))
+        (loss 'backward!)
+        (let ((dot ((((W 'grad) 'mul (list-ref ref-grads 0)) 'sum) 'item)))
+          (assert (> dot 0.0) (format "~a dL/dW aligns with true descent direction" solver)))))
+    '(jfb phantom)))
+(println "  [PASS] 2. Exact O(1)-Memory Implicit Gradients (RBP/Anderson/GMRES/BiCGSTAB/Exact == BPTT)")
+
+;; ----------------------------------------------------------------------------
+;; 3. AlmeidaPinedaRNN Training via Classic RBP (Non-Linear XOR + Upstream Composition)
+;; ----------------------------------------------------------------------------
+(let* ((net (nn.Sequential
+              (nn.Linear 2 8)
+              (nn.Tanh)
+              (fp.AlmeidaPinedaRNN 8 12 'out-dim 1 'act 'tanh 'bwd-solver 'rbp 'tol 1e-5)))
+       (X   (tensor '((-1.0 -1.0) (-1.0 1.0) (1.0 -1.0) (1.0 1.0))))
+       (Y   (tensor '((-1.0) (1.0) (1.0) (-1.0))))
+       (opt (optim-adam (net 'parameters) 0.03))
+       (l0  #f)
+       (lf  #f))
+  (repeat 90 (lambda (i)
+    (opt 'zero-grad!)
+    (let* ((pred (net X))
+           (loss (((pred 'sub Y) 'mul (pred 'sub Y)) 'mean)))
+      (when (= i 0) (set! l0 (loss 'item)))
+      (loss 'backward!)
+      (opt 'step!)
+      (set! lf (loss 'item)))))
+  (assert (< lf (* 0.05 l0)) (format "AlmeidaPinedaRNN RBP XOR converged (l0=~a lf=~a)" l0 lf)))
+(println "  [PASS] 3. AlmeidaPinedaRNN Training via RBP inside Sequential (XOR converged)")
+
+;; ----------------------------------------------------------------------------
+;; 4. DEQLayer + Jacobian Frobenius Regularization + Spectral Radius
+;; ----------------------------------------------------------------------------
+(let* ((deq (fp.DEQLayer 8 'in-dim 4 'hidden 16 'fwd-solver 'anderson 'bwd-solver 'anderson 'tol 1e-5))
+       (X   (tensor-randn '(16 4)))
+       (Y   ((tensor-sin (X 'matmul (tensor-randn '(4 8)))) 'mul 0.5))
+       (opt (optim-adam (deq 'parameters) 0.02))
+       (l0  #f)
+       (lf  #f))
+  (repeat 60 (lambda (i)
+    (opt 'zero-grad!)
+    (let* ((z*   (deq X))
+           (mse  (((z* 'sub Y) 'mul (z* 'sub Y)) 'mean))
+           (jreg (deq 'jacobian-reg z* X 'n-proj 1))
+           (loss (mse 'add (jreg 'mul 0.02))))
+      (when (= i 0) (set! l0 (mse 'item)))
+      (loss 'backward!)
+      (opt 'step!)
+      (set! lf (mse 'item)))))
+  (let ((rho (deq 'spectral-radius (deq X) X 'iters 15)))
+    (assert (< lf (* 0.25 l0)) (format "DEQLayer training reduced MSE (l0=~a lf=~a)" l0 lf))
+    (assert (< rho 1.2) (format "DEQLayer spectral radius well-behaved (~a)" rho))))
+(println "  [PASS] 4. DEQLayer + Jacobian Frobenius Regularization + Spectral Radius")
+
+;; ----------------------------------------------------------------------------
+;; 5. MonotoneDEQ (Provably Unique Global Fixed Point, Non-Symmetric W != W^T)
+;; ----------------------------------------------------------------------------
+(let* ((mdeq (fp.MonotoneDEQ 4 8 'm 0.25 'alpha 0.5 'fwd-solver 'anderson 'bwd-solver 'anderson 'tol 1e-6))
+       (W    (mdeq 'weight-matrix))
+       (asym (max-abs-diff W (W 'transpose 0 1)))
+       (x    (tensor-randn '(6 4)))
+       (z-a  (dict-ref (mdeq 'solve x 'z0 (tensor-full '(6 8) -4.0)) 'z))
+       (z-b  (dict-ref (mdeq 'solve x 'z0 (tensor-full '(6 8)  4.0)) 'z))
+       (tgt  (nn-relu (tensor-randn '(6 8))))
+       (opt  (optim-adam (mdeq 'parameters) 0.03))
+       (l0   #f)
+       (lf   #f))
+  (assert (> asym 1e-3) "MonotoneDEQ weight matrix W is non-symmetric (not gradient of an energy)")
+  (assert (< (max-abs-diff z-a z-b) 1e-3)
+          "MonotoneDEQ converges to UNIQUE global fixed point from z0=-4 and z0=+4")
+  (repeat 60 (lambda (i)
+    (opt 'zero-grad!)
+    (let* ((zs   (mdeq x))
+           (loss (((zs 'sub tgt) 'mul (zs 'sub tgt)) 'mean)))
+      (when (= i 0) (set! l0 (loss 'item)))
+      (loss 'backward!)
+      (opt 'step!)
+      (set! lf (loss 'item)))))
+  (assert (< lf (* 0.35 l0)) (format "MonotoneDEQ implicit training reduced loss (l0=~a lf=~a)" l0 lf)))
+(println "  [PASS] 5. MonotoneDEQ (unique global attractor, non-symmetric W, implicit training)")
+
+;; ----------------------------------------------------------------------------
+;; 6. AttractorMemory & AttractorLoss (Non-Conservative Pattern Attractors)
+;; ----------------------------------------------------------------------------
+(let* ((mem      (fp.AttractorMemory 2 'hidden 48 'depth 2 'step-size 0.5 'bound 2.5
+                                     'fwd-solver 'picard 'bwd-solver 'anderson 'tol 1e-5))
+       (aloss    (fp.AttractorLoss mem 'noise-std 0.25 'fp-weight 2.0 'basin-weight 0.3
+                                       'jac-weight 0.6 'contraction-target 0.25))
+       (patterns (tensor '(( 1.0  1.0)
+                           (-1.0  1.0)
+                           (-1.0 -1.0)
+                           ( 1.0 -1.0))))
+       (opt      (optim-adam (aloss 'parameters) 0.01)))
+  (repeat 160 (lambda (_)
+    (opt 'zero-grad!)
+    (let ((l (aloss 'loss patterns)))
+      (l 'backward!)
+      (opt 'step!))))
+  (let* ((res-norm ((((mem 'residual patterns) 'abs) 'max) 'item))
+         (rho      (mem 'spectral-radius patterns 'iters 15))
+         (corrupt  (patterns 'add (tensor '(( 0.20 -0.18)
+                                            (-0.15  0.22)
+                                            ( 0.18  0.15)
+                                            (-0.20 -0.16)))))
+         (recalled (mem 'recall corrupt 'steps 80))
+         (rec-err  (max-abs-diff recalled patterns)))
+    (assert (< res-norm 0.08) (format "AttractorMemory fixed-point residual small (~a)" res-norm))
+    (assert (< rho 0.99)      (format "AttractorMemory local spectral radius < 1 (~a)" rho))
+    (assert (< rec-err 0.12)  (format "AttractorMemory recalled all 4 corrupted patterns (err=~a)" rec-err))))
+(println "  [PASS] 6. AttractorMemory + AttractorLoss (4 non-conservative stable attractors & recall)")
+
+;; ----------------------------------------------------------------------------
+;; 7. ImplicitOptLayer (Brandon Amos OptNet — Box & Simplex QP + Exact KKT Grad)
+;; ----------------------------------------------------------------------------
+;; 7a. Simplex QP: z* >= 0, sum(z*) = 1, and implicit dL/dq matches finite differences!
+(let* ((qp-s (fp.ImplicitOptLayer 4 'constraint 'simplex 'eps 0.25 'tol 1e-6))
+       (q    (((tensor '((-1.2 0.3 -0.5 0.1) (0.2 -0.9 0.4 -0.7))) 'detach) 'requires-grad! #t))
+       (z*   (qp-s q))
+       (sums (z* 'sum 1))
+       (w    (tensor '((1.0 -0.5 0.8 -0.2) (-0.3 0.7 -0.4 0.9)))))
+  (assert (>= ((z* 'min) 'item) -1e-5) "Simplex QP outputs non-negative")
+  (assert (< ((((sums 'sub 1.0) 'abs) 'max) 'item) 1e-4) "Simplex QP sums to 1")
+  ;; Finite-difference check on d(w . z*)/dq[0, 0]
+  (let ((loss ((z* 'mul w) 'sum)))
+    (loss 'backward!)
+    (let* ((g-impl (((q 'grad) 'select 0 0) 'select 0 0))
+           (eps    1e-3)
+           (e00    (tensor '((1.0 0.0 0.0 0.0) (0.0 0.0 0.0 0.0))))
+           (lp     (no-grad (((qp-s (q 'add (e00 'mul eps))) 'mul w) 'sum)))
+           (lm     (no-grad (((qp-s (q 'sub (e00 'mul eps))) 'mul w) 'sum)))
+           (g-fd   (/ (- (lp 'item) (lm 'item)) (* 2.0 eps))))
+      (assert-close (g-impl 'item) g-fd 2e-3 "Simplex ImplicitOptLayer KKT dL/dq matches finite diff"))))
+
+;; 7b. Box QP [0, 1]: learn Q matrix via implicit KKT gradients to match target solutions
+(let* ((qp-b (fp.ImplicitOptLayer 3 'constraint 'box 'lo 0.0 'hi 1.0 'eps 0.1 'tol 1e-6))
+       (q    (tensor '((-0.8 -0.3 -0.5) (-0.2 -0.9 -0.1))))
+       (tgt  (tensor '(( 0.8  0.2  0.5) ( 0.1  0.9  0.2))))
+       (opt  (optim-adam (qp-b 'parameters) 0.05))
+       (l0   #f)
+       (lf   #f))
+  (repeat 50 (lambda (i)
+    (opt 'zero-grad!)
+    (let* ((z*   (qp-b q))
+           (loss (((z* 'sub tgt) 'mul (z* 'sub tgt)) 'mean)))
+      (when (= i 0) (set! l0 (loss 'item)))
+      (loss 'backward!)
+      (opt 'step!)
+      (set! lf (loss 'item)))))
+  (assert (< lf (* 0.35 l0)) (format "Box ImplicitOptLayer learned Q matrix (l0=~a lf=~a)" l0 lf)))
+(println "  [PASS] 7. ImplicitOptLayer (Amos OptNet: Simplex & Box QP + KKT Finite-Diff Verified)")
+
+;; ----------------------------------------------------------------------------
+;; 8. EnergyFixedPoint & FixedPointInfer (EBM <-> FixedPoint Unification Bridge)
+;; ----------------------------------------------------------------------------
+;; Quadratic EBM: E_theta(x, z) = 0.5 * ||z - W_theta x||^2 -> exact argmin z*(x) = W_theta x!
+;; Train W_theta purely by differentiating through argmin_z E(x, z) in O(1) memory!
+(let* ((pred-net (nn.Linear 2 2))
+       (ebm      (nn.RegressorEBM pred-net (nn.MSECost)))
+       (efp      (fp.EnergyFixedPoint ebm 'state-dim 2 'step-size 0.25 'fwd-solver 'picard
+                                      'bwd-solver 'gmres 'fwd-max-iter 60 'tol 1e-5))
+       (inf      (fp.FixedPointInfer efp))
+       (X        (tensor '((1.0 0.0) (0.0 1.0) (1.0 1.0) (-1.0 0.5))))
+       (W-true   (tensor '((1.2 -0.5) (0.4 0.9))))
+       (Y-true   (X 'matmul (W-true 'transpose 0 1)))
+       (opt      (optim-adam (efp 'parameters) 0.08))
+       (l0       #f)
+       (lf       #f))
+  (assert (fp.Inferencer 'name) "FixedPointInfer base class exported")
+  (assert (is-a? inf fp.Inferencer) "FixedPointInfer < Inferencer")
+  (let ((z-inf (inf 'infer X)))
+    (assert-equal (z-inf 'shape) '(4 2) "FixedPointInfer returns equilibrium state shape"))
+  (repeat 50 (lambda (i)
+    (opt 'zero-grad!)
+    (let* ((z*   (efp X))
+           (loss (((z* 'sub Y-true) 'mul (z* 'sub Y-true)) 'mean)))
+      (when (= i 0) (set! l0 (loss 'item)))
+      (loss 'backward!)
+      (opt 'step!)
+      (set! lf (loss 'item)))))
+  (assert (< lf (* 0.05 l0)) (format "EnergyFixedPoint bilevel implicit EBM training converged (l0=~a lf=~a)" l0 lf)))
+(println "  [PASS] 8. EnergyFixedPoint + FixedPointInfer (O(1)-Memory Bilevel EBM Unification)")
+
+;; ----------------------------------------------------------------------------
+;; 9. Non-Symmetric Rotational Jacobian: GMRES Matches Exact Dense Solve
+;; ----------------------------------------------------------------------------
+;; Strongly non-symmetric J_f = 0.2*I + 0.95*Skew -> eigenvalues 0.2 +/- 0.95i (|lambda| = 0.97!)
+(let* ((J   (tensor '(( 0.20 -0.95  0.10)
+                      ( 0.95  0.20 -0.15)
+                      (-0.10  0.15  0.20))))
+       (f   (lambda (z) (z 'matmul (J 'transpose 0 1))))
+       (z*  (tensor-zeros '(3 3)))
+       (v   (tensor-randn '(3 3)))
+       (vjp (lambda (u) (u 'matmul J)))
+       (r-ex (fp.fp-adjoint-exact f z* v 'reg 0.0))
+       (r-gm (fp.fp-adjoint-gmres vjp v 'max-iter 20 'tol 1e-6))
+       (r-bc (fp.fp-adjoint-bicgstab vjp v 'max-iter 25 'tol 1e-6)))
+  (assert (< (max-abs-diff (dict-ref r-gm 'lam) (dict-ref r-ex 'lam)) 1e-4)
+          "GMRES matches exact dense solve on strongly rotational non-symmetric Jacobian")
+  (assert (< (max-abs-diff (dict-ref r-bc 'lam) (dict-ref r-ex 'lam)) 1e-4)
+          "BiCGSTAB matches exact dense solve on strongly rotational non-symmetric Jacobian"))
+(println "  [PASS] 9. Matrix-Free GMRES & BiCGSTAB on Strongly Rotational Non-Symmetric Jacobians")
+
+(println "PASS: test_fixedpoint.scm")

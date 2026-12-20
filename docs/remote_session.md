@@ -8,7 +8,7 @@
 
 Try the end-to-end interactive demo (remote neural network training + live 2D decision-boundary streaming + live learning-rate slider):
 ```bash
-./litorch examples/remote/remote_session_demo.scm
+./litorch examples/system/remote_session_demo.scm
 ```
 
 ---

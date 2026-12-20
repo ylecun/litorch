@@ -119,6 +119,7 @@ Returns `(list fig axes)` (just like Python `fig, axes = plt.subplots(nrows, nco
 (define (ylim lo hi)       ((gca) 'set-ylim! lo hi))
 (define (xscale sc)        ((gca) 'set-xscale! sc))
 (define (yscale sc)        ((gca) 'set-yscale! sc))
+(define (aspect m)         ((gca) 'set-aspect! m))
 (define (xticks . args)    (apply (gca) 'set-xticks! args))
 (define (yticks . args)    (apply (gca) 'set-yticks! args))
 (define (grid . args)      (apply (gca) 'grid! args))
