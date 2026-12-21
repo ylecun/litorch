@@ -213,7 +213,7 @@ Val fn_avf_list_formats(const std::vector<Val>& args) {
     @autoreleasepool {
         std::string spec = (!args.empty() && args[0].is_string()) ? args[0].as_string()->value() : "0";
         AVCaptureDevice* d = resolve_avf_device(spec);
-        if (!d) return Val::nil();
+        if (!d) return Val::make_nil();
         std::vector<Val> out;
         for (AVCaptureDeviceFormat* fmt in d.formats) {
             CMVideoDimensions dim = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription);
@@ -295,8 +295,29 @@ Val fn_avf_open(const std::vector<Val>& args) {
         [cam->output setSampleBufferDelegate:cam->delegate queue:cam->queue];
         [cam->session commitConfiguration];
 
+        // Populate initial dimensions from activeFormat before first async frame arrives
+        if (dev.activeFormat && dev.activeFormat.formatDescription) {
+            CMVideoDimensions dim = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription);
+            if (dim.width > 0 && dim.height > 0) {
+                cam->width = dim.width;
+                cam->height = dim.height;
+            }
+        }
+        if (cam->width <= 0 || cam->height <= 0) {
+            cam->width  = (req_w > 0) ? req_w : 1280;
+            cam->height = (req_h > 0) ? req_h : 720;
+        }
+
         cam->is_open.store(true);
         [cam->session startRunning];
+
+        // Briefly wait for the first frame so sessionPreset scaling is reflected immediately
+        {
+            std::unique_lock<std::mutex> lk(cam->mtx);
+            cam->cv.wait_for(lk, std::chrono::milliseconds(400), [&]() {
+                return cam->seq >= 1;
+            });
+        }
 
         return Val::adopt(new PointerObj(cam, "AvfCamera", [](void* p) {
             delete static_cast<AvfCamera*>(p);
@@ -322,7 +343,7 @@ Val fn_avf_read(const std::vector<Val>& args) {
         bool ready = cam->cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&]() {
             return !cam->is_open.load() || (cam->seq >= target_seq && !cam->latest_rgb.empty());
         });
-        if (!ready || cam->latest_rgb.empty()) return Val::nil();
+        if (!ready || cam->latest_rgb.empty()) return Val::make_nil();
         rgb = cam->latest_rgb;
         w = cam->latest_w;
         h = cam->latest_h;
@@ -343,13 +364,19 @@ Val fn_avf_read(const std::vector<Val>& args) {
 
 Val fn_avf_info(const std::vector<Val>& args) {
     auto* cam = unwrap_avf(args.at(0), "avf-info");
+    int w = 0, h = 0;
+    {
+        std::lock_guard<std::mutex> lk(cam->mtx);
+        w = cam->width;
+        h = cam->height;
+    }
     Val d = make_dict();
     auto& m = d.as_dict()->map();
     m["backend"]      = make_symbol("avfoundation");
     m["device"]       = make_string(cam->device_id);
     m["card"]         = make_string(cam->card_name);
-    m["width"]        = Val::make_int(cam->width);
-    m["height"]       = Val::make_int(cam->height);
+    m["width"]        = Val::make_int(w);
+    m["height"]       = Val::make_int(h);
     m["fps"]          = Val::make_float(cam->fps);
     m["pixel-format"] = make_string("BGRA");
     m["open?"]        = Val::make_bool(cam->is_open.load());
@@ -359,7 +386,7 @@ Val fn_avf_info(const std::vector<Val>& args) {
 Val fn_avf_controls(const std::vector<Val>& args) {
     (void)unwrap_avf(args.at(0), "avf-controls");
     // AVFoundation exposes exposure/focus/white-balance modes rather than integer V4L2 CIDs
-    return Val::nil();
+    return Val::make_nil();
 }
 
 Val fn_avf_get_ctrl(const std::vector<Val>& args) {

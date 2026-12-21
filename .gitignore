@@ -5,6 +5,7 @@ build/
 *.so
 
 # Optional local runtimes & downloaded datasets
+.venv/
 .opt/
 data/
 checkpoints/

@@ -170,7 +170,8 @@
 
 (define (format-source-label src raw-name)
   (if (is-a? src Camera)
-      (format "V4L2: ~a (~a ~ax~a ~a)"
+      (format "~a: ~a (~a ~ax~a ~a)"
+              (if (eq? (video-backend) 'avfoundation) "AVFoundation" "V4L2")
               (dict-ref (src.info) 'device) (dict-ref (src.info) 'card)
               (src.width) (src.height) (src.pixel-format))
       (format "FFmpeg: ~a (~ax~a ~a)"
@@ -208,8 +209,8 @@
   (import "gui")
   (open-source!)
 
-  (define disp-w (*source* 'width))
-  (define disp-h (*source* 'height))
+  (define disp-w (let ((w (*source* 'width)))  (if (> w 0) w 1280)))
+  (define disp-h (let ((h (*source* 'height))) (if (> h 0) h 720)))
 
   (define win    (Window (format "LiTorch Video & V4L2 Vision Studio — ~a" *source-label*) 820 620))
   (define root   (VBox))

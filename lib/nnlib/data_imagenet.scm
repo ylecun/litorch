@@ -69,8 +69,11 @@
           uint8_t hdr[20];
           size_t got = std::fread(hdr, 1, 20, st.fp);
           if (got == 0) {
-              ::pclose(st.fp);
+              int rc = ::pclose(st.fp);
               st.fp = nullptr;
+              if (rc != 0) {
+                  throw litorch::LispError(\"ImageNetLoader: streaming worker failed (see error output above)\");
+              }
               return make_i64(0);
           }
           if (got != 20 || hdr[0] != 'I' || hdr[1] != 'N' || hdr[2] != 'B' || hdr[3] != '1') {
@@ -168,6 +171,15 @@
         (string-append home (substring path 1 (string-length path))))
       path))
 
+(define (%imagenet-python-bin)
+  (let* ((venv-env (getenv "VIRTUAL_ENV"))
+         (cand1    (and venv-env (> (string-length venv-env) 0) (%path-join venv-env "bin/python3")))
+         (cand2    (%path-join *litorch-root* ".venv/bin/python3")))
+    (cond
+      ((and cand1 (file-exists? cand1)) (string-append "\"" cand1 "\""))
+      ((file-exists? cand2) (string-append "\"" cand2 "\""))
+      (else "python3"))))
+
 (define (%imagenet-worker-path)
   (let ((p1 "scripts/imagenet_stream_worker.py")
         (p2 (resolve-load-path "scripts/imagenet_stream_worker.py")))
@@ -193,7 +205,7 @@
       *imagenet-classes-cache*
       (let* ((root (%imagenet-expand-path (if (null? rest) *imagenet-root* (car rest))))
              (py-file (string-append root "/classes.py"))
-             (cmd (format "python3 -c \"import importlib.util; s=importlib.util.spec_from_file_location('c', '~a'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print('\\n'.join(m.IMAGENET2012_CLASSES.values()))\"" py-file))
+             (cmd (format "~a -c \"import importlib.util; s=importlib.util.spec_from_file_location('c', '~a'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print('\\n'.join(m.IMAGENET2012_CLASSES.values()))\"" (%imagenet-python-bin) py-file))
              (res (shell-exec cmd)))
         (unless (= (car res) 0)
           (error (format "load-imagenet-classes: failed reading ~a: ~a" py-file (cadr res))))
@@ -323,8 +335,8 @@ Key Methods:
                      (else (symbol->string split))))
            (wpath  (%imagenet-worker-path))
            (cur-seed (+ seed (* epoch 7919))))
-      (format "python3 \"~a\" --root \"~a\" --split ~a --batch-size ~a --image-size ~a --resize-size ~a --workers ~a --prefetch ~a --seed ~a --max-samples ~a --max-shards ~a --num-classes ~a --color-jitter ~a~a~a~a"
-              wpath root sp-str batch-size image-size resize-size
+      (format "~a \"~a\" --root \"~a\" --split ~a --batch-size ~a --image-size ~a --resize-size ~a --workers ~a --prefetch ~a --seed ~a --max-samples ~a --max-shards ~a --num-classes ~a --color-jitter ~a~a~a~a"
+              (%imagenet-python-bin) wpath root sp-str batch-size image-size resize-size
               workers prefetch cur-seed max-samples max-shards num-classes color-jitter
               (if augment? " --augment" "")
               (if shuffle? " --shuffle" "")

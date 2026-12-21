@@ -60,7 +60,7 @@ ifeq ($(UNAME_S),Darwin)
   QT_GL_INCLUDES := $(QT_INCLUDES) \
                     -isystem $(QT_PREFIX)/lib/QtOpenGL.framework/Headers \
                     -isystem $(QT_PREFIX)/lib/QtOpenGLWidgets.framework/Headers
-  QT_GL_LIBS     := -F$(QT_PREFIX)/lib -Wl,-rpath,$(QT_PREFIX)/lib -framework QtOpenGLWidgets -framework QtOpenGL $(QT_LIBS) -framework OpenGL
+  QT_GL_LIBS     := -framework QtOpenGLWidgets -framework QtOpenGL $(QT_LIBS) -framework OpenGL
 
   HAS_QT_GUI := $(wildcard $(QT_PREFIX)/lib/QtWidgets.framework/Headers/QWidget)
   HAS_QT_GL  := $(wildcard $(QT_PREFIX)/lib/QtOpenGLWidgets.framework/Headers/QOpenGLWidget)
@@ -74,7 +74,15 @@ ifeq ($(UNAME_S),Darwin)
   HAS_LIBJPEG       := $(wildcard $(SYS_PREFIX_ABS)/include/jpeglib.h)
   VIDEO_FLAGS       := -DLITORCH_WITH_AVFOUNDATION=1 $(if $(HAS_LIBJPEG),-DLITORCH_WITH_LIBJPEG=1,) $(if $(HAS_FFMPEG),-DLITORCH_WITH_FFMPEG=1,)
   VIDEO_INCLUDES    := $(if $(HAS_FFMPEG),-isystem $(FFMPEG_PREFIX_ABS)/include,)
-  VIDEO_LDFLAGS     := $(if $(HAS_FFMPEG),-L$(FFMPEG_PREFIX_ABS)/lib -Wl,-rpath,$(FFMPEG_PREFIX_ABS)/lib,)
+  ifneq ($(HAS_FFMPEG),)
+    ifeq ($(FFMPEG_PREFIX_ABS),$(SYS_PREFIX_ABS))
+      VIDEO_LDFLAGS :=
+    else
+      VIDEO_LDFLAGS := -L$(FFMPEG_PREFIX_ABS)/lib -Wl,-rpath,$(FFMPEG_PREFIX_ABS)/lib
+    endif
+  else
+    VIDEO_LDFLAGS   :=
+  endif
   VIDEO_LIBS        := -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation \
                        $(if $(HAS_LIBJPEG),-ljpeg,) $(if $(HAS_FFMPEG),-lavformat -lavcodec -lavutil -lswscale,) -lpthread
   HAS_VIDEO         := 1
@@ -82,7 +90,11 @@ ifeq ($(UNAME_S),Darwin)
   RAYLIB_EXTRA_LIBS := -framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo
   OPENCSG_GL_LIB    := -framework OpenGL
   FAISS_OMP_FLAGS   := $(if $(wildcard $(LIBOMP_PREFIX)/include/omp.h),-Xpreprocessor -fopenmp -isystem $(LIBOMP_PREFIX)/include,)
-  FAISS_OMP_LIBS    := $(if $(wildcard $(LIBOMP_PREFIX)/lib/libomp.dylib),-L$(LIBOMP_PREFIX)/lib -Wl,-rpath,$(LIBOMP_PREFIX)/lib -lomp,)
+  ifneq ($(wildcard $(LIBOMP_PREFIX)/lib/libomp.dylib),)
+    FAISS_OMP_LIBS  := -L$(LIBOMP_PREFIX)/lib -Wl,-rpath,$(LIBOMP_PREFIX)/lib -lomp
+  else
+    FAISS_OMP_LIBS  :=
+  endif
 else
   OPENVINO_PREFIX ?= $(if $(wildcard .opt/openvino/include/openvino/openvino.hpp),.opt/openvino,$(if $(wildcard $(TORCH_PREFIX_ABS)/include/openvino/openvino.hpp),$(TORCH_PREFIX_ABS),/opt/intel/openvino/runtime))
 
@@ -168,6 +180,18 @@ MUJOCO_PREFIX_ABS := $(abspath $(MUJOCO_PREFIX))
 MUJOCO_INCLUDES := -isystem $(MUJOCO_PREFIX_ABS)/include
 MUJOCO_LDFLAGS  := -L$(MUJOCO_PREFIX_ABS)/lib -Wl,-rpath,$(MUJOCO_PREFIX_ABS)/lib
 MUJOCO_LIBS     := -lmujoco
+ifeq ($(UNAME_S),Darwin)
+  ifneq ($(wildcard $(MUJOCO_PREFIX_ABS)/mujoco.framework),)
+    MUJOCO_INCLUDES := -F$(MUJOCO_PREFIX_ABS) -isystem $(MUJOCO_PREFIX_ABS)/include -isystem $(MUJOCO_PREFIX_ABS)/mujoco.framework/Headers
+    MUJOCO_LDFLAGS  := -F$(MUJOCO_PREFIX_ABS) -Wl,-rpath,$(MUJOCO_PREFIX_ABS)
+    MUJOCO_LIBS     := -framework mujoco
+  else ifneq ($(wildcard /Library/Frameworks/mujoco.framework/Headers/mujoco.h),)
+    MUJOCO_INCLUDES := -F/Library/Frameworks -isystem /Library/Frameworks/mujoco.framework/Headers
+    MUJOCO_LDFLAGS  := -F/Library/Frameworks -Wl,-rpath,/Library/Frameworks
+    MUJOCO_LIBS     := -framework mujoco
+    HAS_SYS_MUJOCO_FW := 1
+  endif
+endif
 
 RAYLIB_PREFIX   ?= $(if $(wildcard .opt/raylib/include/raylib.h),.opt/raylib,$(SYS_PREFIX_ABS))
 RAYLIB_PREFIX_ABS := $(abspath $(RAYLIB_PREFIX))
@@ -213,7 +237,7 @@ FAISS_SO  := build/liblitorch_faiss.so
 OPENCSG_SO := build/liblitorch_opencsg.so
 CGAL_SO   := build/liblitorch_cgal.so
 
-HAS_MUJOCO := $(wildcard $(MUJOCO_PREFIX_ABS)/include/mujoco/mujoco.h)
+HAS_MUJOCO := $(or $(wildcard $(MUJOCO_PREFIX_ABS)/include/mujoco/mujoco.h),$(wildcard $(MUJOCO_PREFIX_ABS)/mujoco.framework/Headers/mujoco.h),$(HAS_SYS_MUJOCO_FW))
 HAS_RAYLIB := $(wildcard $(RAYLIB_PREFIX_ABS)/include/raylib.h)
 HAS_FAISS  := $(wildcard $(FAISS_PREFIX_ABS)/include/faiss/Index.h)
 HAS_OPENCSG := $(and $(HAS_QT_GL),$(wildcard $(OPENCSG_PREFIX_ABS)/include/opencsg.h))
@@ -277,7 +301,7 @@ $(OV_SO): src/openvino_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(OV_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(OV_LDFLAGS) $(TORCH_LIBS) $(OV_LIBS) -o $@
 
 $(MUJOCO_SO): src/mujoco_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(MUJOCO_INCLUDES) $< $(MUJOCO_LDFLAGS) $(MUJOCO_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(MUJOCO_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(MUJOCO_LDFLAGS) $(TORCH_LIBS) $(MUJOCO_LIBS) -o $@
 
 $(RAYLIB_SO): src/raylib_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(RAYLIB_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(RAYLIB_LDFLAGS) $(TORCH_LIBS) $(RAYLIB_LIBS) -o $@

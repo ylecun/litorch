@@ -13,6 +13,9 @@
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMIDI/CoreMIDI.h>
+#ifdef nil
+#undef nil
+#endif
 
 #include <algorithm>
 #include <atomic>

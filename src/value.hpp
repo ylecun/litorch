@@ -11,6 +11,19 @@
 #include <unordered_set>
 #include <vector>
 
+// Guard against macOS SDK / Objective-C++ macros (#define Nil nullptr / #define nil nullptr
+// in <objc/objc.h> and <MacTypes.h>) colliding with ValKind::Nil and Val::nil().
+#ifdef Nil
+#pragma push_macro("Nil")
+#undef Nil
+#define LITORCH_RESTORE_MACRO_NIL_UPPER 1
+#endif
+#ifdef nil
+#pragma push_macro("nil")
+#undef nil
+#define LITORCH_RESTORE_MACRO_NIL_LOWER 1
+#endif
+
 namespace litorch {
 
 enum class ValKind : uint8_t {
@@ -94,6 +107,7 @@ public:
     Val() : kind_(ValKind::Nil), i_(0) {}
 
     static Val nil() { return Val(); }
+    static Val make_nil() { return Val(); }
     static Val make_void() {
         Val v;
         v.kind_ = ValKind::Void;
@@ -883,3 +897,12 @@ private:
 };
 
 }  // namespace litorch
+
+#ifdef LITORCH_RESTORE_MACRO_NIL_LOWER
+#pragma pop_macro("nil")
+#undef LITORCH_RESTORE_MACRO_NIL_LOWER
+#endif
+#ifdef LITORCH_RESTORE_MACRO_NIL_UPPER
+#pragma pop_macro("Nil")
+#undef LITORCH_RESTORE_MACRO_NIL_UPPER
+#endif

@@ -316,6 +316,9 @@ def main():
                 break
             imgs, lbls = item
             write_batch(out, imgs, lbls)
+        if err_holder:
+            sys.stderr.write(f"imagenet_stream_worker error: {err_holder[0]}\n")
+            sys.exit(1)
         # Clean EOF frame (B = 0)
         out.write(struct.pack("<4sIIII", MAGIC, 0, 3, args.image_size, args.image_size))
         out.flush()
@@ -325,10 +328,6 @@ def main():
     finally:
         stop_evt.set()
         t.join(timeout=2.0)
-
-    if err_holder:
-        sys.stderr.write(f"imagenet_stream_worker error: {err_holder[0]}\n")
-        sys.exit(1)
 
 
 if __name__ == "__main__":

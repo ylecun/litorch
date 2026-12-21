@@ -111,8 +111,17 @@
 (define (load-class-names-safe)
   (try (load-imagenet-classes)
        (catch _
-         (println "[Note] ~/Data/imagenet-1k/classes.py not found; using numeric class IDs.")
-         #f)))
+         (try
+           (let* ((cfg-json (hf-download "timm/convnext_tiny.fb_in22k_ft_in1k" "config.json"))
+                  (cmd      (format "~a -c \"import json; d=json.load(open('~a')); ns=d.get('label_names') or [d['id2label'][str(i)] for i in range(len(d['id2label']))]; print('\\n'.join(ns))\""
+                                    (%imagenet-python-bin) cfg-json))
+                  (res      (shell-exec cmd)))
+             (if (= (car res) 0)
+                 (list->vector (%imagenet-split-lines (cadr res)))
+                 (error "no label_names")))
+           (catch _
+             (println "[Note] ~/Data/imagenet-1k/classes.py not found; using numeric class IDs.")
+             #f)))))
 
 (define (class-label-for names idx)
   (if (and names (>= idx 0) (< idx (vector-length names)))
@@ -175,7 +184,8 @@
 
   (define (format-source-label src raw-name)
     (if (is-a? src Camera)
-        (format "V4L2: ~a (~a ~ax~a ~a)"
+        (format "~a: ~a (~a ~ax~a ~a)"
+                (if (eq? (video-backend) 'avfoundation) "AVFoundation" "V4L2")
                 (dict-ref (src.info) 'device) (dict-ref (src.info) 'card)
                 (src.width) (src.height) (src.pixel-format))
         (format "FFmpeg: ~a (~ax~a ~a)"
@@ -220,11 +230,11 @@
   (define *frame-count*  0)
   (define *last-top5*    '())
 
-  (define src-w (*source* 'width))
-  (define src-h (*source* 'height))
+  (define src-w (let ((w (*source* 'width)))  (if (> w 0) w 1280)))
+  (define src-h (let ((h (*source* 'height))) (if (> h 0) h 720)))
   ;; Keep display canvas crisp and responsive (640..960 px wide, exact aspect ratio)
   (define disp-w (max 640 (min 960 src-w)))
-  (define disp-h (max 120 (inexact->exact (round (* disp-w (/ (* 1.0 src-h) src-w))))))
+  (define disp-h (max 120 (inexact->exact (round (* disp-w (/ (* 1.0 src-h) (max 1 src-w)))))))
   (define bar-w  360)
   (define bar-h  480)
 
@@ -390,8 +400,8 @@
                                             acc)))))
                  (now     (time-ms))
                  (inst-fps (/ 1000.0 (max 1.0 (- now *last-tick*))))
-                 ;; Resize display tensor if source > disp-w
-                 (disp-chw (if (and (= src-w disp-w) (= src-h disp-h))
+                 ;; Resize display tensor if frame dimensions differ from canvas
+                 (disp-chw (if (and (= (cadr (chw2.shape)) disp-h) (= (caddr (chw2.shape)) disp-w))
                                chw2
                                ((nn-interpolate (chw2.unsqueeze 0) (list disp-h disp-w) 'bilinear #f) 'squeeze 0)))
                  (disp-u8  (((((disp-chw.clamp 0.0 1.0) 'mul 255.0) 'to 'uint8) 'permute '(1 2 0)) 'contiguous)))

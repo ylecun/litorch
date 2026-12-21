@@ -20,7 +20,7 @@ if ! python3 -c "import torch" >/dev/null 2>&1; then
   python3 -m venv .venv
   # shellcheck disable=SC1091
   source .venv/bin/activate
-  pip install --upgrade pip torch
+  pip install --upgrade pip torch numpy pillow pyarrow
 fi
 
 TORCH_PREFIX="$(python3 -c 'import torch, os; print(os.path.dirname(torch.__file__))')"

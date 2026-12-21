@@ -370,10 +370,15 @@ Waveform is a float32 tensor in [-1, 1] of shape [N] (mono) or [C, N] (multi-cha
   (%audio-wav-write-native sig sr path))
 
 (define (audio-play sig sr)
-  "Play waveform tensor at sample rate `sr` via PulseAudio (`paplay`) or ALSA (`aplay`)."
+  "Play waveform tensor at sample rate `sr` via macOS `afplay`, PulseAudio (`paplay`), or ALSA (`aplay`)."
   (let ((tmp "/tmp/litorch_audio_play.wav"))
     (audio-save! sig sr tmp)
-    (let ((res (shell-exec (format "(command -v paplay >/dev/null && paplay ~s) || aplay -q ~s" tmp tmp))))
+    (let* ((cmd (if (eq? (os-platform) 'macos)
+                    (format "afplay ~s" tmp)
+                    (format "(command -v paplay >/dev/null && paplay ~s) || aplay -q ~s" tmp tmp)))
+           (res (shell-exec cmd)))
+      (unless (= (car res) 0)
+        (println (format "audio-play failed (exit ~a): ~a" (car res) (cadr res))))
       (= (car res) 0))))
 
 (define (audio-to-mono x)
