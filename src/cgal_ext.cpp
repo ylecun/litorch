@@ -1086,7 +1086,7 @@ void def_builtin(EnvObj* env, const char* name, Val (*fn)(const std::vector<Val>
 
 }  // namespace litorch_cgal
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     using namespace litorch_cgal;
     def_builtin(env, "cgal-version",            fn_cgal_version);
     def_builtin(env, "cgal-mesh-from-tensors",  fn_mesh_from_tensors);

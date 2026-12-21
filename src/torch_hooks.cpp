@@ -3,7 +3,6 @@
 #include "platform.hpp"
 
 #include <cstdlib>
-#include <dlfcn.h>
 #include <filesystem>
 #include <mutex>
 #include <vector>
@@ -36,9 +35,13 @@ std::vector<std::string> candidate_torch_so_paths(const std::string& explicit_pa
         if (*env_so) paths.emplace_back(env_so);
     }
 
+#if defined(_WIN32)
+    std::vector<std::string> names = {"litorch_torch.dll", "liblitorch_torch.dll"};
+#else
     std::vector<std::string> names = {"liblitorch_torch.so"};
-#ifdef __APPLE__
+#  ifdef __APPLE__
     names.push_back("liblitorch_torch.dylib");
+#  endif
 #endif
 
     std::string exe = get_executable_path();
@@ -49,11 +52,16 @@ std::vector<std::string> candidate_torch_so_paths(const std::string& explicit_pa
 
     for (const auto& name : names) {
         if (!exe_dir.empty()) {
-            paths.push_back(exe_dir + "/build/" + name);
             paths.push_back(exe_dir + "/" + name);
+            paths.push_back(exe_dir + "/build/" + name);
             paths.push_back(exe_dir + "/../build/" + name);
         }
         paths.push_back("build/" + name);
+#if defined(_WIN32)
+        paths.push_back("build/Release/" + name);
+        paths.push_back("build-win/Release/" + name);
+        paths.push_back("build-win/" + name);
+#endif
         paths.push_back("../build/" + name);
     }
     for (const auto& name : names) {
@@ -101,7 +109,7 @@ bool ensure_torch_loaded(EnvObj* env, const std::string& explicit_path) {
                     chosen = cand;
                     break;
                 }
-                if (cand.find('/') != std::string::npos) {
+                if (cand.find('/') != std::string::npos || cand.find('\\') != std::string::npos) {
                     std::error_code ec;
                     if (std::filesystem::exists(cand, ec)) {
                         chosen = cand;
@@ -113,25 +121,29 @@ bool ensure_torch_loaded(EnvObj* env, const std::string& explicit_path) {
                 }
             }
             if (chosen.empty()) {
+#if defined(_WIN32)
+                chosen = "litorch_torch.dll";
+#else
                 chosen = "build/liblitorch_torch.so";
+#endif
             }
 
-            // Use RTLD_GLOBAL so downstream torch-using C++ extensions (data, qt, video,
+            // Use global scope on Unix so downstream torch-using C++ extensions (data, qt, video,
             // define-native, etc.) resolve TensorObj/libtorch/c10 symbols cleanly.
-            void* handle = dlopen(chosen.c_str(), RTLD_NOW | RTLD_GLOBAL);
+            std::string dl_err;
+            void* handle = dl_open_lib(chosen.c_str(), /*global_scope=*/true, /*now_binding=*/true, dl_err);
             if (!handle) {
-                const char* err = dlerror();
-                throw LispError("torch-load!: failed to load '" + chosen + "': " +
-                                (err ? err : "unknown dlopen error") +
-                                " (run `make torch` to build build/liblitorch_torch.so)");
+                throw LispError("torch-load!: failed to load '" + chosen + "': " + dl_err +
+                                " (build the torch extension with `make torch` or CMake)");
             }
             g_torch_handle = handle;
             g_torch_path = chosen;
 
             if (!g_hooks_installed) {
                 using HooksInitFn = void (*)();
-                dlerror();
-                auto init_hooks = reinterpret_cast<HooksInitFn>(dlsym(handle, "litorch_torch_register_hooks"));
+                std::string sym_err;
+                auto init_hooks = reinterpret_cast<HooksInitFn>(
+                    dl_find_sym(handle, "litorch_torch_register_hooks", sym_err));
                 if (init_hooks) {
                     init_hooks();
                 }

@@ -520,7 +520,7 @@ torch::Tensor rl_image_to_tensor(const Image& src) {
 
 }  // namespace litorch_rl
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     using namespace litorch;
     using namespace litorch_rl;
 

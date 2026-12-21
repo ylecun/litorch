@@ -15,11 +15,13 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <readline/history.h>
-#include <readline/readline.h>
 #include <sstream>
-#include <sys/wait.h>
-#include <unistd.h>
+#if !defined(_WIN32)
+#  include <readline/history.h>
+#  include <readline/readline.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
 
 namespace litorch {
 
@@ -995,7 +997,8 @@ void register_builtins(EnvObj* env) {
     def_builtin(env, "read-line", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity_range("read-line", args, 0, 1);
         std::string prompt = args.empty() ? "" : args[0].to_display();
-        if (::isatty(STDIN_FILENO)) {
+#if !defined(_WIN32)
+        if (stdin_is_tty()) {
             char* raw = ::readline(prompt.c_str());
             if (!raw) return Val::make_bool(false);
             std::string line(raw);
@@ -1003,6 +1006,7 @@ void register_builtins(EnvObj* env) {
             std::free(raw);
             return make_string(std::move(line));
         }
+#endif
         if (!prompt.empty()) std::cout << prompt << std::flush;
         std::string line;
         if (!std::getline(std::cin, line)) return Val::make_bool(false);
@@ -1532,6 +1536,16 @@ void register_builtins(EnvObj* env) {
     def_builtin(env, "shell-exec", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("shell-exec", args, 1);
         std::string cmd = args[0].as_string()->value() + " 2>&1";
+#if defined(_WIN32)
+        FILE* pipe = ::_popen(cmd.c_str(), "r");
+        if (!pipe) throw LispError("shell-exec: _popen failed");
+        std::string output;
+        std::array<char, 512> buf{};
+        while (fgets(buf.data(), static_cast<int>(buf.size()), pipe) != nullptr) {
+            output += buf.data();
+        }
+        int code = ::_pclose(pipe);
+#else
         FILE* pipe = popen(cmd.c_str(), "r");
         if (!pipe) throw LispError("shell-exec: popen failed");
         std::string output;
@@ -1541,6 +1555,7 @@ void register_builtins(EnvObj* env) {
         }
         int status = pclose(pipe);
         int code = WIFEXITED(status) ? WEXITSTATUS(status) : status;
+#endif
         return vec_to_list({Val::make_int(code), make_string(std::move(output))});
     });
 

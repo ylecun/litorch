@@ -12,7 +12,9 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
-#include <unistd.h>
+#if !defined(_WIN32)
+#  include <unistd.h>
+#endif
 
 namespace litorch {
 
@@ -1945,6 +1947,8 @@ Interpreter::Interpreter(bool load_prelude) : global_env_(make_rc<EnvObj>(nullpt
             std::vector<std::string> candidates = {rel_a, rel_b};
             if (!exe_dir.empty()) {
                 candidates.push_back(exe_dir + "/" + rel_a);
+                candidates.push_back(exe_dir + "/../" + rel_a);
+                candidates.push_back(exe_dir + "/../../" + rel_a);
             }
             for (const std::string& path : candidates) {
                 std::ifstream ifs(path);

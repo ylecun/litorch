@@ -419,17 +419,53 @@
     ((eq? (car form) 'parallel-for) #t)
     (else (or (%uses-omp? (car form)) (%uses-omp? (cdr form))))))
 
+(define (%native-shared-ext)
+  (if (eq? (try (os-platform) (catch _ 'linux)) 'windows) ".dll" ".so"))
+
+(define (%win-find-import-lib name)
+  (let* ((exe-dir (try (executable-dir) (catch _ "")))
+         (cands (list
+                  (%path-join exe-dir name)
+                  (%path-join (%path-join *litorch-root* "build-win/Release") name)
+                  (%path-join (%path-join *litorch-root* "build/Release") name)
+                  (%path-join (%path-join *litorch-root* "build") name))))
+    (let loop ((xs cands))
+      (cond ((null? xs) "")
+            ((file-exists? (car xs)) (car xs))
+            (else (loop (cdr xs)))))))
+
 (define (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path . rest)
-  (let* ((omp? (and (pair? rest) (car rest)))
-         (macos? (eq? (try (os-platform) (catch _ 'linux)) 'macos))
-         (omp-flags (if omp?
-                        (if macos? "" "-fopenmp")
-                        "")))
-    (if macos?
-        (format "clang++ -std=c++17 -O3 -fPIC -shared -undefined dynamic_lookup ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
-                omp-flags src-inc hdr-inc cpp-path torch-flags so-path)
-        (format "g++ -std=c++17 -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=1 ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
-                omp-flags src-inc hdr-inc cpp-path torch-flags so-path))))
+  (let* ((omp?        (and (pair? rest) (car rest)))
+         (needs-torch (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+         (plat        (try (os-platform) (catch _ 'linux)))
+         (macos?      (eq? plat 'macos))
+         (windows?    (eq? plat 'windows))
+         (omp-flags   (if omp?
+                          (cond (windows? "/openmp")
+                                (macos?   "")
+                                (else     "-fopenmp"))
+                          "")))
+    (cond
+      (windows?
+       (let* ((tp         (torch-prefix))
+              (core-lib   (%win-find-import-lib "litorch_core.lib"))
+              (torch-lib  (if needs-torch (%win-find-import-lib "litorch_torch.lib") ""))
+              (t-inc      (if needs-torch
+                              (format "/I\"~a/include\" /I\"~a/include/torch/csrc/api/include\"" tp tp)
+                              ""))
+              (t-link     (if needs-torch
+                              (format "/LIBPATH:\"~a/lib\" torch.lib torch_cpu.lib c10.lib ~a"
+                                      tp (if (> (string-length torch-lib) 0) (format "\"~a\"" torch-lib) ""))
+                              ""))
+              (c-link     (if (> (string-length core-lib) 0) (format "\"~a\"" core-lib) "")))
+         (format "cl /nologo /std:c++17 /O2 /EHsc /MD /utf-8 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /LD ~a /I\"~a\" /I\"~a\" ~a \"~a\" /Fe:\"~a\" /link ~a ~a"
+                 omp-flags src-inc hdr-inc t-inc cpp-path so-path c-link t-link)))
+      (macos?
+       (format "clang++ -std=c++17 -O3 -fPIC -shared -undefined dynamic_lookup ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
+               omp-flags src-inc hdr-inc cpp-path torch-flags so-path))
+      (else
+       (format "g++ -std=c++17 -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=1 ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
+               omp-flags src-inc hdr-inc cpp-path torch-flags so-path)))))
 
 (define (%compile-native-module-impl fn-defs)
   ;; fn-defs: list of `(c-include "<hdr>" ...)` directives and `(sig . body-with-optional-doc)`
@@ -505,12 +541,12 @@
             (string-join protos "\n")
             "\n\n"
             (string-join bodies "\n")
-            "\nextern \"C\" void litorch_init(litorch::EnvObj* env) {\n"
+            "\nextern \"C\" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {\n"
             (string-join regs "\n")
             "\n}\n"))
          (h (hash-string cpp-src))
          (cpp-path (format "~a/lt_nat_~a.cpp" *native-cache-dir* h))
-         (so-path  (format "~a/lt_nat_~a.so"  *native-cache-dir* h)))
+         (so-path  (format "~a/lt_nat_~a~a"   *native-cache-dir* h (%native-shared-ext))))
 
     (mkdir-p *native-cache-dir*)
     ;; Store generated source for (c-source name)
@@ -530,7 +566,7 @@
                               ""))
              (src-inc (%path-join *litorch-root* "src"))
              (hdr-inc (%path-join *litorch-root* "include"))
-             (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path needs-omp))
+             (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path needs-omp needs-torch))
              (res (shell-exec cmd))
              (code (car res))
              (out  (cadr res)))
@@ -722,13 +758,13 @@
                 "    return lt_pack_grads(lt_bwd_res);\n  }\n};\n\n"
                 (format "static torch::Tensor ~a(~a) {\n" fn-ident outer-params-str)
                 (format "  return ~a::apply(~a);\n}\n\n" struct-ident apply-args-str)
-                "extern \"C\" void litorch_init(litorch::EnvObj* env) {\n"
+                "extern \"C\" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {\n"
                 (format "  litorch::ffi::register_fn(env, ~a, ~a);\n"
                         (%c-escape-string (symbol->string fname)) fn-ident)
                 "}\n"))
              (h        (hash-string cpp-src))
              (cpp-path (format "~a/lt_ag_~a.cpp" *native-cache-dir* h))
-             (so-path  (format "~a/lt_ag_~a.so"  *native-cache-dir* h)))
+             (so-path  (format "~a/lt_ag_~a~a"   *native-cache-dir* h (%native-shared-ext))))
 
         (mkdir-p *native-cache-dir*)
         (dict-set! *native-sources* fname cpp-src)
@@ -740,7 +776,7 @@
                                       tp tp))
                  (src-inc (%path-join *litorch-root* "src"))
                  (hdr-inc (%path-join *litorch-root* "include"))
-                 (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path))
+                 (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path #f #t))
                  (res (shell-exec cmd))
                  (code (car res))
                  (out  (cadr res)))

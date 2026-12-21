@@ -1,24 +1,40 @@
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
+#  include <io.h>
+#endif
+
 #include "remote.hpp"
 #include "platform.hpp"
 #include "torch_hooks.hpp"
 
-#include <arpa/inet.h>
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
 #include <cstring>
-#include <fcntl.h>
 #include <iostream>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
 #include <sstream>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <vector>
+
+#if !defined(_WIN32)
+#  include <arpa/inet.h>
+#  include <fcntl.h>
+#  include <netdb.h>
+#  include <netinet/in.h>
+#  include <netinet/tcp.h>
+#  include <poll.h>
+#  include <sys/socket.h>
+#  include <sys/types.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
 
 namespace litorch {
 
@@ -320,7 +336,147 @@ Val decode_val(BinReader& r, EnvObj* env = nullptr) {
     }
 }
 
-// ---------------- Low-Level POSIX Framed I/O ----------------
+// ---------------- Low-Level Cross-Platform Framed I/O ----------------
+
+#if defined(_WIN32)
+
+void ensure_winsock() {
+    static bool initialized = false;
+    if (!initialized) {
+        WSADATA wsa{};
+        if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+            throw LispError("remote: WSAStartup failed");
+        }
+        initialized = true;
+    }
+}
+
+struct WireChannel {
+    bool is_socket = false;
+    bool is_crt_fd = false;
+    SOCKET sock = INVALID_SOCKET;
+    HANDLE read_h = INVALID_HANDLE_VALUE;
+    HANDLE write_h = INVALID_HANDLE_VALUE;
+    int read_fd = -1;
+    int write_fd = -1;
+
+    bool write_exact(const void* buf, size_t n) const {
+        const uint8_t* p = static_cast<const uint8_t*>(buf);
+        size_t sent = 0;
+        while (sent < n) {
+            int chunk = static_cast<int>(std::min<size_t>(n - sent, 1u << 24));
+            if (is_socket) {
+                int r = ::send(sock, reinterpret_cast<const char*>(p + sent), chunk, 0);
+                if (r > 0) sent += static_cast<size_t>(r);
+                else return false;
+            } else if (is_crt_fd) {
+                int r = ::_write(write_fd, p + sent, static_cast<unsigned int>(chunk));
+                if (r > 0) sent += static_cast<size_t>(r);
+                else return false;
+            } else {
+                DWORD written = 0;
+                if (!::WriteFile(write_h, p + sent, static_cast<DWORD>(chunk), &written, nullptr) || written == 0) {
+                    return false;
+                }
+                sent += written;
+            }
+        }
+        return true;
+    }
+
+    bool read_exact(void* buf, size_t n) const {
+        uint8_t* p = static_cast<uint8_t*>(buf);
+        size_t got = 0;
+        while (got < n) {
+            int chunk = static_cast<int>(std::min<size_t>(n - got, 1u << 24));
+            if (is_socket) {
+                int r = ::recv(sock, reinterpret_cast<char*>(p + got), chunk, 0);
+                if (r > 0) got += static_cast<size_t>(r);
+                else return false;
+            } else if (is_crt_fd) {
+                int r = ::_read(read_fd, p + got, static_cast<unsigned int>(chunk));
+                if (r > 0) got += static_cast<size_t>(r);
+                else return false;
+            } else {
+                DWORD nread = 0;
+                if (!::ReadFile(read_h, p + got, static_cast<DWORD>(chunk), &nread, nullptr) || nread == 0) {
+                    return false;
+                }
+                got += nread;
+            }
+        }
+        return true;
+    }
+
+    bool poll_ready(int timeout_ms) const {
+        if (is_socket) {
+            WSAPOLLFD pfd{};
+            pfd.fd = sock;
+            pfd.events = POLLRDNORM;
+            int rc = ::WSAPoll(&pfd, 1, timeout_ms);
+            return rc > 0 && (pfd.revents & (POLLRDNORM | POLLHUP | POLLERR));
+        }
+        HANDLE h = is_crt_fd ? reinterpret_cast<HANDLE>(::_get_osfhandle(read_fd)) : read_h;
+        if (h == INVALID_HANDLE_VALUE) return false;
+        int waited = 0;
+        while (true) {
+            DWORD avail = 0;
+            if (!::PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+                return true;  // broken pipe / EOF ready to read
+            }
+            if (avail > 0) return true;
+            if (waited >= timeout_ms) return false;
+            int step = std::min(10, timeout_ms - waited);
+            ::Sleep(static_cast<DWORD>(step));
+            waited += step;
+        }
+    }
+};
+
+void write_frame_ch(const WireChannel& ch, MsgType type, const std::vector<uint8_t>& payload) {
+    BinWriter hdr;
+    hdr.u32(kWireMagic);
+    hdr.u8(static_cast<uint8_t>(type));
+    hdr.u64(static_cast<uint64_t>(payload.size()));
+    if (!ch.write_exact(hdr.data().data(), hdr.data().size())) {
+        throw LispError("remote: failed writing RPC frame header (peer disconnected?)");
+    }
+    if (!payload.empty() && !ch.write_exact(payload.data(), payload.size())) {
+        throw LispError("remote: failed writing RPC payload (peer disconnected?)");
+    }
+}
+
+bool read_frame_ch(const WireChannel& ch, MsgType& out_type, std::vector<uint8_t>& out_payload) {
+    uint8_t hdr_bytes[13];
+    if (!ch.read_exact(hdr_bytes, sizeof(hdr_bytes))) {
+        return false;
+    }
+    BinReader hr(hdr_bytes, sizeof(hdr_bytes));
+    uint32_t magic = hr.u32();
+    if (magic != kWireMagic) {
+        throw LispError("remote: invalid RPC frame magic (did remote print non-protocol bytes to stdout?)");
+    }
+    out_type = static_cast<MsgType>(hr.u8());
+    uint64_t len = hr.u64();
+    out_payload.resize(static_cast<size_t>(len));
+    if (len > 0 && !ch.read_exact(out_payload.data(), static_cast<size_t>(len))) {
+        throw LispError("remote: truncated RPC frame payload");
+    }
+    return true;
+}
+
+std::string quote_win_arg(const std::string& a) {
+    if (!a.empty() && a.find_first_of(" \t\n\v\"") == std::string::npos) return a;
+    std::string out = "\"";
+    for (char c : a) {
+        if (c == '"') out += "\\\"";
+        else out.push_back(c);
+    }
+    out += "\"";
+    return out;
+}
+
+#else
 
 bool write_exact(int fd, const void* buf, size_t n) {
     const uint8_t* p = static_cast<const uint8_t*>(buf);
@@ -395,9 +551,15 @@ void set_cloexec(int fd) {
     }
 }
 
+#endif
+
 std::string self_exe_path() {
     std::string exe = get_executable_path();
+#if defined(_WIN32)
+    return exe.empty() ? "litorch.exe" : exe;
+#else
     return exe.empty() ? "./litorch" : exe;
+#endif
 }
 
 std::string sym_or_str(const Val& v, const char* ctx) {
@@ -408,6 +570,52 @@ std::string sym_or_str(const Val& v, const char* ctx) {
 
 // ---------------- Remote Connection Object ----------------
 
+#if defined(_WIN32)
+
+struct RemoteConn {
+    WireChannel ch;
+    HANDLE child_proc = nullptr;
+    bool open_flag = false;
+    std::string label;
+
+    bool alive() const { return open_flag; }
+
+    void send_frame(MsgType type, const std::vector<uint8_t>& payload) {
+        write_frame_ch(ch, type, payload);
+    }
+
+    bool recv_frame(MsgType& type, std::vector<uint8_t>& payload) {
+        return read_frame_ch(ch, type, payload);
+    }
+
+    bool poll_ready(int timeout_ms) const {
+        return ch.poll_ready(timeout_ms);
+    }
+
+    void close_conn(bool graceful = true) {
+        if (!open_flag) return;
+        if (graceful) {
+            try { write_frame_ch(ch, REQ_SHUTDOWN, {}); } catch (...) {}
+        }
+        open_flag = false;
+        if (ch.is_socket) {
+            if (ch.sock != INVALID_SOCKET) { ::closesocket(ch.sock); ch.sock = INVALID_SOCKET; }
+        } else {
+            if (ch.write_h != INVALID_HANDLE_VALUE) { ::CloseHandle(ch.write_h); ch.write_h = INVALID_HANDLE_VALUE; }
+            if (ch.read_h != INVALID_HANDLE_VALUE) { ::CloseHandle(ch.read_h); ch.read_h = INVALID_HANDLE_VALUE; }
+        }
+        if (child_proc) {
+            ::WaitForSingleObject(child_proc, 5000);
+            ::CloseHandle(child_proc);
+            child_proc = nullptr;
+        }
+    }
+
+    ~RemoteConn() { close_conn(true); }
+};
+
+#else
+
 struct RemoteConn {
     int read_fd = -1;
     int write_fd = -1;
@@ -416,6 +624,22 @@ struct RemoteConn {
     std::string label;
 
     bool alive() const { return read_fd >= 0 && write_fd >= 0; }
+
+    void send_frame(MsgType type, const std::vector<uint8_t>& payload) {
+        write_frame(write_fd, type, payload);
+    }
+
+    bool recv_frame(MsgType& type, std::vector<uint8_t>& payload) {
+        return read_frame(read_fd, type, payload);
+    }
+
+    bool poll_ready(int timeout_ms) const {
+        struct pollfd pfd {};
+        pfd.fd = read_fd;
+        pfd.events = POLLIN;
+        int rc = ::poll(&pfd, 1, timeout_ms);
+        return rc > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR));
+    }
 
     void close_conn(bool graceful = true) {
         if (graceful && write_fd >= 0) {
@@ -434,7 +658,6 @@ struct RemoteConn {
         }
         if (child_pid > 0) {
             int status = 0;
-            // Give child a moment to exit cleanly on EOF/SHUTDOWN; otherwise wait.
             ::waitpid(child_pid, &status, 0);
             child_pid = -1;
         }
@@ -444,6 +667,8 @@ struct RemoteConn {
         close_conn(true);
     }
 };
+
+#endif
 
 Val wrap_conn(RemoteConn* conn) {
     return Val::adopt(new PointerObj(conn, "remote::Conn", [](void* p) {
@@ -458,6 +683,232 @@ RemoteConn* expect_conn(const char* ctx, const Val& v) {
     auto* c = static_cast<RemoteConn*>(v.as_pointer()->ptr());
     return c;
 }
+
+#if defined(_WIN32)
+
+RemoteConn* spawn_subprocess(const std::vector<std::string>& argv_vec, const std::string& label) {
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE child_in_r = INVALID_HANDLE_VALUE, child_in_w = INVALID_HANDLE_VALUE;
+    HANDLE child_out_r = INVALID_HANDLE_VALUE, child_out_w = INVALID_HANDLE_VALUE;
+    if (!::CreatePipe(&child_in_r, &child_in_w, &sa, 0) ||
+        !::CreatePipe(&child_out_r, &child_out_w, &sa, 0)) {
+        if (child_in_r != INVALID_HANDLE_VALUE) ::CloseHandle(child_in_r);
+        if (child_in_w != INVALID_HANDLE_VALUE) ::CloseHandle(child_in_w);
+        if (child_out_r != INVALID_HANDLE_VALUE) ::CloseHandle(child_out_r);
+        if (child_out_w != INVALID_HANDLE_VALUE) ::CloseHandle(child_out_w);
+        throw LispError("remote: CreatePipe() failed");
+    }
+    ::SetHandleInformation(child_in_w, HANDLE_FLAG_INHERIT, 0);
+    ::SetHandleInformation(child_out_r, HANDLE_FLAG_INHERIT, 0);
+
+    std::string cmdline;
+    for (size_t i = 0; i < argv_vec.size(); ++i) {
+        if (i > 0) cmdline += ' ';
+        cmdline += quote_win_arg(argv_vec[i]);
+    }
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = child_in_r;
+    si.hStdOutput = child_out_w;
+    si.hStdError = ::GetStdHandle(STD_ERROR_HANDLE);
+
+    PROCESS_INFORMATION pi{};
+    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back('\0');
+    BOOL ok = ::CreateProcessA(
+        nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+
+    ::CloseHandle(child_in_r);
+    ::CloseHandle(child_out_w);
+    if (!ok) {
+        ::CloseHandle(child_in_w);
+        ::CloseHandle(child_out_r);
+        throw LispError("remote: CreateProcessA failed for '" + cmdline + "'");
+    }
+    ::CloseHandle(pi.hThread);
+
+    auto* conn = new RemoteConn();
+    conn->ch.is_socket = false;
+    conn->ch.is_crt_fd = false;
+    conn->ch.read_h = child_out_r;
+    conn->ch.write_h = child_in_w;
+    conn->child_proc = pi.hProcess;
+    conn->open_flag = true;
+    conn->label = label;
+    return conn;
+}
+
+RemoteConn* tcp_connect(const std::string& host, int port) {
+    ensure_winsock();
+    struct addrinfo hints {};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+
+    struct addrinfo* res = nullptr;
+    std::string port_str = std::to_string(port);
+    int rc = ::getaddrinfo(host.c_str(), port_str.c_str(), &hints, &res);
+    if (rc != 0 || !res) {
+        throw LispError("remote-connect: cannot resolve " + host + ":" + port_str);
+    }
+
+    SOCKET sock = INVALID_SOCKET;
+    for (struct addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
+        sock = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (sock == INVALID_SOCKET) continue;
+        if (::connect(sock, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == 0) {
+            break;
+        }
+        ::closesocket(sock);
+        sock = INVALID_SOCKET;
+    }
+    ::freeaddrinfo(res);
+
+    if (sock == INVALID_SOCKET) {
+        throw LispError("remote-connect: failed to connect to " + host + ":" + port_str);
+    }
+    int one = 1;
+    ::setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+
+    auto* conn = new RemoteConn();
+    conn->ch.is_socket = true;
+    conn->ch.sock = sock;
+    conn->open_flag = true;
+    conn->label = host + ":" + port_str;
+    return conn;
+}
+
+int serve_rpc_session_ch(Rc<EnvObj> root_env, const WireChannel& ch) {
+    MsgType type;
+    std::vector<uint8_t> payload;
+
+    while (true) {
+        try {
+            if (!read_frame_ch(ch, type, payload)) break;
+        } catch (const std::exception& e) {
+            std::cerr << "[remote-worker] protocol error: " << e.what() << "\n";
+            return 1;
+        }
+        if (type == REQ_SHUTDOWN) break;
+
+        try {
+            BinReader r(payload.data(), payload.size());
+            Val result = Val::make_void();
+            switch (type) {
+                case REQ_PING:
+                    result = make_symbol("pong");
+                    break;
+                case REQ_EVAL_STR: {
+                    std::string code = r.str();
+                    result = eval_string(code, root_env, "<remote>");
+                    break;
+                }
+                case REQ_EVAL_EXPR: {
+                    Val expr = decode_val(r, root_env.get());
+                    result = eval(std::move(expr), root_env);
+                    break;
+                }
+                case REQ_SET_VAR: {
+                    std::string name = r.str();
+                    Val val = decode_val(r, root_env.get());
+                    root_env->define(name, std::move(val));
+                    result = Val::make_void();
+                    break;
+                }
+                case REQ_GET_VAR: {
+                    std::string name = r.str();
+                    result = root_env->get(intern_symbol(name));
+                    break;
+                }
+                case REQ_CALL_FN: {
+                    std::string fn_name = r.str();
+                    Val args_list = decode_val(r, root_env.get());
+                    Val proc = root_env->get(intern_symbol(fn_name));
+                    auto args_vec = list_to_vec(args_list, "remote-call");
+                    result = apply_proc(proc, args_vec, root_env.get());
+                    break;
+                }
+                default:
+                    throw LispError("unknown RPC request type " + std::to_string(static_cast<int>(type)));
+            }
+            BinWriter w;
+            encode_val(w, result);
+            write_frame_ch(ch, RESP_OK, w.data());
+        } catch (const std::exception& e) {
+            BinWriter w;
+            w.str(e.what());
+            try { write_frame_ch(ch, RESP_ERR, w.data()); } catch (...) { break; }
+        }
+    }
+    return 0;
+}
+
+int run_tcp_server_env(Rc<EnvObj> root_env, const std::string& bind_spec, int max_clients) {
+    ensure_winsock();
+    std::string host = "127.0.0.1";
+    int port = 0;
+    auto colon = bind_spec.rfind(':');
+    if (colon == std::string::npos) {
+        port = std::stoi(bind_spec);
+    } else {
+        host = bind_spec.substr(0, colon);
+        if (host.empty()) host = "0.0.0.0";
+        port = std::stoi(bind_spec.substr(colon + 1));
+    }
+
+    SOCKET srv = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (srv == INVALID_SOCKET) throw LispError("remote-serve: socket() failed");
+    int one = 1;
+    ::setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+
+    struct sockaddr_in addr {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    if (host == "0.0.0.0" || host == "*") {
+        addr.sin_addr.s_addr = INADDR_ANY;
+    } else {
+        if (::inet_pton(AF_INET, host.c_str(), &addr.sin_addr) <= 0) {
+            ::closesocket(srv);
+            throw LispError("remote-serve: invalid bind IP address '" + host + "'");
+        }
+    }
+    if (::bind(srv, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::closesocket(srv);
+        throw LispError("remote-serve: bind(" + host + ":" + std::to_string(port) + ") failed");
+    }
+    if (::listen(srv, 16) != 0) {
+        ::closesocket(srv);
+        throw LispError("remote-serve: listen() failed");
+    }
+    int alen = sizeof(addr);
+    if (::getsockname(srv, reinterpret_cast<struct sockaddr*>(&addr), &alen) == 0) {
+        port = ntohs(addr.sin_port);
+    }
+    std::cout << "[litorch-serve] Listening on " << host << ":" << port << "\n" << std::flush;
+
+    int served = 0;
+    while (max_clients <= 0 || served < max_clients) {
+        struct sockaddr_in cli_addr {};
+        int cli_len = sizeof(cli_addr);
+        SOCKET cli = ::accept(srv, reinterpret_cast<struct sockaddr*>(&cli_addr), &cli_len);
+        if (cli == INVALID_SOCKET) break;
+        ::setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+        WireChannel ch;
+        ch.is_socket = true;
+        ch.sock = cli;
+        serve_rpc_session_ch(root_env, ch);
+        ::closesocket(cli);
+        ++served;
+    }
+    ::closesocket(srv);
+    return 0;
+}
+
+#else
 
 RemoteConn* spawn_subprocess(const std::vector<std::string>& argv_vec, const std::string& label) {
     int p_in[2] = {-1, -1};   // parent writes p_in[1] -> child reads p_in[0]
@@ -699,12 +1150,23 @@ int run_tcp_server_env(Rc<EnvObj> root_env, const std::string& bind_spec, int ma
     return 0;
 }
 
+#endif
+
 }  // namespace
 
 int run_remote_worker(Interpreter& interp, int read_fd, int write_fd) {
+#if defined(_WIN32)
+    WireChannel ch;
+    ch.is_socket = false;
+    ch.is_crt_fd = true;
+    ch.read_fd = read_fd;
+    ch.write_fd = write_fd;
+    return serve_rpc_session_ch(interp.global_env(), ch);
+#else
     set_cloexec(read_fd);
     set_cloexec(write_fd);
     return serve_rpc_session_env(interp.global_env(), read_fd, write_fd);
+#endif
 }
 
 int run_remote_server(Interpreter& interp, const std::string& bind_spec, int max_clients) {
@@ -712,7 +1174,9 @@ int run_remote_server(Interpreter& interp, const std::string& bind_spec, int max
 }
 
 void register_remote(EnvObj* env) {
+#if !defined(_WIN32)
     std::signal(SIGPIPE, SIG_IGN);
+#endif
 
     auto def = [&](const char* name, BuiltinFn fn) {
         env->define(name, make_builtin(name, std::move(fn)));
@@ -792,10 +1256,10 @@ void register_remote(EnvObj* env) {
         BinWriter w;
         if (args[1].is_string()) {
             w.str(args[1].as_string()->value());
-            write_frame(c->write_fd, REQ_EVAL_STR, w.data());
+            c->send_frame(REQ_EVAL_STR, w.data());
         } else {
             encode_val(w, args[1]);
-            write_frame(c->write_fd, REQ_EVAL_EXPR, w.data());
+            c->send_frame(REQ_EVAL_EXPR, w.data());
         }
         return Val::make_void();
     });
@@ -807,7 +1271,7 @@ void register_remote(EnvObj* env) {
         BinWriter w;
         w.str(sym_or_str(args[1], "remote-send-set!"));
         encode_val(w, args[2]);
-        write_frame(c->write_fd, REQ_SET_VAR, w.data());
+        c->send_frame(REQ_SET_VAR, w.data());
         return Val::make_void();
     });
 
@@ -817,7 +1281,7 @@ void register_remote(EnvObj* env) {
         if (!c->alive()) throw LispError("remote-send-get!: connection is closed");
         BinWriter w;
         w.str(sym_or_str(args[1], "remote-send-get!"));
-        write_frame(c->write_fd, REQ_GET_VAR, w.data());
+        c->send_frame(REQ_GET_VAR, w.data());
         return Val::make_void();
     });
 
@@ -828,7 +1292,7 @@ void register_remote(EnvObj* env) {
         BinWriter w;
         w.str(sym_or_str(args[1], "remote-send-call!"));
         encode_val(w, args[2]);
-        write_frame(c->write_fd, REQ_CALL_FN, w.data());
+        c->send_frame(REQ_CALL_FN, w.data());
         return Val::make_void();
     });
 
@@ -836,7 +1300,7 @@ void register_remote(EnvObj* env) {
         if (args.size() != 1) throw LispError("remote-send-ping!: expects 1 conn");
         auto* c = expect_conn("remote-send-ping!", args[0]);
         if (!c->alive()) throw LispError("remote-send-ping!: connection is closed");
-        write_frame(c->write_fd, REQ_PING, {});
+        c->send_frame(REQ_PING, {});
         return Val::make_void();
     });
 
@@ -845,11 +1309,7 @@ void register_remote(EnvObj* env) {
         auto* c = expect_conn("remote-ready?", args[0]);
         if (!c->alive()) return Val::make_bool(false);
         int timeout_ms = (args.size() == 2) ? static_cast<int>(args[1].as_number()) : 0;
-        struct pollfd pfd {};
-        pfd.fd = c->read_fd;
-        pfd.events = POLLIN;
-        int rc = ::poll(&pfd, 1, timeout_ms);
-        return Val::make_bool(rc > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)));
+        return Val::make_bool(c->poll_ready(timeout_ms));
     });
 
     def("remote-recv!", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
@@ -858,7 +1318,7 @@ void register_remote(EnvObj* env) {
         if (!c->alive()) throw LispError("remote-recv!: connection is closed");
         MsgType type;
         std::vector<uint8_t> payload;
-        if (!read_frame(c->read_fd, type, payload)) {
+        if (!c->recv_frame(type, payload)) {
             c->close_conn(false);
             throw LispError("remote-recv!: peer closed connection unexpectedly");
         }

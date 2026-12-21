@@ -31,23 +31,26 @@
 (define *video-os* (try (os-platform) (catch _ 'linux)))
 
 (define *video-camera-backend*
-  (cond ((eq? *video-os* 'macos) 'avfoundation)
-        ((eq? *video-os* 'linux) 'v4l2)
+  (cond ((eq? *video-os* 'macos)   'avfoundation)
+        ((eq? *video-os* 'windows) 'ffmpeg)
+        ((eq? *video-os* 'linux)   'v4l2)
         (else 'unknown)))
 
 (define (video-backend)
-  "Return the active OS live-camera backend symbol (`'v4l2` on Linux, `'avfoundation` on macOS)."
+  "Return the active OS video backend symbol (`'v4l2` on Linux, `'avfoundation` on macOS, `'ffmpeg` on Windows)."
   *video-camera-backend*)
 
 (try video-capabilities
      (catch _
-       (let* ((so-rel (cond ((eq? *video-os* 'macos) "build/liblitorch_video_macos.so")
-                            ((eq? *video-os* 'linux) "build/liblitorch_video.so")
+       (let* ((so-rel (cond ((eq? *video-os* 'macos)   "build/liblitorch_video_macos.so")
+                            ((eq? *video-os* 'windows) "build/litorch_video_win32.dll")
+                            ((eq? *video-os* 'linux)   "build/liblitorch_video.so")
                             (else (error "lib/video.scm: unsupported OS platform:" *video-os*))))
               (cand   (or (resolve-load-path so-rel)
                           (and (file-exists? so-rel) so-rel)
                           (and (file-exists? (string-append "../" so-rel)) (string-append "../" so-rel))
-                          (error (format "lib/video.scm: ~a not found — run `make video`" so-rel)))))
+                          (if (eq? *video-os* 'windows) so-rel
+                              (error (format "lib/video.scm: ~a not found — run `make video`" so-rel))))))
          (ffi-load-extension cand))))
 
 ;; ==================== Internal Option Parser & OS Camera Dispatch ====================

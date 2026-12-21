@@ -171,7 +171,7 @@ Val guard_faiss(const char* ctx, Fn&& fn) {
 
 }  // namespace litorch_faiss
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     using namespace litorch;
     using namespace litorch_faiss;
 

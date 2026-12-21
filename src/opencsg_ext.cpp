@@ -888,7 +888,7 @@ LiTorchCSGWidget* expect_widget(const Val& v, const char* ctx) {
 
 // ==================== LiTorch Extension Entrypoint ====================
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     using namespace litorch;
     using namespace litorch_opencsg;
 

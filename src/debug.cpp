@@ -1,5 +1,6 @@
 #include "debug.hpp"
 #include "eval.hpp"
+#include "platform.hpp"
 #include "reader.hpp"
 #include "vm.hpp"
 
@@ -7,14 +8,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
-#include <poll.h>
-#include <readline/history.h>
-#include <readline/readline.h>
 #include <sstream>
-#include <unistd.h>
 #include <unordered_set>
 #include <vector>
+
+#if defined(_WIN32)
+#  include <conio.h>
+#else
+#  include <poll.h>
+#  include <readline/history.h>
+#  include <readline/readline.h>
+#  include <unistd.h>
+#endif
 
 namespace litorch {
 
@@ -29,10 +36,149 @@ struct BreakContinueSignal {
 };
 
 int g_break_depth = 0;
+EnvObj* g_completion_env = nullptr;
+
+#if defined(_WIN32)
+
+std::vector<std::string> g_win_history;
+bool g_win_history_loaded = false;
+
+BOOL WINAPI win_console_ctrl_handler(DWORD ctrl_type) {
+    if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT) {
+        g_sigint_requested = 1;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+std::string history_path() {
+    const char* home = std::getenv("USERPROFILE");
+    if (!home || !*home) home = std::getenv("HOME");
+    if (!home || !*home) return "";
+    return std::string(home) + "\\.litorch_history";
+}
+
+void ensure_readline_init() {
+    if (g_win_history_loaded) return;
+    g_win_history_loaded = true;
+    std::string hf = history_path();
+    if (!hf.empty()) {
+        std::ifstream ifs(hf);
+        std::string ln;
+        while (std::getline(ifs, ln)) {
+            if (!ln.empty()) g_win_history.push_back(ln);
+        }
+    }
+}
+
+void add_repl_history(const std::string& line) {
+    if (line.empty()) return;
+    if (g_win_history.empty() || g_win_history.back() != line) {
+        g_win_history.push_back(line);
+    }
+}
+
+void save_repl_history() {
+    std::string hf = history_path();
+    if (hf.empty()) return;
+    std::ofstream ofs(hf);
+    size_t start = g_win_history.size() > 1000 ? g_win_history.size() - 1000 : 0;
+    for (size_t i = start; i < g_win_history.size(); ++i) {
+        ofs << g_win_history[i] << "\n";
+    }
+}
+
+// Non-blocking Windows console line reader that pumps Qt/GUI REPL event hooks
+// every 10 ms while waiting for keystrokes, with backspace & Up/Down history.
+int read_repl_line(const char* prompt, bool interactive_tty, std::string& out_line) {
+    out_line.clear();
+    if (interactive_tty) {
+        ensure_readline_init();
+        std::cout << prompt << std::flush;
+        size_t hist_idx = g_win_history.size();
+        auto redraw_line = [&](size_t prev_len) {
+            std::cout << '\r' << prompt << out_line;
+            if (prev_len > out_line.size()) {
+                std::cout << std::string(prev_len - out_line.size(), ' ');
+                std::cout << '\r' << prompt << out_line;
+            }
+            std::cout << std::flush;
+        };
+        while (true) {
+            if (g_sigint_requested) {
+                g_sigint_requested = 0;
+                std::cout << "^C\n" << std::flush;
+                return -1;
+            }
+            auto hook = get_repl_event_hook();
+            if (hook) hook();
+            if (::_kbhit()) {
+                int ch = ::_getch();
+                if (ch == 0 || ch == 0xE0) {
+                    int ext = ::_getch();
+                    size_t prev_len = out_line.size();
+                    if (ext == 72 && hist_idx > 0) {  // Up arrow
+                        --hist_idx;
+                        out_line = g_win_history[hist_idx];
+                        redraw_line(prev_len);
+                    } else if (ext == 80 && hist_idx < g_win_history.size()) {  // Down arrow
+                        ++hist_idx;
+                        out_line = (hist_idx < g_win_history.size()) ? g_win_history[hist_idx] : "";
+                        redraw_line(prev_len);
+                    }
+                    continue;
+                }
+                if (ch == 3) {  // Ctrl-C
+                    std::cout << "^C\n" << std::flush;
+                    return -1;
+                }
+                if (ch == 4 || ch == 26) {  // Ctrl-D / Ctrl-Z
+                    if (out_line.empty()) {
+                        std::cout << "\n" << std::flush;
+                        return 0;
+                    }
+                    continue;
+                }
+                if (ch == '\r' || ch == '\n') {
+                    std::cout << "\n" << std::flush;
+                    return 1;
+                }
+                if (ch == '\b' || ch == 127) {
+                    if (!out_line.empty()) {
+                        out_line.pop_back();
+                        std::cout << "\b \b" << std::flush;
+                    }
+                    continue;
+                }
+                if (ch >= 32 && ch < 127) {
+                    out_line.push_back(static_cast<char>(ch));
+                    std::cout << static_cast<char>(ch) << std::flush;
+                }
+            } else {
+                ::Sleep(hook ? 10 : 25);
+            }
+        }
+    } else {
+        std::cout << prompt << std::flush;
+        if (!std::getline(std::cin, out_line)) {
+            if (std::cin.fail() && g_sigint_requested) {
+                g_sigint_requested = 0;
+                std::cin.clear();
+                std::cout << "\n" << std::flush;
+                return -1;
+            }
+            std::cout << "\n" << std::flush;
+            return 0;
+        }
+        return 1;
+    }
+}
+
+#else
+
 bool g_readline_initialized = false;
 volatile bool g_in_readline = false;
 volatile bool g_rl_interrupted = false;
-EnvObj* g_completion_env = nullptr;
 
 void sigint_handler(int) {
     g_sigint_requested = 1;
@@ -150,6 +296,19 @@ void ensure_readline_init() {
     }
 }
 
+void add_repl_history(const std::string& line) {
+    if (!line.empty()) {
+        add_history(line.c_str());
+    }
+}
+
+void save_repl_history() {
+    std::string hf = history_path();
+    if (!hf.empty()) {
+        write_history(hf.c_str());
+    }
+}
+
 // Read one balanced line from Readline (if TTY) or std::cin (if piped).
 // Returns: 1 = got line, 0 = EOF, -1 = interrupted by Ctrl-C.
 int read_repl_line(const char* prompt, bool interactive_tty, std::string& out_line) {
@@ -188,6 +347,8 @@ int read_repl_line(const char* prompt, bool interactive_tty, std::string& out_li
         return 1;
     }
 }
+
+#endif
 
 std::string trim_ws(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r\n");
@@ -283,19 +444,27 @@ void print_backtrace(const std::vector<VmFrameSummary>& bt, size_t selected_rev_
 }  // namespace
 
 void install_sigint_handler() {
+#if defined(_WIN32)
+    ::SetConsoleCtrlHandler(win_console_ctrl_handler, TRUE);
+#else
     struct sigaction sa {};
     sa.sa_handler = sigint_handler;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;  // intentionally no SA_RESTART so poll()/read() wake immediately
     sigaction(SIGINT, &sa, nullptr);
+#endif
 }
 
 void restore_default_sigint_handler() {
+#if defined(_WIN32)
+    ::SetConsoleCtrlHandler(win_console_ctrl_handler, FALSE);
+#else
     struct sigaction sa {};
     sa.sa_handler = SIG_DFL;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
     sigaction(SIGINT, &sa, nullptr);
+#endif
 }
 
 int break_repl_depth() {
@@ -312,7 +481,7 @@ Val enter_break_repl(const std::string& reason, EnvObj* fallback_env, bool captu
         }
     } dguard;
 
-    const bool interactive_tty = (isatty(STDIN_FILENO) != 0);
+    const bool interactive_tty = stdin_is_tty();
     const size_t n_vm_frames = capture_vm ? vm_frame_count() : 0;
     const bool using_vm = (n_vm_frames > 0);
 
@@ -473,7 +642,7 @@ Val enter_break_repl(const std::string& reason, EnvObj* fallback_env, bool captu
             continue;
         }
         if (interactive_tty && !buffer.empty()) {
-            add_history(buffer.c_str());
+            add_repl_history(buffer);
         }
 
         std::string to_eval = colon_wrapped ? ("(" + buffer + ")") : buffer;
@@ -500,7 +669,7 @@ Val enter_break_repl(const std::string& reason, EnvObj* fallback_env, bool captu
 }
 
 void run_top_repl(Interpreter& interp) {
-    bool interactive_tty = (isatty(STDIN_FILENO) != 0);
+    bool interactive_tty = stdin_is_tty();
     g_completion_env = interp.global_env().get();
     if (interactive_tty) {
         ensure_readline_init();
@@ -550,7 +719,7 @@ void run_top_repl(Interpreter& interp) {
             continue;
         }
         if (interactive_tty && !buffer.empty()) {
-            add_history(buffer.c_str());
+            add_repl_history(buffer);
         }
 
         std::string to_eval = colon_wrapped ? ("(" + buffer + ")") : buffer;
@@ -572,10 +741,7 @@ void run_top_repl(Interpreter& interp) {
     }
 
     if (interactive_tty) {
-        std::string hf = history_path();
-        if (!hf.empty()) {
-            write_history(hf.c_str());
-        }
+        save_repl_history();
     }
     g_completion_env = nullptr;
 }

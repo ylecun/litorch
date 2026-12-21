@@ -6,6 +6,10 @@
 
 #include "../src/value.hpp"
 
+#ifndef LITORCH_INIT_FN
+#  define LITORCH_INIT_FN extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env)
+#endif
+
 #include <string>
 #include <tuple>
 #include <type_traits>

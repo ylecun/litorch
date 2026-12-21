@@ -323,15 +323,26 @@ Usage: `(define-constant PI 3.141592653589793 [\"docstring\"])`."
 (define addpath add-load-path!
   "Lush-style alias for `add-load-path!`.")
 
+(define (%path-is-abs? p)
+  (let ((n (string-length p)))
+    (or (and (> n 0) (or (eq? (string-ref p 0) #\/) (eq? (string-ref p 0) #\\)))
+        (and (>= n 2) (eq? (string-ref p 1) #\:)))))
+
 (define (resolve-load-path name)
   "Resolve library/file `name` using search order:
   1. Current working directory (.)
   2. Directory of the file currently being loaded
   3. Each directory in `*load-path*` (including `lib` and its subdirectories)
-Automatically tries appending `.scm` if omitted. Returns resolved path string or `#f`."
-  (let* ((variants (if (%path-ends-with? name ".scm")
-                       (list name)
-                       (list name (string-append name ".scm"))))
+Automatically tries appending `.scm` if omitted (and `.dll` alternatives on Windows). Returns resolved path string or `#f`."
+  (let* ((win? (eq? (try (os-platform) (catch _ 'linux)) 'windows))
+         (variants
+          (cond
+            ((%path-ends-with? name ".scm") (list name))
+            ((and win? (%path-ends-with? name ".so"))
+             (let* ((base (substring name 0 (- (string-length name) 3)))
+                    (dll  (string-append base ".dll")))
+               (list name dll)))
+            (else (list name (string-append name ".scm")))))
          (try-variants
           (lambda (dir)
             (let loop ((vs variants))
@@ -341,7 +352,7 @@ Automatically tries appending `.scm` if omitted. Returns resolved path string or
                     (if (regular-file? cand)
                         cand
                         (loop (cdr vs)))))))))
-    (if (and (> (string-length name) 0) (eq? (string-ref name 0) #\/))
+    (if (%path-is-abs? name)
         (try-variants #f)
         (let* ((cur-file (current-load-file))
                (cur-dir  (if cur-file (%path-dirname cur-file) ""))
