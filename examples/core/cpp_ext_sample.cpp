@@ -18,7 +18,7 @@ void c_scale_float32_inplace(float* data, int64_t n, float factor) {
 }
 
 // Native C++ extension entrypoint loaded via (ffi-load-extension "build/libcpp_ext_sample.so")
-void litorch_init(litorch::EnvObj* env) {
+LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     // 1. Scalar C++ lambda
     litorch::ffi::register_fn(env, "cpp-distance", [](double x1, double y1, double x2, double y2) {
         double dx = x2 - x1;

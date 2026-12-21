@@ -1,10 +1,10 @@
 #include "ffi.hpp"
 #include "eval.hpp"
+#include "platform.hpp"
 #include "torch_hooks.hpp"
 
 #include <cstring>
 #include <cstdlib>
-#include <dlfcn.h>
 #include <sstream>
 
 namespace litorch {
@@ -269,16 +269,15 @@ FFILibObj::FFILibObj(void* handle, std::string path, bool owned)
 
 FFILibObj::~FFILibObj() {
     if (handle_ && owned_) {
-        dlclose(handle_);
+        dl_close_lib(handle_);
         handle_ = nullptr;
     }
 }
 
 void* FFILibObj::lookup_symbol(const std::string& name) const {
-    dlerror();  // clear existing error
-    void* sym = dlsym(handle_, name.c_str());
-    const char* err = dlerror();
-    if (err != nullptr) {
+    std::string err;
+    void* sym = dl_find_sym(handle_, name.c_str(), err);
+    if (!err.empty()) {
         throw LispError("ffi-sym: could not resolve '" + name + "': " + err);
     }
     return sym;
@@ -437,23 +436,23 @@ void register_ffi(EnvObj* env) {
         env->define(name, make_builtin(name, std::move(fn)));
     };
 
-    auto dlopen_with_torch_fallback = [](const char* cpath, int flags, EnvObj* call_env, std::string& err_out) -> void* {
-        void* handle = dlopen(cpath, flags);
+    auto dlopen_with_torch_fallback = [](const char* cpath, bool now_binding, EnvObj* call_env, std::string& err_out) -> void* {
+        std::string first_err;
+        void* handle = dl_open_lib(cpath, /*global_scope=*/false, now_binding, first_err);
         if (handle) return handle;
-        const char* raw_err = dlerror();
-        std::string first_err = raw_err ? raw_err : "unknown dlopen error";
         if (cpath && !torch_is_loaded() &&
             (first_err.find("undefined symbol") != std::string::npos ||
              first_err.find("Symbol not found") != std::string::npos ||
              first_err.find("TensorObj") != std::string::npos ||
-             first_err.find("torch") != std::string::npos)) {
+             first_err.find("torch") != std::string::npos ||
+             first_err.find("specified module could not be found") != std::string::npos)) {
             try {
                 ensure_torch_loaded(call_env);
-                handle = dlopen(cpath, flags);
+                std::string err2;
+                handle = dl_open_lib(cpath, /*global_scope=*/false, now_binding, err2);
                 if (handle) return handle;
-                const char* raw_err2 = dlerror();
-                if (raw_err2) {
-                    err_out = raw_err2;
+                if (!err2.empty()) {
+                    err_out = err2;
                     return nullptr;
                 }
             } catch (...) {
@@ -471,14 +470,14 @@ void register_ffi(EnvObj* env) {
         const char* cpath = nullptr;
         bool owned = false;
         if (args.size() == 1 && args[0].is_truthy() && !args[0].is_nil()) {
-            path = args[0].as_string()->value();
+            path = resolve_native_lib_path(args[0].as_string()->value());
             if (!path.empty()) {
                 cpath = path.c_str();
                 owned = true;
             }
         }
         std::string err;
-        void* handle = dlopen_with_torch_fallback(cpath, RTLD_LAZY | RTLD_LOCAL, call_env, err);
+        void* handle = dlopen_with_torch_fallback(cpath, /*now_binding=*/false, call_env, err);
         if (!handle) {
             throw LispError("ffi-open: failed to open '" + path + "': " + err);
         }
@@ -646,22 +645,22 @@ void register_ffi(EnvObj* env) {
         if (args.size() != 1) {
             throw LispError("ffi-load-extension: expects (ffi-load-extension path)");
         }
-        std::string path = args[0].as_string()->value();
-        if (path.find("liblitorch_torch") != std::string::npos) {
+        std::string path = resolve_native_lib_path(args[0].as_string()->value());
+        if (path.find("liblitorch_torch") != std::string::npos ||
+            path.find("litorch_torch") != std::string::npos) {
             ensure_torch_loaded(call_env, path);
             return Val::make_bool(true);
         }
         std::string dl_err;
-        void* handle = dlopen_with_torch_fallback(path.c_str(), RTLD_NOW | RTLD_LOCAL, call_env, dl_err);
+        void* handle = dlopen_with_torch_fallback(path.c_str(), /*now_binding=*/true, call_env, dl_err);
         if (!handle) {
             throw LispError("ffi-load-extension: failed to load '" + path + "': " + dl_err);
         }
         using InitFn = void (*)(EnvObj*);
-        dlerror();
-        auto init_fn = reinterpret_cast<InitFn>(dlsym(handle, "litorch_init"));
-        const char* err = dlerror();
-        if (err != nullptr || !init_fn) {
-            dlclose(handle);
+        std::string sym_err;
+        auto init_fn = reinterpret_cast<InitFn>(dl_find_sym(handle, "litorch_init", sym_err));
+        if (!sym_err.empty() || !init_fn) {
+            dl_close_lib(handle);
             throw LispError("ffi-load-extension: symbol 'litorch_init' not found in '" + path + "'");
         }
         loaded_extensions().push_back(handle);

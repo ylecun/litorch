@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gc.hpp"
+#include "platform.hpp"
 
 #include <cstdint>
 #include <functional>

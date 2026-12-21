@@ -205,7 +205,7 @@ torch::ScalarType optional_dtype(const std::vector<Val>& args, size_t idx,
 
 }  // namespace litorch_mj
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     using namespace litorch;
     using namespace litorch_mj;
 

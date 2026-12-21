@@ -7,8 +7,13 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#include <unistd.h>
 #include <vector>
+#if defined(_WIN32)
+#  include <fcntl.h>
+#  include <io.h>
+#else
+#  include <unistd.h>
+#endif
 
 namespace {
 
@@ -69,9 +74,17 @@ int main(int argc, char** argv) {
     int rpc_in_fd = -1;
     int rpc_out_fd = -1;
     if (worker_mode) {
+#if defined(_WIN32)
+        rpc_in_fd = ::_dup(::_fileno(stdin));
+        rpc_out_fd = ::_dup(::_fileno(stdout));
+        ::_dup2(::_fileno(stderr), ::_fileno(stdout));
+        ::_setmode(rpc_in_fd, _O_BINARY);
+        ::_setmode(rpc_out_fd, _O_BINARY);
+#else
         rpc_in_fd = ::dup(STDIN_FILENO);
         rpc_out_fd = ::dup(STDOUT_FILENO);
         ::dup2(STDERR_FILENO, STDOUT_FILENO);
+#endif
     } else if (serve_spec.empty()) {
         // Enable Ctrl-C (SIGINT) -> interactive break REPL in scripts, -e, and REPL
         litorch::install_sigint_handler();
@@ -85,8 +98,13 @@ int main(int argc, char** argv) {
 
         if (worker_mode) {
             int rc = litorch::run_remote_worker(interp, rpc_in_fd, rpc_out_fd);
+#if defined(_WIN32)
+            ::_close(rpc_in_fd);
+            ::_close(rpc_out_fd);
+#else
             ::close(rpc_in_fd);
             ::close(rpc_out_fd);
+#endif
             return rc;
         }
 

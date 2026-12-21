@@ -2989,11 +2989,11 @@ static TorchHooksAutoInstaller g_torch_hooks_auto_installer;
 
 }  // namespace litorch
 
-extern "C" void litorch_torch_register_hooks() {
+extern "C" LITORCH_EXPORT void litorch_torch_register_hooks() {
     litorch::install_hooks_once();
 }
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     litorch::install_hooks_once();
     if (env && !env->torch_registered()) {
         litorch::get_torch_hooks().register_tensor(env);

@@ -1413,7 +1413,7 @@ void register_avfoundation_builtins(litorch::EnvObj* env);
 
 }  // namespace litorch_video
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     using namespace litorch_video;
 #ifdef LITORCH_WITH_FFMPEG
     av_log_set_level(AV_LOG_ERROR);

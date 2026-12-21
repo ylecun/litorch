@@ -2,7 +2,7 @@
 
 **Lisp malleability, Lush-style inline C++17 speed, and full PyTorch (`libtorch`) GPU/autograd power — in one interactive, homoiconic environment.**
 
-LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively on PyTorch (`libtorch`) for **Linux** (CPU, Intel Arc `xpu`, NVIDIA `cuda`, OpenVINO `NPU`) and **macOS** (Apple Silicon `mps` & Intel). It lets Python & PyTorch developers keep familiar tensor ergonomics (`{W @ x + b}`, `(M [1:4, ::-1])`, `(import "nnlib" as 'nn)`, Hugging Face `.safetensors`, local PyTorch ↔ LiTorch translators) while unlocking compile-time macros, inline differentiable C++17 kernels, deterministic O(1) tensor deallocation, a self-hosted homoiconic DL compiler, and a non-blocking live REPL & Qt 6 IDE.
+LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively on PyTorch (`libtorch`) for **Linux** (CPU, Intel Arc `xpu`, NVIDIA `cuda`, OpenVINO `NPU`), **macOS** (Apple Silicon `mps` & Intel), and **Windows** (WSL2 or native MSVC + CMake). It lets Python & PyTorch developers keep familiar tensor ergonomics (`{W @ x + b}`, `(M [1:4, ::-1])`, `(import "nnlib" as 'nn)`, Hugging Face `.safetensors`, local PyTorch ↔ LiTorch translators) while unlocking compile-time macros, inline differentiable C++17 kernels, deterministic O(1) tensor deallocation, a self-hosted homoiconic DL compiler, and a non-blocking live REPL & Qt 6 IDE.
 
 > **New to LiTorch?** Start with the **[Friendly Guided Tour (No Lisp or Autograd Needed)](docs/teaser_general.md)**, the **[3-Minute Teaser for Python & PyTorch Developers](docs/teaser.md)** (or run `./litorch examples/core/teaser.scm`), and the **[Complete LiTorch Tutorial](docs/tutorial.md)**.
 
@@ -51,6 +51,8 @@ LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively o
 | **Linux (Intel Arc XPU)** | `./scripts/setup_intel_accel.sh --xpu` or `make -j$(nproc) USE_XPU=1` |
 | **Linux (OpenVINO NPU/GPU)** | `./scripts/setup_intel_accel.sh --openvino` or `make openvino` |
 | **macOS (Apple Silicon MPS / Intel)** | `bash scripts/setup_macos.sh` |
+| **Windows (WSL2 — recommended)** | Ubuntu 24.04 in WSL2 + `make -j$(nproc)` (see [Windows Guide](docs/README.md#building-on-windows)) |
+| **Windows (Native MSVC + CMake)** | `cmake -B build-win -G "Visual Studio 17 2022" -A x64 ... && cmake --build build-win --config Release` |
 | **Custom `libtorch` path** | `make -j$(nproc) TORCH_PREFIX=/path/to/libtorch` |
 | **Run full test suite (53 suites)** | `make test` |
 | **Launch interactive REPL** | `./litorch` (try `(help)` or `(help 'nnlib)`) |
@@ -76,7 +78,7 @@ Complete manual and build guide: **[docs/README.md](docs/README.md)**.
 - **[Complete LiTorch Tutorial (Python & PyTorch → LiTorch)](docs/tutorial.md)** — Hands-on illustrated guide from REPL/IDE/Emacs and Scheme fundamentals to autograd, transpiler, DWIM, macros, live debugging, inline C++17, FFI, and modern AI packages
 - **[Why Homoiconicity + Autograd? Superpowers Unlocked](docs/homoiconicity_autograd.md)** — Runnable examples of AST rewriting, differentiable program synthesis, Z3 CEGIS training, hybrid symbolic–numeric AD, and self-modifying graphs
 - **[Homoiconic Deep Learning Compiler Suite](docs/dl_compiler.md)** — Algebraic graph fusion (`dl_opt`), Z3 static shape proofs (`shape_verify`), and zero-tape OpenMP AD (`ad_compile`)
-- **[Overview, Building (Linux & macOS) & CLI/REPL Guide](docs/README.md)** — Prerequisites, build flags, REPL shortcuts, debugger, and repository map
+- **[Overview, Building (Linux, macOS & Windows) & CLI/REPL Guide](docs/README.md)** — Prerequisites, build flags, WSL2/MSVC setup, REPL shortcuts, debugger, and repository map
 - **[Examples Catalog](examples/README.md)** — 35+ runnable demos organized by domain
 
 ### Core Language, Runtime & Standard Library (`lib/`)

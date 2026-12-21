@@ -4,35 +4,39 @@
 ;;
 ;; Automatically detects the host OS via `(os-platform)` and loads the appropriate
 ;; machine-dependent native backend:
-;;   - Linux : `build/liblitorch_music.so`       (ALSA PCM + ALSA Sequencer / PipeWire bridge)
-;;   - macOS : `build/liblitorch_music_macos.so` (CoreAudio AudioQueue + CoreMIDI)
+;;   - Linux   : `build/liblitorch_music.so`       (ALSA PCM + ALSA Sequencer / PipeWire bridge)
+;;   - macOS   : `build/liblitorch_music_macos.so` (CoreAudio AudioQueue + CoreMIDI)
+;;   - Windows : `litorch_music_win32.dll`         (WinMM PCM + WinMM MIDI)
 ;;
 ;; Classes:
 ;;   AudioOut  — Low-latency float32 PCM output (blocking or background ring-buffer async)
 ;;   AudioIn   — Low-latency float32 PCM capture returning PyTorch tensors
-;;   MidiPort  — Bidirectional MIDI port (ALSA Sequencer on Linux / CoreMIDI on macOS)
+;;   MidiPort  — Bidirectional MIDI port (ALSA Sequencer on Linux / CoreMIDI on macOS / WinMM on Windows)
 ;;   MidiOut   — Output-focused MidiPort subclass
 ;;   MidiIn    — Input-focused MidiPort subclass
 
 (define *music-os* (try (os-platform) (catch _ 'linux)))
 
 (define *music-backend*
-  (cond ((eq? *music-os* 'macos) 'coreaudio-coremidi)
-        ((eq? *music-os* 'linux) 'alsa-pipewire)
+  (cond ((eq? *music-os* 'macos)   'coreaudio-coremidi)
+        ((eq? *music-os* 'windows) 'winmm)
+        ((eq? *music-os* 'linux)   'alsa-pipewire)
         (else 'unknown)))
 
 (define (music-backend)
-  "Return the active OS audio/MIDI backend symbol (`'alsa-pipewire` on Linux, `'coreaudio-coremidi` on macOS)."
+  "Return the active OS audio/MIDI backend symbol (`'alsa-pipewire` on Linux, `'coreaudio-coremidi` on macOS, `'winmm` on Windows)."
   *music-backend*)
 
 (unless (try (begin music-midi-ports #t) (catch e #f))
-  (let* ((so-rel (cond ((eq? *music-os* 'macos) "build/liblitorch_music_macos.so")
-                       ((eq? *music-os* 'linux) "build/liblitorch_music.so")
+  (let* ((so-rel (cond ((eq? *music-os* 'macos)   "build/liblitorch_music_macos.so")
+                       ((eq? *music-os* 'windows) "build/litorch_music_win32.dll")
+                       ((eq? *music-os* 'linux)   "build/liblitorch_music.so")
                        (else (error "lib/music.scm: unsupported OS platform:" *music-os*))))
          (cand   (or (resolve-load-path so-rel)
                      (and (file-exists? so-rel) so-rel)
                      (and (file-exists? (string-append "../" so-rel)) (string-append "../" so-rel))
-                     (error (format "lib/music.scm: ~a not found — run `make music`" so-rel)))))
+                     (if (eq? *music-os* 'windows) so-rel
+                         (error (format "lib/music.scm: ~a not found — run `make music`" so-rel))))))
     (ffi-load-extension cand)))
 
 ;; ==================== 1. Musical Pitch, Note Names, Scales & Chords ====================

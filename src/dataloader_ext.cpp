@@ -182,7 +182,7 @@ PrefetchLoader* unwrap_loader(const Val& v, const char* ctx) {
 
 }  // namespace litorch_data
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     using namespace litorch;
     using namespace litorch_data;
 

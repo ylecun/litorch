@@ -18,7 +18,7 @@ public:
 };
 
 // Async-signal-safe flag set by the SIGINT (Ctrl-C) handler.
-extern volatile sig_atomic_t g_sigint_requested;
+extern LITORCH_API volatile sig_atomic_t g_sigint_requested;
 
 // Install the SIGINT (Ctrl-C) handler (non-restarting so poll/readline wake up immediately).
 void install_sigint_handler();

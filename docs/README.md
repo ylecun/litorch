@@ -98,11 +98,11 @@ Self-contained optional packages organized under `packages/` with `package.scm` 
 ## Building LiTorch
 
 ### Prerequisites
-- C++17 compiler (`g++` or `clang++`)
-- `libtorch` (PyTorch C++ distribution, C++11 ABI)
-- `libffi` (`ffi.h`, `libffi.so` / `libffi.dylib`)
-- GNU `readline` (`readline/readline.h`, `libreadline.so` / `libreadline.dylib`)
-- Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`) for the optional `build/liblitorch_qt.so` GUI & IDE extension
+- C++17 compiler (`g++`, `clang++`, or MSVC 2022 on Windows)
+- `libtorch` (PyTorch C++ distribution, C++11 ABI on Linux / MSVC Release on Windows)
+- `libffi` (`ffi.h`, `libffi.so` / `libffi.dylib` / `libffi` via `vcpkg` on Windows)
+- GNU `readline` on Linux/macOS (`readline/readline.h`; Windows uses a built-in non-blocking Win32 console REPL)
+- Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`) for the optional GUI & IDE extension (`liblitorch_qt.so` / `litorch_qt.dll`)
 
 ### Building on Linux
 
@@ -156,7 +156,80 @@ make -j$(sysctl -n hw.ncpu)
 > - `lib/video.scm` automatically detects `(os-platform)` = `'macos` and loads the AVFoundation camera + FFmpeg backend (`build/liblitorch_video_macos.so`).
 > - Apple Silicon GPUs can be checked via `(torch-mps-available?)` / `(torch-devices)` and targeted with `(t 'to 'mps)` (see [Hardware Acceleration Guide](accelerators.md#5-apple-silicon-gpu-mps-on-macos)).
 
-A portable `CMakeLists.txt` is also provided for CMake-based builds.
+### Building on Windows
+
+LiTorch can be installed on Windows in two ways: **WSL2** (recommended — full Linux feature parity including all optional SDKs, Qt 6 GUIs via WSLg, and NVIDIA CUDA) or **Native Windows (MSVC + CMake)**.
+
+#### Option A: WSL2 (Recommended — Easiest & Full Feature Set)
+
+On Windows 10/11, WSL2 runs Ubuntu natively with **WSLg** (Qt 6 windows & audio open directly on the Windows desktop) and **NVIDIA CUDA GPU passthrough**:
+
+```powershell
+# 1. In PowerShell (Administrator), install Ubuntu on WSL2 (reboot if prompted):
+wsl --install -d Ubuntu-24.04
+```
+
+Then inside the Ubuntu (WSL2) terminal:
+
+```bash
+# 2. Install system build & optional GUI/audio/video dependencies
+sudo apt update
+sudo apt install -y build-essential git g++ libffi-dev libreadline-dev \
+    qt6-base-dev libgl-dev libasound2-dev libjpeg-dev \
+    libavformat-dev libavcodec-dev libavutil-dev libswscale-dev python3-venv
+
+# 3. Clone LiTorch and install LibTorch via PyTorch wheel
+git clone https://github.com/ylecun/litorch.git
+cd litorch
+python3 -m venv .venv && source .venv/bin/activate
+pip install torch   # or use PyTorch's CUDA index URL for NVIDIA GPUs
+
+# 4. Build and verify
+TORCH_PREFIX=$(python3 -c "import torch, os; print(os.path.dirname(torch.__file__))")
+make -j$(nproc) TORCH_PREFIX="$TORCH_PREFIX" SYS_PREFIX=/usr USE_XPU=0
+./litorch tests/test_scheme.scm
+./litorch tests/test_tensor.scm
+```
+
+#### Option B: Native Windows (MSVC 2022 + CMake)
+
+Native Windows builds use `CMakeLists.txt` with **Visual Studio 2022 (MSVC)** (required by official Windows `libtorch` binaries), `vcpkg` for `libffi`, and Python's `torch` wheel (or a standalone LibTorch zip):
+
+```powershell
+# 1. Prerequisites:
+#    - Visual Studio 2022 (with "Desktop development with C++")
+#    - CMake 3.20+ and Git
+#    - vcpkg: https://github.com/microsoft/vcpkg
+vcpkg install libffi:x64-windows
+
+# 2. Install PyTorch (provides Windows MSVC LibTorch headers + .lib + .dll)
+#    Or download LibTorch directly from https://pytorch.org/get-started/locally/
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install torch
+
+# 3. Configure & build from "x64 Native Tools Command Prompt for VS 2022" (or PowerShell)
+$TORCH_PREFIX = python -c "import torch, os; print(os.path.dirname(torch.__file__))"
+cmake -B build-win -G "Visual Studio 17 2022" -A x64 `
+    -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
+    -DTORCH_PREFIX="$TORCH_PREFIX"
+cmake --build build-win --config Release -j
+
+# 4. Run LiTorch & tests (LibTorch DLLs are copied next to litorch.exe automatically)
+.\build-win\Release\litorch.exe tests\test_scheme.scm
+.\build-win\Release\litorch.exe tests\test_tensor.scm
+.\build-win\Release\litorch.exe
+```
+
+> **Native Windows notes:**
+> - **Built-in Win32 REPL**: Pumps Qt 6 events every 10 ms while waiting for keystrokes (with Up/Down history stored in `%USERPROFILE%\.litorch_history` and `Ctrl-C` break-REPL support) — no GNU Readline needed.
+> - **Native Audio & MIDI (`packages/music`)**: Automatically detects `(os-platform)` = `'windows` and loads the built-in WinMM backend (`litorch_music_win32.dll`, zero external dependencies).
+> - **Optional Qt 6 GUI / IDE & FFmpeg Video**: Pass `-DCMAKE_PREFIX_PATH="C:/Qt/6.x.x/msvc2022_64"` (or install `qtbase`/`ffmpeg` via `vcpkg`) and CMake automatically builds `litorch_qt.dll`, `litorch_gl3d.dll`, and `litorch_video_win32.dll`.
+> - **Inline C++17 (`define-native` / `define-native-autograd`)**: Run from a Visual Studio *x64 Native Tools* prompt so `cl.exe` is on `PATH`; `lib/compiler.scm` automatically emits `LITORCH_EXPORT` DLLs and links against `litorch_core.lib` / `litorch_torch.lib`.
+> - **Remote RPC (`lib/remote.scm`)**: Uses Winsock2 (TCP) and Win32 `CreateProcessA` pipes (`RemoteLiTorch`, `WorkerPool`).
+> - Note: `packages/os` low-level POSIX FDs/signals (`liblitorch_os.so`) are Unix-only; use WSL2 if you need `packages/os` or Linux-only SDKs.
+
+A portable `CMakeLists.txt` is also provided for CMake-based builds on Linux and macOS (`cmake -B build-cmake && cmake --build build-cmake -j`).
 
 ---
 

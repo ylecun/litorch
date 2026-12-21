@@ -984,7 +984,7 @@ LiTorchGL3D* unwrap_gl3d(const Val& v, const char* ctx) {
 
 }  // namespace litorch_gl3d
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     using namespace litorch;
     using namespace litorch_gl3d;
 
