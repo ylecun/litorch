@@ -6,7 +6,7 @@
 ;;   litorch> (win 'set-freq! 12)     ; live-update from the REPL!
 ;;
 ;; Or run standalone:
-;;   ./litorch examples/gui-plotting/gui_tensor_demo.scm --run
+;;   ./litorch examples/gui-plotting/gui_tensor_demo.scm
 
 (import "gui")
 
@@ -50,7 +50,8 @@
       (reset-btn 'on-click
         (lambda ()
           (setq phase 0.0)
-          (freq-slider 'set-value! 6)))
+          (freq-slider 'set-value! 6)
+          (self 'render!)))
 
       ;; Layout tree
       (let* ((controls (HBox freq-label freq-slider anim-cb reset-btn))
@@ -62,7 +63,7 @@
     ;; Animation timer (~30 FPS)
     (timer 'on-timeout
       (lambda ()
-        (when animating
+        (when (and animating (self 'visible?))
           (setq phase (+ phase 0.12))
           (self 'render!))))
 
@@ -96,8 +97,9 @@
 (define win (TensorWaveWindow))
 (win 'show)
 
-;; If launched standalone with --run, enter Qt's main event loop.
-;; Otherwise (e.g. loaded in the interactive REPL), return immediately while
-;; the window stays live via the non-blocking REPL event hook!
-(when (member "--run" *args*)
+;; When launched standalone (./litorch examples/gui-plotting/gui_tensor_demo.scm),
+;; enter Qt's event loop so the window stays open until closed.
+;; When loaded in the interactive REPL (*interactive* is #t), return immediately
+;; while the window stays live via the non-blocking REPL event hook!
+(unless *interactive*
   (app 'run))

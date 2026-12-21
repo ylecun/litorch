@@ -159,7 +159,7 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
 2. **PyTorch Live Tensor Wave Visualizer** ([examples/gui-plotting/gui_tensor_demo.scm](../examples/gui-plotting/gui_tensor_demo.scm)):
    Computes a 2D interference wave field on `libtorch`, renders the RGB `[160, 160, 3]` tensor onto a `Canvas` at 30 FPS, plots a 1D slice on `PlotCanvas`, and exposes live controls.
    ```bash
-   ./litorch examples/gui-plotting/gui_tensor_demo.scm --run
+   ./litorch examples/gui-plotting/gui_tensor_demo.scm
    ```
 
 3. **Lunar Lander Arcade Game** ([examples/simulation-games/lunar_lander.scm](../examples/simulation-games/lunar_lander.scm)):

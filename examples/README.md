@@ -90,7 +90,7 @@ The `examples/` directory mirrors the sections on the [main documentation front 
 | File | Description | Command |
 | :--- | :--- | :--- |
 | [`qt_widgets_demo.scm`](gui-plotting/qt_widgets_demo.scm) | Qt 6 widgets, timed drawings, sliders, text boxes & callbacks showcase (`packages/gui`) | `./litorch examples/gui-plotting/qt_widgets_demo.scm` |
-| [`gui_tensor_demo.scm`](gui-plotting/gui_tensor_demo.scm) | Live animated PyTorch Tensor visualizer in Qt 6 (`packages/gui`) | `./litorch examples/gui-plotting/gui_tensor_demo.scm --run` |
+| [`gui_tensor_demo.scm`](gui-plotting/gui_tensor_demo.scm) | Live animated PyTorch Tensor visualizer in Qt 6 (`packages/gui`) | `./litorch examples/gui-plotting/gui_tensor_demo.scm` |
 | [`plot_gallery_demo.scm`](gui-plotting/plot_gallery_demo.scm) | Matplotlib-style 2×3 multi-panel scientific gallery + dark-theme DL training figure (`packages/plot`, PNG/SVG export) | `./litorch examples/gui-plotting/plot_gallery_demo.scm` |
 | [`plot_interactive_demo.scm`](gui-plotting/plot_interactive_demo.scm) | Interactive Qt 6 Plot Studio (`packages/plot`: live theme/colormap/zoom/3D camera inspector & custom `(plt.interact ...)` controls) | `./litorch examples/gui-plotting/plot_interactive_demo.scm` |
 
