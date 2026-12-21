@@ -4,7 +4,7 @@
 
 LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively on PyTorch (`libtorch`) for **Linux** (CPU, Intel Arc `xpu`, NVIDIA `cuda`, OpenVINO `NPU`) and **macOS** (Apple Silicon `mps` & Intel). It lets Python & PyTorch developers keep familiar tensor ergonomics (`{W @ x + b}`, `(M [1:4, ::-1])`, `(import "nnlib" as 'nn)`, Hugging Face `.safetensors`, local PyTorch ↔ LiTorch translators) while unlocking compile-time macros, inline differentiable C++17 kernels, deterministic O(1) tensor deallocation, a self-hosted homoiconic DL compiler, and a non-blocking live REPL & Qt 6 IDE.
 
-> **New to LiTorch?** Start with the **[Friendly Guided Tour (No Lisp or Autograd Needed)](docs/teaser_general.md)**, the **[3-Minute Teaser for Python & PyTorch Developers](docs/teaser.md)** (or run `./litorch examples/core/teaser.scm`), and the **[16-Chapter Tutorial](docs/tutorial.md)**.
+> **New to LiTorch?** Start with the **[Friendly Guided Tour (No Lisp or Autograd Needed)](docs/teaser_general.md)**, the **[3-Minute Teaser for Python & PyTorch Developers](docs/teaser.md)** (or run `./litorch examples/core/teaser.scm`), and the **[Complete LiTorch Tutorial](docs/tutorial.md)**.
 
 ---
 
@@ -73,7 +73,7 @@ Complete manual and build guide: **[docs/README.md](docs/README.md)**.
 ### Start Here
 - **[Friendly Guided Tour (No Lisp or Autograd Needed)](docs/teaser_general.md)** — Gentle introduction to Lisp syntax, tensors, automatic differentiation, objects, native C++ speed, and live interactivity
 - **[3-Minute Teaser for Python & PyTorch Developers](docs/teaser.md)** — Side-by-side comparison with Python + PyTorch and live showcase (`./litorch examples/core/teaser.scm`)
-- **[16-Chapter Tutorial (Python → PyTorch → LiTorch)](docs/tutorial.md)** — Comprehensive hands-on guide from basics to world models, inline C++, and live debugging
+- **[Complete LiTorch Tutorial (Python & PyTorch → LiTorch)](docs/tutorial.md)** — Hands-on illustrated guide from REPL/IDE/Emacs and Scheme fundamentals to autograd, transpiler, DWIM, macros, live debugging, inline C++17, FFI, and modern AI packages
 - **[Why Homoiconicity + Autograd? Superpowers Unlocked](docs/homoiconicity_autograd.md)** — Runnable examples of AST rewriting, differentiable program synthesis, Z3 CEGIS training, hybrid symbolic–numeric AD, and self-modifying graphs
 - **[Homoiconic Deep Learning Compiler Suite](docs/dl_compiler.md)** — Algebraic graph fusion (`dl_opt`), Z3 static shape proofs (`shape_verify`), and zero-tape OpenMP AD (`ad_compile`)
 - **[Overview, Building (Linux & macOS) & CLI/REPL Guide](docs/README.md)** — Prerequisites, build flags, REPL shortcuts, debugger, and repository map

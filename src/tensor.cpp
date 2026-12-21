@@ -611,11 +611,13 @@ static Val optimizer_dispatch_impl(OptimizerObj* opt, const std::vector<Val>& ar
 
 static void register_tensor_impl(EnvObj* env) {
     auto def = [&](const char* name, auto fn) {
-        env->define(name, make_builtin(name, torch_wrap(name, std::move(fn))));
+        env->define_force(name, make_builtin(name, torch_wrap(name, std::move(fn))));
+        env->protect(name);
     };
     auto def_method = [&](const char* fn_name, const char* method_name, auto fn) {
         BuiltinFn wrapped = torch_wrap(fn_name, std::move(fn));
-        env->define(fn_name, make_builtin(fn_name, wrapped));
+        env->define_force(fn_name, make_builtin(fn_name, wrapped));
+        env->protect(fn_name);
         tensor_methods()[method_name] = std::move(wrapped);
     };
 

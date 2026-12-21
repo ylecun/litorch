@@ -59,6 +59,10 @@ All procedures capture the **lexical environment** where they were defined, not 
 - `(define ((curried a) b) body...)` — curried function shorthand.
 - `(set! sym expr)` — mutates the nearest enclosing lexical binding (or `self` field inside a method). Returns `#<void>`. Throws if unbound.
 - `(setq sym1 expr1 [sym2 expr2 ...])` — evaluates and assigns one or more pairs sequentially to existing lexical bindings or `self` fields inside methods, returning the **last assigned value**.
+- **Global Symbol Protection**: All core syntax keywords (`if`, `lambda`, `let`, `define`, `set!`, `cond`, `begin`, `quote`, ...), C++ builtins (`+`, `car`, `map`, `tensor`, ...), and startup macros (`while`, `for`, `for*`, `repeat`, `import`, `match`, ...) are automatically **protected** against accidental top-level redefinition or mutation (mutable `*earmuff*` dynamic variables like `*load-path*` remain writable, and local lexical shadowing via `let`/`lambda` still works normally):
+  - `(define-constant sym expr ["doc"])` — defines `sym` and immediately protects it.
+  - `(protect! 'sym ...)` / `(unprotect! 'sym ...)` — protect or explicitly unlock global/module symbols (hardwired syntax keywords cannot be unprotected).
+  - `(protected? 'sym)` / `(protected-symbols)` — inspect protection status.
 
 ### Functions & Closures
 - `(lambda (a b) body...)` / `(λ (a b) body...)`
@@ -131,7 +135,7 @@ The evaluator uses an explicit trampoline loop in `eval()`. Calls in tail positi
 - `(list-ref lst idx)`, `(list-tail lst k)`, `(range [start] end [step])`
 - `(apply proc arg1 ... arg-list)`
 - `(map proc l1 ...)`, `(for-each proc l1 ...)`, `(filter pred lst)`
-- `(fold-left proc init lst)`, `(fold-right proc init lst)`
+- `(fold-left proc init lst)` (aliases: `foldl`, `reduce`), `(fold-right proc init lst)` (alias: `foldr`)
 
 ### Vectors
 - `(make-vector n [fill])`, `(vector x ...)`, `(vector-length v)`

@@ -1709,6 +1709,64 @@ void register_builtins(EnvObj* env) {
         return vec_to_list(out);
     });
 
+    // ==================== Symbol Protection (protect!, unprotect!, protected?, protected-symbols) ====================
+
+    def_builtin(env, "protect!", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        if (args.empty()) throw LispError("protect!: expects at least 1 symbol");
+        EnvObj* target = call_env ? call_env : env;
+        while (target && target->parent() && !target->is_module()) {
+            target = target->parent();
+        }
+        for (const auto& a : args) {
+            SymbolObj* sym = a.is_symbol() ? a.as_symbol()
+                                           : (a.is_string() ? intern_symbol(a.as_string()->value())
+                                                            : throw LispError("protect!: expected symbol, got " + a.type_name()));
+            target->protect(sym);
+        }
+        return Val::make_void();
+    });
+
+    def_builtin(env, "unprotect!", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        if (args.empty()) throw LispError("unprotect!: expects at least 1 symbol");
+        EnvObj* target = call_env ? call_env : env;
+        while (target && target->parent() && !target->is_module()) {
+            target = target->parent();
+        }
+        for (const auto& a : args) {
+            SymbolObj* sym = a.is_symbol() ? a.as_symbol()
+                                           : (a.is_string() ? intern_symbol(a.as_string()->value())
+                                                            : throw LispError("unprotect!: expected symbol, got " + a.type_name()));
+            target->unprotect(sym);
+        }
+        return Val::make_void();
+    });
+
+    def_builtin(env, "protected?", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("protected?", args, 1);
+        SymbolObj* sym = args[0].is_symbol() ? args[0].as_symbol()
+                                             : (args[0].is_string() ? intern_symbol(args[0].as_string()->value())
+                                                                    : throw LispError("protected?: expected symbol, got " + args[0].type_name()));
+        EnvObj* cur = call_env ? call_env : env;
+        return Val::make_bool(cur->is_protected(sym));
+    });
+
+    def_builtin(env, "protected-symbols", [env](const std::vector<Val>& args, EnvObj* call_env) -> Val {
+        check_arity("protected-symbols", args, 0);
+        EnvObj* target = call_env ? call_env : env;
+        while (target && target->parent() && !target->is_module()) {
+            target = target->parent();
+        }
+        std::vector<SymbolObj*> syms(target->protected_symbols().begin(),
+                                     target->protected_symbols().end());
+        std::sort(syms.begin(), syms.end(), [](SymbolObj* a, SymbolObj* b) {
+            return a->name() < b->name();
+        });
+        std::vector<Val> out;
+        out.reserve(syms.size());
+        for (SymbolObj* s : syms) out.push_back(Val::borrow(s));
+        return vec_to_list(out);
+    });
+
     def_builtin(env, "%read-file-forms", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("%read-file-forms", args, 1);
         std::string path = args[0].as_string()->value();

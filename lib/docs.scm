@@ -188,6 +188,28 @@ Display online documentation in the REPL.
   (help Class method)     — Show doc for a method on a class, instance, or tensor
   (help \"keyword\")        — Search symbols and docstrings matching keyword")
 
+(set-doc! 'protect!
+  "(protect! 'sym ...)
+Mark one or more symbols as protected in the global (or current module) environment so
+`define`, `define-macro`, `define-class`, `set!`, and `setq` raise an error instead of
+accidentally overwriting them. All core language keywords, builtins, and startup macros
+(such as `if`, `while`, `for`, `for*`, `repeat`, `+`, `car`, `load`, `import`, `tensor`, ...)
+are protected automatically at startup. See also: unprotect!, protected?, protected-symbols, define-constant.")
+
+(set-doc! 'unprotect!
+  "(unprotect! 'sym ...)
+Remove write-protection from one or more symbols so they can be intentionally redefined or
+mutated. Hardwired core syntax keywords (`if`, `define`, `set!`, `lambda`, `let`, etc.)
+cannot be unprotected. See also: protect!, protected?, protected-symbols.")
+
+(set-doc! 'protected?
+  "(protected? 'sym)
+Return `#t` if `sym` is currently protected against redefinition/mutation, `#f` otherwise.")
+
+(set-doc! 'protected-symbols
+  "(protected-symbols)
+Return a sorted list of all protected symbols in the global (or current module) environment.")
+
 (set-doc! 'doc
   "(doc symb) or (doc Class method)
 Return the docstring of symb or Class.method as a string, or () if undocumented.")
@@ -329,7 +351,8 @@ Add or override a method on an existing class with implicit self, super, and dir
 (set-doc! 'map "(map proc l1 [l2 ...]) — Apply proc elementwise across list(s).")
 (set-doc! 'for-each "(for-each proc l1 [l2 ...]) — Apply proc elementwise for side effects.")
 (set-doc! 'filter "(filter pred lst) — Return elements of lst where pred is truthy.")
-(set-doc! 'fold-left "(fold-left proc init lst) — Left fold: (proc (proc init x1) x2 ...).")
+(set-doc! 'fold-left "(fold-left proc init lst) — Left fold: (proc (proc init x1) x2 ...). Aliases: foldl, reduce.")
+(set-doc! 'reduce "(reduce proc init lst) — Alias for fold-left: (proc (proc init x1) x2 ...).")
 (set-doc! 'fold-right "(fold-right proc init lst) — Right fold: (proc x1 (proc x2 ... init)).")
 (set-doc! 'make-dict "(make-dict k1 v1 ...) — Create a mutable hash map keyed by strings or symbols.")
 (set-doc! 'dict-ref "(dict-ref d key [default]) — Look up key in dictionary d.")

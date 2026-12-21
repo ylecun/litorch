@@ -251,7 +251,8 @@ void register_torch_loader(EnvObj* env) {
                         return apply_proc(real_fn, call_args, cenv);
                     });
                 *self_ptr = stub.as_builtin();
-                root->define(sym, std::move(stub));
+                root->define_force(sym, std::move(stub));
+                root->protect(sym);
             }
             return Val::make_bool(true);
         }));

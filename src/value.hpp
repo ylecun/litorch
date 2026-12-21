@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace litorch {
@@ -447,6 +448,22 @@ public:
     void define(SymbolObj* sym, Val val);
     void define(const std::string& name, Val val);
 
+    // Internal C++ bypass (e.g. startup init & lazy PyTorch autoload replacement); keeps protection state.
+    void define_force(SymbolObj* sym, Val val);
+    void define_force(const std::string& name, Val val);
+
+    // Symbol protection (prevents accidental define/set!/setq trashing of core language bindings).
+    void protect(SymbolObj* sym);
+    void protect(const std::string& name);
+    void unprotect(SymbolObj* sym);
+    void unprotect(const std::string& name);
+    bool is_protected_local(SymbolObj* sym) const;
+    bool is_protected(SymbolObj* sym) const;
+    void protect_all_core_bindings();
+    const std::unordered_set<SymbolObj*>& protected_symbols() const { return protected_; }
+
+    static bool is_reserved_syntax_keyword(SymbolObj* sym);
+
     bool lookup(SymbolObj* sym, Val& out) const;
     Val get(SymbolObj* sym) const;
     void set(SymbolObj* sym, Val val);
@@ -494,6 +511,7 @@ private:
     Rc<EnvObj> parent_;
     Rc<InstanceObj> bound_self_;
     std::unordered_map<SymbolObj*, Val> bindings_;
+    std::unordered_set<SymbolObj*> protected_;
     bool track_prims_ = false;
     uint64_t prim_epoch_ = 0;
     bool torch_registered_ = false;

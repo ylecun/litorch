@@ -310,11 +310,133 @@ EnvObj::EnvObj(Rc<EnvObj> parent, Rc<InstanceObj> bound_self)
 
 EnvObj::~EnvObj() = default;
 
-void EnvObj::define(SymbolObj* sym, Val val) {
+bool EnvObj::is_reserved_syntax_keyword(SymbolObj* sym) {
+    static const std::unordered_set<SymbolObj*> kReserved = {
+        intern_symbol("quote"),
+        intern_symbol("quasiquote"),
+        intern_symbol("unquote"),
+        intern_symbol("unquote-splicing"),
+        intern_symbol("if"),
+        intern_symbol("begin"),
+        intern_symbol("define"),
+        intern_symbol("set!"),
+        intern_symbol("setq"),
+        intern_symbol("lambda"),
+        intern_symbol("λ"),
+        intern_symbol("let"),
+        intern_symbol("let*"),
+        intern_symbol("letrec"),
+        intern_symbol("letrec*"),
+        intern_symbol("cond"),
+        intern_symbol("else"),
+        intern_symbol("=>"),
+        intern_symbol("case"),
+        intern_symbol("and"),
+        intern_symbol("or"),
+        intern_symbol("when"),
+        intern_symbol("unless"),
+        intern_symbol("do"),
+        intern_symbol("define-macro"),
+        intern_symbol("define-class"),
+        intern_symbol("define-method"),
+        intern_symbol("fields"),
+        intern_symbol("constructor"),
+        intern_symbol("method"),
+        intern_symbol("self"),
+        intern_symbol("super"),
+        intern_symbol("try"),
+        intern_symbol("catch"),
+    };
+    return kReserved.count(sym) > 0;
+}
+
+void EnvObj::protect(SymbolObj* sym) {
+    if (sym) protected_.insert(sym);
+}
+
+void EnvObj::protect(const std::string& name) {
+    protect(intern_symbol(name));
+}
+
+void EnvObj::unprotect(SymbolObj* sym) {
+    if (!sym) return;
+    if (is_reserved_syntax_keyword(sym)) {
+        throw LispError("cannot unprotect core syntax keyword '" + sym->name() + "'");
+    }
+    protected_.erase(sym);
+}
+
+void EnvObj::unprotect(const std::string& name) {
+    unprotect(intern_symbol(name));
+}
+
+bool EnvObj::is_protected_local(SymbolObj* sym) const {
+    return protected_.count(sym) > 0;
+}
+
+bool EnvObj::is_protected(SymbolObj* sym) const {
+    if (is_reserved_syntax_keyword(sym)) return true;
+    const EnvObj* cur = this;
+    while (cur) {
+        if (cur->protected_.count(sym) > 0) return true;
+        if (cur->bindings_.count(sym) > 0) return false;
+        cur = cur->parent_.get();
+    }
+    return false;
+}
+
+static bool is_earmuff_dynamic_var(const std::string& name) {
+    return name.size() >= 3 && name.front() == '*' && name.back() == '*';
+}
+
+static bool is_internal_private_var(const std::string& name) {
+    return name.size() >= 2 && name.front() == '%';
+}
+
+void EnvObj::protect_all_core_bindings() {
+    // Protect all hardwired special-form / OOP syntax keywords
+    static const char* const kSyntaxNames[] = {
+        "quote", "quasiquote", "unquote", "unquote-splicing",
+        "if", "begin", "define", "set!", "setq", "lambda", "λ",
+        "let", "let*", "letrec", "letrec*", "cond", "else", "=>",
+        "case", "and", "or", "when", "unless", "do",
+        "define-macro", "define-class", "define-method",
+        "fields", "field", "constructor", "method", "self", "super",
+        "try", "catch", "doc", "help",
+    };
+    for (const char* kw : kSyntaxNames) {
+        protected_.insert(intern_symbol(kw));
+    }
+    // Protect all core global bindings registered at startup (except mutable
+    // *earmuff* dynamic vars and private %internal runtime state)
+    for (const auto& kv : bindings_) {
+        const std::string& nm = kv.first->name();
+        if (!is_earmuff_dynamic_var(nm) && !is_internal_private_var(nm)) {
+            protected_.insert(kv.first);
+        }
+    }
+}
+
+void EnvObj::define_force(SymbolObj* sym, Val val) {
     if (track_prims_ && is_tracked_prim(sym)) {
         ++prim_epoch_;
     }
     bindings_[sym] = std::move(val);
+}
+
+void EnvObj::define_force(const std::string& name, Val val) {
+    define_force(intern_symbol(name), std::move(val));
+}
+
+void EnvObj::define(SymbolObj* sym, Val val) {
+    if (protected_.count(sym) > 0) {
+        if (is_reserved_syntax_keyword(sym)) {
+            throw LispError("cannot redefine core syntax keyword '" + sym->name() + "'");
+        }
+        throw LispError("cannot redefine protected symbol '" + sym->name() +
+                        "' (use (unprotect! '" + sym->name() + ") to override)");
+    }
+    define_force(sym, std::move(val));
 }
 
 void EnvObj::define(const std::string& name, Val val) {
@@ -356,6 +478,10 @@ void EnvObj::set(SymbolObj* sym, Val val) {
     while (cur) {
         auto it = cur->bindings_.find(sym);
         if (it != cur->bindings_.end()) {
+            if (cur->protected_.count(sym) > 0) {
+                throw LispError("cannot mutate protected symbol '" + sym->name() +
+                                "' (use (unprotect! '" + sym->name() + ") to override)");
+            }
             if (cur->track_prims_ && is_tracked_prim(sym)) {
                 ++cur->prim_epoch_;
             }
@@ -365,6 +491,9 @@ void EnvObj::set(SymbolObj* sym, Val val) {
         if (cur->bound_self_ && cur->bound_self_->has_field(sym)) {
             cur->bound_self_->set_field(sym, std::move(val));
             return;
+        }
+        if (!cur->parent_ && (is_reserved_syntax_keyword(sym) || cur->protected_.count(sym) > 0)) {
+            throw LispError("cannot mutate protected core syntax keyword '" + sym->name() + "'");
         }
         cur = cur->parent_.get();
     }

@@ -866,3 +866,10 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
     (println (format "[lipip] Created package scaffold at ~a/" root))
     (println (format "  Install locally with: ./lipip install -e ~a" root))
     root))
+
+;; Record all core startup libraries in `*loaded-files*` so `(import "compiler")`,
+;; `(libload "match")`, etc. are O(1) no-ops instead of re-evaluating protected startup definitions.
+(for-each (lambda (lib)
+            (let ((p (resolve-load-path lib)))
+              (when p (dict-set! *loaded-files* p #t))))
+          '("prelude" "docs" "compiler" "pretty" "infix" "match" "pkg"))

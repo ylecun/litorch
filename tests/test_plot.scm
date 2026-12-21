@@ -30,6 +30,7 @@
   (assert-true (format "~a (expected ~a, got ~a)" msg expected actual)
                (equal? expected actual)))
 
+(unprotect! 'assert-near)
 (define (assert-near msg expected actual tol)
   (assert-true (format "~a (expected ~a +- ~a, got ~a)" msg expected tol actual)
                (<= (abs (- expected actual)) tol)))

@@ -1,11 +1,12 @@
-# The Complete LiTorch Tutorial (From Python to LiTorch)
+# The Complete LiTorch Tutorial (From Python & PyTorch to LiTorch)
 
-Welcome to **LiTorch** — an interactive Lisp environment and two-tier compiler (Bytecode VM + Lush-style C++17 transpiler) built directly on **PyTorch (`libtorch`)**, **Meta FAISS**, **Qt 6**, **OpenGL 3.3**, **raylib 5.5**, **MuJoCo**, and **Linux Audio/MIDI**.
+Welcome to **LiTorch** — an interactive Scheme/OOP environment and two-tier compiler (Bytecode VM + Lush-style C++17 transpiler) built directly on **PyTorch (`libtorch`)**, **Qt 6**, **OpenGL 3.3**, **Meta FAISS**, **raylib 5.5**, **MuJoCo**, and real-time **Audio/MIDI**.
 
-**No prior Lisp or Scheme experience is required.** The tutorial is organized into three progressive parts:
-- **Part I — LiTorch for Python Programmers**: syntax, REPL & debugging, variables, control flow, strings, file I/O, loading/importing `.scm` files, and OOP (including Python-like dot notation).
-- **Part II — LiTorch for PyTorch Users**: the tensor library, autograd & optimizers, `lib/nnlib` (`torch.nn` in LiTorch), Vision/Hugging Face checkpoints, and native C++17 / `define-native-autograd` kernels.
-- **Part III — Advanced AI, Scientific Computing & Interactive Systems**: EBMs, CTP-JEPA, numerical optimization, Meta FAISS & `AssociativeMemory`, Qt 6 GUIs, 3D graphics, MuJoCo robotics, and differentiable modular audio.
+**This tutorial assumes you know Python and PyTorch, and assumes ZERO prior Lisp or Scheme experience.** Every concept is introduced from first principles with runnable code snippets, side-by-side Python equivalents, real benchmark numbers, and live screenshots.
+
+- **Part I — LiTorch Fundamentals (From Zero to Productive)**: starting the REPL, IDE & Emacs, S-expressions, atoms/quotes/booleans, help, loading/importing, prefix & `{infix}` math, lexical variables, bytecode-compiled functions & variadic args, collections, tensors, control flow, classes & autograd, I/O, Python ↔ LiTorch correspondence table, transpiler, DWIM, homoiconicity & macros, live debugging (`(break)` / `Ctrl-C`), errors, live GUIs & plotting, native C++17 (`define-native` / `c-inline`) with speedup numbers, and C/C++ FFI.
+- **Part II — Deep Learning with PyTorch in LiTorch**: `lib/nnlib` (`torch.nn` in LiTorch), Vision Model Zoo & Hugging Face `.safetensors` checkpoints, and custom differentiable C++17 kernels (`define-native-autograd`).
+- **Part III — Modern AI & Interactive Scientific Systems**: Energy-Based Models, Diffusion & Flow Matching, Implicit Fixed-Point Dynamics (Almeida–Pineda–LeCun RBP / DEQ / OptNet), JEPA World Models, Open-Weights LLMs, Optimization & FAISS, 3D/CAD/MuJoCo, and Differentiable Modular Audio.
 
 > **Want a 3-minute whirlwind overview first?** Read [docs/teaser.md](teaser.md) or run `./litorch examples/core/teaser.scm`.
 
@@ -13,150 +14,324 @@ Welcome to **LiTorch** — an interactive Lisp environment and two-tier compiler
 
 ## Table of Contents
 
-### Part I — LiTorch for Python Programmers
-1. [Thinking in Lisp: A 5-Minute Bridge from Python](#1-thinking-in-lisp-a-5-minute-bridge-from-python)
-2. [Your First REPL Session, Help & Debugging](#2-your-first-repl-session-help--debugging)
-3. [Variables, Expressions, Control Flow & Functions](#3-variables-expressions-control-flow--functions)
-4. [Lists, Vectors, Dictionaries, String Processing & File I/O](#4-lists-vectors-dictionaries-string-processing--file-io)
-5. [Loading `.scm` Files & Importing Libraries](#5-loading-scm-files--importing-libraries)
-6. [Object-Oriented Programming (`define-class`) & Dot Notation](#6-object-oriented-programming-define-class--dot-notation)
+### Part I — LiTorch Fundamentals for Python & PyTorch Developers
+1. [Starting LiTorch: Command-Line REPL, LiTorch IDE & Emacs](#1-starting-litorch-command-line-repl-litorch-ide--emacs)
+2. [What Is a REPL? Everything Is an S-Expression Returning a Value](#2-what-is-a-repl-everything-is-an-s-expression-returning-a-value)
+3. [Basic Atoms, Scheme Syntax, Booleans, Symbols & Quote (`'`)](#3-basic-atoms-scheme-syntax-booleans-symbols--quote-)
+4. [Getting Help & Online Documentation](#4-getting-help--online-documentation)
+5. [Loading Scheme Files & Importing Libraries](#5-loading-scheme-files--importing-libraries)
+6. [Arithmetic: Prefix `(* 2 (+ 3 4))` & Curly-Brace Infix `{2 * (3 + 4)}`](#6-arithmetic-prefix--2--3-4--curly-brace-infix-2--3--4)
+7. [Variables: Global, Local, Mutation & Lexical Binding](#7-variables-global-local-mutation--lexical-binding)
+8. [Defining Functions, Automatic Bytecode Compilation & Variadic Arguments](#8-defining-functions-automatic-bytecode-compilation--variadic-arguments)
+9. [Data Structures: Lists, Vectors, Dictionaries & Strings](#9-data-structures-lists-vectors-dictionaries--strings)
+10. [Creating Tensors, Basic Operations & Tensor Arithmetic](#10-creating-tensors-basic-operations--tensor-arithmetic)
+11. [Control Structures: Conditionals, Pattern Matching & Loops](#11-control-structures-conditionals-pattern-matching--loops)
+12. [Defining Classes & Methods (`define-class` & Dot Notation)](#12-defining-classes--methods-define-class--dot-notation)
+13. [Autograd: Every Expression & Function Is Differentiable!](#13-autograd-every-expression--function-is-differentiable)
+14. [Basic I/O: Console, Files, Tensors & CLI Arguments](#14-basic-io-console-files-tensors--cli-arguments)
+15. [Python / PyTorch ↔ LiTorch Correspondence Table](#15-python--pytorch--litorch-correspondence-table)
+16. [Converting Python / PyTorch to LiTorch with the Transpiler](#16-converting-python--pytorch-to-litorch-with-the-transpiler)
+17. [DWIM ("Do What I Mean") Natural-Language Synthesis](#17-dwim-do-what-i-mean-natural-language-synthesis)
+18. [Homoiconicity (Code Is Data) & Macros (`define-macro`)](#18-homoiconicity-code-is-data--macros-define-macro)
+19. [LiTorch Is Its Own Debugger: Breakpoints (`(break)`) & `Ctrl-C`](#19-litorch-is-its-own-debugger-breakpoints-break--ctrl-c)
+20. [Errors & Exceptions (`try` / `catch` / `error`)](#20-errors--exceptions-try--catch--error)
+21. [Basic Graphics, Scientific Plotting & Interactive Live GUIs](#21-basic-graphics-scientific-plotting--interactive-live-guis)
+22. [Native Compiled Functions (`define-native`) & Inline C/C++17 (`c-inline`)](#22-native-compiled-functions-define-native--inline-cc17-c-inline)
+23. [Foreign Function Interface (FFI)](#23-foreign-function-interface-ffi)
 
-### Part II — LiTorch for PyTorch Users
-7. [The Tensor Library: Creation, `[slice]`, `{Infix}`, Linear Algebra & Devices](#7-the-tensor-library-creation-slice-infix-linear-algebra--devices)
-8. [Automatic Differentiation (Autograd) & Optimizers](#8-automatic-differentiation-autograd--optimizers)
-9. [The Neural Network Library (`lib/nnlib` — `torch.nn` in LiTorch)](#9-the-neural-network-library-libnnlib--torchnn-in-litorch)
-10. [Vision Model Zoo, ImageNet-1k & Hugging Face Checkpoints](#10-vision-model-zoo-imagenet-1k--hugging-face-checkpoints)
-11. [Native Compiled Functions (`define-native`), Inline C++ (`c-inline`) & Custom Autograd Kernels](#11-native-compiled-functions-define-native-inline-c-c-inline--custom-autograd-kernels)
-12. [Beyond PyTorch: Homoiconicity, Inline C++, Live Interactivity & Self-Debugging](#12-beyond-pytorch-homoiconicity-inline-c-live-interactivity--self-debugging)
+### Part II — Deep Learning with PyTorch in LiTorch
+24. [The Neural Network Library (`lib/nnlib` — `torch.nn` in LiTorch)](#24-the-neural-network-library-libnnlib--torchnn-in-litorch)
+25. [Vision Model Zoo, ImageNet-1k & Hugging Face `.safetensors`](#25-vision-model-zoo-imagenet-1k--hugging-face-safetensors)
+26. [Custom Differentiable C++17 Kernels (`define-native-autograd`)](#26-custom-differentiable-c17-kernels-define-native-autograd)
 
-### Part III — Advanced AI, Scientific Computing & Interactive Systems
-13. [Energy-Based Models (EBM) & World Models (CTP-JEPA)](#13-energy-based-models-ebm--world-models-ctp-jepa)
-14. [Numerical Optimization, Meta FAISS & Differentiable Associative Memory](#14-numerical-optimization-meta-faiss--differentiable-associative-memory)
-15. [Live Non-Blocking Qt 6 GUIs, Image Processing, 3D Graphics, Games & MuJoCo](#15-live-non-blocking-qt-6-guis-image-processing-3d-graphics-games--mujoco)
-16. [Audio DSP, Real-Time MIDI, Modular Synthesis, FFI, RPC & DWIM](#16-audio-dsp-real-time-midi-modular-synthesis-ffi-rpc--dwim)
-
----
-
-# Part I — LiTorch for Python Programmers
-
-## 1. Thinking in Lisp: A 5-Minute Bridge from Python
-
-If you have never used a Lisp/Scheme language before, the parentheses look unfamiliar for about ten minutes — and then everything clicks, because **the entire language follows one single rule**:
-
-> **Every expression is a parenthesized list: `(function arg1 arg2 ...)`**
-
-In Python, function calls put the function name *outside* the parentheses (`f(x, y)`), while operators go *between* operands (`a + b * c`). In Lisp, **everything** — math operators, `if`, loops, function calls, even class definitions — moves the operator to the first position inside the parentheses:
-
-| Concept | Python | LiTorch (Scheme) |
-| :--- | :--- | :--- |
-| Function call | `f(x, y)` | `(f x y)` |
-| Arithmetic | `(1 + 2) * (3 + 4)` | `(* (+ 1 2) (+ 3 4))` *(or `{(1 + 2) * (3 + 4)}`!)* |
-| Variable | `x = 42` | `(define x 42)` |
-| Reassign variable | `x = x + 1` | `(set! x (+ x 1))` or `(setq x (+ x 1))` |
-| Local variables | `a = 3; b = a * 2` | `(let* ((a 3) (b (* a 2))) ...)` |
-| Function | `def sq(x): return x * x` | `(define (sq x) (* x x))` |
-| Lambda | `lambda x: x + 1` | `(lambda (x) (+ x 1))` |
-| Conditional | `a if cond else b` | `(if cond a b)` |
-| Booleans | `True`, `False` | `#t`, `#f` |
-| Printing | `print("x =", x)` | `(println "x =" x)` |
-| List literal | `[1, 2, 3]` | `'(1 2 3)` or `(list 1 2 3)` |
-| Method call | `obj.method(a, b)` | `(obj.method a b)` *(or `(obj 'method a b)`)* |
-| Field / property | `obj.x`, `t.shape` | `obj.x`, `t.shape` *(or `(field obj 'x)`, `(t 'shape)`)* |
-| Import library | `import nnlib` | `(import "nnlib")` |
-| Comments | `# comment` | `; comment` (or `;; comment`) |
-
-### Three Quick Things Python Programmers Notice Right Away
-
-1. **Identifiers can contain hyphens, `?`, and `!`**:
-   - Instead of `snake_case`, Scheme uses `kebab-case`: `tensor-zeros`, `string-length`, `num-classes`.
-   - Predicates (functions returning `#t`/`#f`) end with `?`: `(file-exists? path)`, `(null? lst)`, `(tensor? x)`.
-   - Functions that **mutate** state in place end with `!`: `(set! x 5)`, `(opt 'step!)`, `(loss 'backward!)`, `(vector-set! v 0 99)`.
-2. **Only `#f` is falsy!**
-   - Unlike Python (where `0`, `""`, and `[]` are falsy), in Scheme **every value except `#f` is truthy** — including `0`, `""`, and the empty list `'()`!
-   - Always test explicitly: `(= n 0)`, `(null? lst)`, `(= (string-length s) 0)`.
-3. **Every expression returns a value** — there is no `return` keyword; the last expression in a function or `let` body is automatically its return value!
-4. **Want Python-style math?** LiTorch also supports `{...}` curly-brace infix notation (`{W @ x + b}`) and PyTorch `[...]` bracket slicing (`(M [1:4, ::-1])`)!
+### Part III — Modern AI & Interactive Scientific Systems
+27. [Energy-Based Models, Diffusion/Flow Matching, Fixed-Point RBP/DEQ & JEPA](#27-energy-based-models-diffusionflow-matching-fixed-point-rbpdeq--jepa)
+28. [Numerical Optimization, Meta FAISS & Differentiable Associative Memory](#28-numerical-optimization-meta-faiss--differentiable-associative-memory)
+29. [3D Graphics, CAD, MuJoCo Robotics, Audio DSP & Remote Clusters](#29-3d-graphics-cad-mujoco-robotics-audio-dsp--remote-clusters)
 
 ---
 
-## 2. Your First REPL Session, Help & Debugging
+# Part I — LiTorch Fundamentals for Python & PyTorch Developers
 
-### Building & Launching LiTorch
+## 1. Starting LiTorch: Command-Line REPL, LiTorch IDE & Emacs
 
-```bash
-make -j$(nproc)             # builds ./litorch + Qt 6 GUI + sample C++ FFI extension
-./litorch                   # launches the interactive REPL
-```
+### 1.1 Building & Starting from the Command Line
 
-You can also run a script file or evaluate a quick one-liner from the shell:
+Build LiTorch once from the repository root, then launch the interactive interpreter:
 
 ```bash
-./litorch examples/core/teaser.scm            # run a .scm file
-./litorch -e "(println (+ 2 3) (* 4 5))"      # evaluate a one-liner
-./litorch my_script.scm --epochs 5 --lr 0.01  # pass CLI arguments (accessible via `*args*`)
+make -j$(nproc)                               # builds ./litorch + Qt 6 GUI + core extensions
+./litorch                                     # launch the interactive REPL
 ```
 
-### Interactive REPL Basics
+You can also run a script file, evaluate a one-liner, or pass command-line arguments (bound to `*args*`):
 
-The REPL uses GNU Readline (Emacs keybindings like `Ctrl-A`/`Ctrl-E`/`Ctrl-R`, persistent arrow-key history, `Tab` completion, and **automatic matching-parenthesis flashing** — when you type `)`, the matching `(` briefly flashes!).
+```bash
+./litorch examples/core/teaser.scm            # execute a .scm file
+./litorch -e "(println (+ 2 3) (* 4 5))"      # evaluate an expression and exit
+./litorch my_train.scm --epochs 10 --lr 0.001 # CLI args available in `*args*`
+```
 
-Try typing these expressions at the `litorch>` prompt:
+### 1.2 Command-Line Editing & Auto-Completion
+
+When run in a terminal, `./litorch` uses **GNU Readline**, giving you a full interactive shell experience:
+
+- **Tab Auto-Completion**: Press `Tab` at any time to complete special forms, built-ins, `define`d variables, loaded library functions, class names, and FFI bindings (for example, typing `tensor-r` + `Tab` lists `tensor-rand`, `tensor-randint`, `tensor-randn`, `tensor-relu`, `tensor-reshape`, ...).
+- **Emacs-Style Line Editing**:
+  - `Ctrl-A` / `Ctrl-E` — jump to start / end of line
+  - `Alt-B` / `Alt-F` — move backward / forward by word
+  - `Ctrl-K` / `Ctrl-Y` — cut to end of line / paste (yank)
+  - `Up` / `Down` — step through persistent history (saved automatically in `~/.litorch_history`)
+  - `Ctrl-R` — interactive reverse history search
+- **Automatic Multiline Balancing & Paren Flashing**: If you press `Enter` while parentheses `(...)`, brackets `[...]`, braces `{...}`, or strings `"..."` are still open, LiTorch continues with `.......> ` until balanced. Typing `)` briefly flashes its matching `(`.
+- **REPL Meta-Commands**: `:help` (online help), `:p <obj>` (pretty-print source, fields, or tensor stats), `:gc` (memory stats), `:quit` / `Ctrl-D` (exit).
+
+### 1.3 Using the Self-Hosted LiTorch IDE
+
+LiTorch ships with its own graphical split-pane IDE written in LiTorch + Qt 6 (`packages/ide`). Launch it from the shell or directly from inside a running REPL:
+
+```bash
+./scripts/litorch-ide                                        # default Emacs mode
+./scripts/litorch-ide examples/deep-learning/mlp_xor.scm     # open a specific file
+./scripts/litorch-ide --standard                             # Standard (VS Code / Ctrl-C/V) shortcuts
+./scripts/litorch-ide --vim                                  # Vim modal editing
+```
+
+Or launch it live from an existing REPL:
+
+```scheme
+litorch> (import "ide")
+litorch> (litorch-ide)
+```
+
+![LiTorch IDE — Split-pane Lisp code editor with syntax highlighting, live paren matching, Emacs/Standard/Vim modes, and integrated interactive REPL](assets/litorch-ide-screenshot-01.png)
+
+Inside the IDE you get One-Dark/Dracula/Light themes (`Prefs...`), live matching/mismatched parenthesis highlighting, S-expression evaluation (`C-x C-e` or `Shift+Enter` for the expression under the cursor; `F5` or `C-c C-l` to run the entire buffer), an integrated stdout-capturing REPL on the right, and a built-in **Translate...** window for converting Python/PyTorch or plain English into LiTorch code (see [Section 16](#16-converting-python--pytorch-to-litorch-with-the-transpiler) and [docs/ide.md](ide.md)).
+
+### 1.4 Running LiTorch from Inside Emacs
+
+If you already live in GNU Emacs, LiTorch works out of the box as an inferior Scheme process via Emacs's built-in `cmuscheme` mode! Add this line to your `~/.emacs` or `~/.emacs.d/init.el`:
+
+```elisp
+;; Use LiTorch as your inferior Scheme interpreter in Emacs
+(setq scheme-program-name "/path/to/litorch/litorch")
+```
+
+Then open any `.scm` file in Emacs and press **`M-x run-scheme`**! Standard Emacs Scheme chords work immediately:
+
+| Emacs Chord | Action |
+| :--- | :--- |
+| `M-x run-scheme` | Launch an interactive `*scheme*` LiTorch REPL buffer |
+| `C-x C-e` | Send the S-expression before point to the running LiTorch process |
+| `C-c C-r` | Send the highlighted region to LiTorch |
+| `C-c C-l` | Load the current `.scm` file into LiTorch |
+| `C-c C-z` | Switch cursor back and forth between editor and `*scheme*` REPL |
+
+Because LiTorch multiplexes Qt 6 events while waiting for stdin, even interactive plots and GUI windows launched from Emacs `*scheme*` stay live and responsive!
+
+---
+
+## 2. What Is a REPL? Everything Is an S-Expression Returning a Value
+
+**REPL** stands for **Read → Eval → Print → Loop** (just like `ipython` or a Jupyter cell, except lighter and always live):
+1. **Read**: LiTorch parses the expression you type.
+2. **Eval**: LiTorch compiles and evaluates it.
+3. **Print**: LiTorch prints the resulting value.
+4. **Loop**: LiTorch prompts `litorch>` for your next expression.
 
 ```scheme
 litorch> (+ 1 2 3 4)
 10
 litorch> (* (+ 10 5) (- 8 2))
 90
-litorch> (define pi 3.14159265)
-litorch> (* pi 2.0)
-6.2831853
-litorch> (define (circle-area r)
-           "Compute the area of a circle of radius r."
-           (* pi r r))
-litorch> (circle-area 5.0)
-78.53981625
+litorch> (string-append "Hello, " "LiTorch!")
+"Hello, LiTorch!"
 ```
 
-Notice multi-line editing works automatically: if you press Enter with unclosed parentheses, the REPL keeps reading until all parentheses balance. Press `Ctrl-D` (or type `(exit)`) to quit.
+### The Single Rule of Lisp: Everything Is an S-Expression
 
-### Built-In Help, Pretty-Printing & Live Debugging
+In Python, there is a sharp divide between **statements** (`if`, `for`, `def`, `x = 1`, `return` — which do *not* produce values) and **expressions** (`a + b`, `f(x)` — which *do*).
 
-You don't need to leave the REPL to look up APIs or inspect objects:
+In Scheme/LiTorch, **there are no statements — everything is a parenthesized S-expression `(operator arg1 arg2 ...)` and every expression returns a value**:
 
 ```scheme
-litorch> (help)                     ; list all documentation topics
-litorch> (help circle-area)         ; prints your docstring!
-litorch> (help tensor)              ; tensor documentation overview
-litorch> (help Linear)              ; class docstring, fields & methods
-litorch> (apropos "norm")           ; search all symbols matching "norm"
-litorch> :p circle-area             ; pretty-print source, metadata & docstring
+;; `if` returns a value directly (no separate ternary syntax needed!):
+(define label (if (> 0.87 0.5) "cat" "dog"))    ; => "cat"
+
+;; `let*` evaluates a block of local bindings and returns its last expression:
+(define area
+  (let* ((w 4.0)
+         (h 3.0))
+    (* w h)))                                   ; => 12.0
+
+;; Functions need no `return` keyword — the last expression IS the return value:
+(define (relu x)
+  (if (> x 0.0) x 0.0))
+
+(relu -3.5)                                     ; => 0.0
+(relu  2.5)                                     ; => 2.5
 ```
 
-**Interactive Breakpoints (`Ctrl-C` and `(break)`):**
-Just like Python's `pdb.set_trace()`, drop `(break)` anywhere in your code — or press **`Ctrl-C`** during any running loop — to pause execution and get a live REPL **inside the current local scope**:
-
-```scheme
-(define (debug-demo n)
-  (let ((acc 0))
-    (for (i 1 n)
-      (setq acc (+ acc i))
-      (when (= i 5)
-        (break "paused at i=5")))  ; inspect `i` and `acc` live!
-    acc))
-```
-
-Inside the break prompt: type any variable name (`i`, `acc`) to inspect it, mutate it with `(setq acc 100)`, type `:c` to continue, or `:a` to abort back to the top level.
+Once you internalize *"put the function or keyword first inside `(...)`, and the last form is the return value"*, you already understand 90% of Scheme syntax!
 
 ---
 
-## 3. Variables, Expressions, Control Flow & Functions
+## 3. Basic Atoms, Scheme Syntax, Booleans, Symbols & Quote (`'`)
 
-### Global vs Local Variables (`define`, `let`, `let*`, `set!`, `setq`)
-
-In Python, `x = 10` both creates and reassigns variables. In LiTorch, creation and mutation are explicit:
+An **atom** is an indivisible literal value (not a list):
 
 ```scheme
-;; 1. Top-level / global binding (like module-level `lr = 0.001` in Python)
+42                  ; exact 64-bit integer (`int64`)
+3.14159             ; 64-bit IEEE float (`double`)
+"hello world"       ; string
+#\A                 ; character literal (like 'A' in C)
+#t                  ; boolean True
+#f                  ; boolean False
+'float32            ; symbol (interned identifier — fast O(1) pointer equality!)
+'()                 ; the empty list (also written nil)
+; this is a single-line comment (like `#` in Python)
+#| this is a block comment
+   spanning multiple lines |#
+```
+
+### Three Essential Gotchas for Python Programmers
+
+1. **Only `#f` is falsy!**
+   In Python, `0`, `0.0`, `""`, `[]`, and `{}` are falsy. In Scheme, **every value except `#f` is truthy** — including `0`, `""`, and `'()`!
+   ```scheme
+   (if 0   "truthy!" "falsy!")    ; => "truthy!"  (0 is NOT false in Scheme!)
+   (if '() "truthy!" "falsy!")    ; => "truthy!"
+   (if #f  "truthy!" "falsy!")    ; => "falsy!"
+
+   ;; Always write explicit tests:
+   (= n 0)                        ; test zero
+   (null? xs)                     ; test empty list
+   (= (string-length s) 0)        ; test empty string
+   ```
+2. **Naming Conventions (`kebab-case`, `?`, `!`)**:
+   - Hyphens `-` are legal inside names (so write `batch-size`, not `batch_size`, and put spaces around subtraction: `(- a b)`).
+   - Predicates returning `#t`/`#f` end with **`?`**: `(number? x)`, `(tensor? t)`, `(file-exists? p)`.
+   - Functions that mutate state in place end with **`!`**: `(set! x 5)`, `(loss.backward!)`, `(opt.step!)`.
+3. **Symbols & Quote (`'`): Separating Data from Code**:
+   Because `(1 2 3)` means *"call `1` as a function with arguments `2` and `3`"*, putting a single quote **`'`** in front means *"do NOT evaluate this — treat it as literal data"*:
+   ```scheme
+   '(1 2 3)            ; literal list of 3 integers (shorthand for `(quote (1 2 3))`)
+   'xpu                ; symbol `xpu` (used for device names, dtypes, keyword keys)
+   '(32 3 224 224)     ; tensor shape list passed to `(tensor-randn '(32 3 224 224))`
+
+   ;; Watch out! Quote stops evaluation of variables inside:
+   (let ((a 10) (b 20))
+     (println '(a b))          ; => (a b)    (literal symbols!)
+     (println (list a b)))     ; => (10 20)  (evaluated values!)
+   ```
+
+---
+
+## 4. Getting Help & Online Documentation
+
+LiTorch has a rich interactive documentation system built directly into the REPL — you rarely need to leave your terminal:
+
+```scheme
+litorch> (help)                     ; overview of all stdlib (`lib/`) & package (`packages/`) topics
+litorch> (help tensor)              ; tensor creation, slicing, ops, autograd & device guide
+litorch> (help nnlib)               ; neural network library reference
+litorch> (help diffusion)           ; diffusion & flow matching package overview
+litorch> (help fixedpoint)          ; implicit fixed-point RBP/DEQ/OptNet overview
+litorch> (help Linear)              ; class docstring, fields & methods (after importing nnlib)
+litorch> (help Window set-layout!)  ; docstring & signature of a specific class method
+litorch> (apropos "norm")           ; search all symbols & docstrings matching "norm"
+litorch> (doc map)                  ; return docstring as a string
+litorch> :p my-function             ; pretty-print source code, metadata & docstring
+litorch> (list-packages)            ; list all bundled & installed packages
+litorch> (package-info "plot")      ; show package version, path, alias & description
+```
+
+Any function, variable, class, or method you write can carry its own docstring — and `(help your-name)` immediately displays it!
+
+---
+
+## 5. Loading Scheme Files & Importing Libraries
+
+LiTorch separates **re-evaluating a script** (`load`) from **importing a library/package** (`import`):
+
+| Form | Behavior | Python Equivalent |
+| :--- | :--- | :--- |
+| `(load "my_file.scm")` | **Always** reads & evaluates file in current environment | `exec(open("my_file.py").read())` |
+| `(import "nnlib")` | Loads once (cached) & exports bindings into current scope | `from nnlib import *` |
+| `(import "nnlib" as 'nn)` | Loads into an **isolated module namespace** (`nn.Linear`, `nn.Sequential`) | `import nnlib as nn` |
+| `(from-import "plot" subplots show)` | Imports specific symbols only | `from plot import subplots, show` |
+| `(reload-module! "my_mod")` | Re-evaluates a cached module after editing | `importlib.reload(my_mod)` |
+
+### Core Standard Libraries (`lib/`) vs Bundled Packages (`packages/`)
+
+Both `lib/` (core runtime libraries like `"nnlib"`, `"image"`, `"audio"`, `"video"`, `"remote"`) and `packages/` (domain suites like `"plot"`, `"gui"`, `"diffusion"`, `"fixedpoint"`, `"jepa"`, `"llm"`, `"rl"`, `"nummath"`, `"graph"`, `"os"`) are immediately importable without specifying paths or `.scm`:
+
+```scheme
+;; Python-style aliased imports (recommended — keeps global namespace clean!):
+(import "nnlib" as 'nn)
+(import "plot"  as 'plt)
+(import "diffusion" as 'diff)
+
+(define layer (nn.Linear 16 8))
+(module-dir 'nn)                   ; inspect all exported symbols in module `nn`
+
+;; Adding your own project folder to `*load-path*`:
+(add-load-path! "./my_project")
+(import "my_utils" as 'u)          ; loads ./my_project/my_utils.scm
+(resolve-load-path "nnlib")        ; => "lib/nnlib/nnlib.scm"
+```
+
+---
+
+## 6. Arithmetic: Prefix `(* 2 (+ 3 4))` & Curly-Brace Infix `{2 * (3 + 4)}`
+
+### Prefix Arithmetic (Standard Scheme)
+
+In Scheme, arithmetic operators are ordinary functions placed first inside parentheses. Many operators accept **any number of arguments**, and there is never any ambiguity about operator precedence:
+
+```scheme
+(+ 1 2 3 4)                        ; => 10
+(* 2 (+ 3 4))                      ; => 14
+(- 10 3)                           ; => 7
+(- 5)                              ; => -5  (unary negation)
+(/ 7.0 2.0)                        ; => 3.5
+(quotient 7 2)                     ; => 3   (integer division, like Python `7 // 2`)
+(modulo 7 3)                       ; => 1   (remainder, like Python `7 % 3`)
+(expt 2 10)                        ; => 1024 (power, like Python `2 ** 10`)
+(sqrt 2.0)                         ; => 1.4142135623730951
+(sin 1.5707963)                    ; => 1.0
+(exp 1.0)                          ; => 2.718281828459045
+(log 2.718281828459045)            ; => 1.0
+(min 4 1 9 2)                      ; => 1
+(max 4 1 9 2)                      ; => 9
+```
+
+### Curly-Brace Infix Math `{...}` (Python-Style Precedence!)
+
+Whenever you prefer conventional mathematical formulas — especially for linear algebra and physics — wrap the expression in curly braces **`{...}`** (`lib/infix.scm`). LiTorch expands `{...}` at **compile time** into standard prefix calls with full Python precedence (`**`, unary `-`, `@`, `* / // %`, `+ -`, comparisons):
+
+```scheme
+{2 * (3 + 4)}                      ; => 14   (expands to `(* 2 (+ 3 4))`)
+{3**2 + 4**2}                      ; => 25   (expands to `(+ (** 3 2) (** 4 2))`)
+{sqrt(3.0**2 + 4.0**2)}            ; => 5.0
+
+;; Works seamlessly with PyTorch tensors too!
+(let* ((W (tensor-randn '(3 4)))
+       (x (tensor-randn '(4 1)))
+       (b (tensor-randn '(3 1))))
+  {W @ x + b})                     ; expands to `(+ (@ W x) b)`
+```
+
+You can freely mix prefix Scheme and `{...}` infix in the same function — `{...}` is just a compile-time macro with zero runtime overhead!
+
+---
+
+## 7. Variables: Global, Local, Mutation & Lexical Binding
+
+In Python, `x = 10` both *creates* and *reassigns* variables. In Scheme, creation and mutation are distinct, preventing accidental global leaks:
+
+```scheme
+;; 1. Global / top-level definition
 (define lr 0.001)
 (define batch-size 32)
 
@@ -164,577 +339,823 @@ In Python, `x = 10` both creates and reassigns variables. In LiTorch, creation a
 (set! lr 0.0005)
 (setq lr 0.001 batch-size 64)
 
-;; 3. Local variables: `let` (parallel bindings) and `let*` (sequential, like Python!)
-;; Tip for Python programmers: default to `let*` whenever a later binding uses an earlier one.
+;; 3. Local variables:
+;;    `let`  evaluates all initializers in parallel (independent of each other)
+;;    `let*` evaluates initializers sequentially (just like Python statements — use `let*` by default!)
 (let* ((width  10)
        (height 20)
        (area   (* width height)))
   (println "Area =" area)
-  area) ; => 200  (`width`, `height`, `area` do not leak outside the `let*`)
+  area)                            ; => 200  (`width`, `height`, `area` stay local!)
 ```
 
-### Quotes (`'`): Data vs Code
+### Lexical Binding & Closures
 
-In Python, `[1, 2, 3]` is a list and `f(1, 2, 3)` is a call. In Lisp, `(1 2 3)` would try to *call* `1` as a function! Putting a single quote **`'`** in front tells LiTorch: *"don't evaluate this — treat it as literal data."*
+LiTorch is strictly **lexically scoped**: every function remembers the exact local variables in scope where it was *defined* (even after the enclosing function has returned!). Unlike Python, you never need a `nonlocal` keyword to mutate a captured variable:
 
 ```scheme
-'(1 2 3)          ; literal list of 3 integers (like Python [1, 2, 3])
-'float32          ; a symbol (like a lightweight interned string / enum in Python)
-'xpu              ; symbol used for device names, keyword options, method names
-'(2 3 4)          ; shape tuple passed to `(tensor-randn '(2 3 4))`
+(define (make-counter start step)
+  "Return a closure that increments an encapsulated counter by `step` on each call."
+  (let ((count start))
+    (lambda ()
+      (let ((cur count))
+        (setq count (+ count step))
+        cur))))
 
-;; Note: `'foo` is shorthand for `(quote foo)`.
-;; If a list contains variables that need evaluating, use `(list a b c)` instead of `'(a b c)`:
-(let ((a 2) (b 3))
-  (list a b (+ a b))) ; => (2 3 5)
+(define c1 (make-counter 0 1))
+(define c2 (make-counter 100 10))
+(list (c1) (c1) (c1))              ; => (0 1 2)
+(list (c2) (c2))                   ; => (100 110)   (c1 and c2 have independent state!)
 ```
 
-### Conditionals (`if`, `when`, `unless`, `cond`, `case`)
+---
+
+## 8. Defining Functions, Automatic Bytecode Compilation & Variadic Arguments
+
+### Defining Functions & Lambdas
 
 ```scheme
-;; Ternary / single-branch if-else: (if condition then-expr else-expr)
-(define (abs-val x)
-  (if (< x 0) (- x) x))
-
-;; Multi-statement body needs `(begin ...)` inside `if`, OR use `when` / `unless`:
-(when (> lr 0.0)
-  (println "Using positive LR:" lr)
-  (set! lr (* lr 0.9)))
-
-(unless (= batch-size 0)
-  (println "Batch size is valid"))
-
-;; Multi-branch `if / elif / else` -> `cond`:
-(define (classify-score s)
-  (cond
-    ((>= s 90) "A")
-    ((>= s 80) "B")
-    ((>= s 70) "C")
-    (else      "F")))
-
-;; Switch on symbols/numbers -> `case`:
-(define (dtype-bytes dt)
-  (case dt
-    ((float32 int32) 4)
-    ((float64 int64) 8)
-    ((float16 bfloat16) 2)
-    (else 1)))
-
-;; Boolean logic (short-circuiting, just like Python `and` / `or` / `not`):
-(and (> 5 2) (< 5 10))  ; => #t
-(or #f "fallback")      ; => "fallback"
-(not #f)                ; => #t
-```
-
-### Loops: Lush-Style `for` & `while` (and Named `let`)
-
-LiTorch includes imperative Lush-style `for` and `while` loops that feel immediately natural coming from Python:
-
-```scheme
-;; `(for (var start end [step]) body...)` — NOTE: `end` is INCLUSIVE!
-;; Python: for i in range(0, 5): print(i)   ->  LiTorch: (for (i 0 4) (println i))
-(define sum 0)
-(for (i 1 10)
-  (setq sum (+ sum i)))
-sum ; => 55
-
-;; Custom step (e.g. countdown by -2)
-(for (k 10 0 -2)
-  (display k) (display " "))
-(newline) ; prints: 10 8 6 4 2 0
-
-;; `while` loop
-(let ((x 1))
-  (while (< x 1000)
-    (setq x (* x 2)))
-  x) ; => 1024
-
-;; Idiomatic functional loop: tail-recursive named `let` (compiled to an O(1)-stack jump loop!)
-(let loop ((i 1) (acc 0))
-  (if (> i 100)
-      acc
-      (loop (+ i 1) (+ acc i)))) ; => 5050
-```
-
-### Functions, Variadic Arguments, Closures & Exceptions
-
-```scheme
-;; Standard function with optional docstring
+;; Named function with optional docstring
 (define (lerp a b t)
   "Linearly interpolate between a and b at fraction t in [0, 1]."
   (+ a (* (- b a) t)))
 
-;; Variadic / optional arguments using dot notation (like Python `*rest`):
+(lerp 10.0 20.0 0.25)              ; => 12.5
+
+;; Anonymous function (`lambda`)
+(map (lambda (x) (* x x)) '(1 2 3 4 5))   ; => (1 4 9 16 25)
+```
+
+### Automatic Bytecode Compilation & Speed vs Python
+
+Every `define`, `lambda`, and class method in LiTorch is **automatically compiled to a direct-threaded C++17 bytecode VM** (`src/vm.cpp`) with proper **tail-call optimization** (O(1) stack space for tail recursion!). You can inspect the compiled bytecode of any function anytime with `(disassemble lerp)`.
+
+On pure scalar loops and recursion, **LiTorch's Bytecode VM runs at ~1.0–1.1× the speed of CPython 3.13** — and when you add type annotations with `define-native` (see [Section 22](#22-native-compiled-functions-define-native--inline-cc17-c-inline)), it jumps to **43×–76× faster than Python 3.13**!
+
+| Benchmark (`examples/core/bench_fib.scm` vs `bench_fib.py`) | Python 3.13.2 | LiTorch Bytecode VM | LiTorch `define-native` (C++17) |
+| :--- | :---: | :---: | :---: |
+| `fib-rec(30)` (naive recursion, 2.7M calls) | 50.4 ms | 53.2 ms (~0.95×) | **0.70 ms (72× faster)** |
+| `fib-iter(80) × 10,000` (800k loop iters) | 10.9 ms | **10.2 ms (1.06×)** | **0.24 ms (46× faster)** |
+
+### Variadic & Optional Arguments
+
+Use a dotted rest parameter `(args . rest)` (just like Python's `*rest`) to accept arbitrary extra arguments, and `(apply fn arg-list)` to unpack a list into arguments (like Python's `fn(*args)`):
+
+```scheme
+;; Zero or more arguments:
+(define (sum-all . nums)
+  (fold-left + 0 nums))
+
+(sum-all 1 2 3 4 5)                ; => 15
+(apply sum-all '(10 20 30))        ; => 60
+
+;; Required arguments + optional rest arguments:
 (define (greet name . rest)
-  (let ((punctuation (if (null? rest) "!" (car rest))))
-    (string-append "Hello, " name punctuation)))
+  (let ((punct (if (null? rest) "!" (car rest))))
+    (string-append "Hello, " name punct)))
 
-(greet "Alice")      ; => "Hello, Alice!"
-(greet "Alice" "?")  ; => "Hello, Alice?"
+(greet "Alice")                    ; => "Hello, Alice!"
+(greet "Alice" "?")                ; => "Hello, Alice?"
 
-;; Keyword-style options convention used throughout LiTorch (alternating 'key val):
-;; e.g. (tensor-randn '(4 4) 'dtype 'float64 'requires-grad #t)
-
-;; Closures (functions capturing enclosing variables):
-(define (make-counter start)
-  (let ((n start))
-    (lambda ()
-      (setq n (+ n 1))
-      n)))
-(define c (make-counter 0))
-(c) ; => 1
-(c) ; => 2
-
-;; Error handling (like Python `try / except Exception as err:`):
-(try
-  (/ 1 0)
-  (catch err
-    (println "Recovered from error:" err)
-    0))
+;; Keyword-option convention used across LiTorch libraries (alternating `'key val` pairs):
+;; e.g. `(tensor-randn '(4 4) 'dtype 'float64 'requires-grad #t)`
 ```
 
 ---
 
-## 4. Lists, Vectors, Dictionaries, String Processing & File I/O
+## 9. Data Structures: Lists, Vectors, Dictionaries & Strings
 
-### Lists vs Mutable Vectors vs Dictionaries
-
-Python's `list` is an O(1)-indexed dynamic array. In Scheme, **linked lists** (`'(1 2 3)`) are great for recursion, functional pipelines (`map`/`filter`/`fold-left`), and code; **vectors** (`(vector 1 2 3)`) are O(1) mutable arrays; **dicts** (`(make-dict)`) are hash tables like Python `dict`.
+Python uses `list` for almost everything. Scheme separates **linked lists** (immutable-style recursive chains, great for `map`/`filter`/`fold` and code) from **vectors** (O(1) mutable arrays, closest to Python `list`) and **dictionaries** (O(1) hash maps, like Python `dict`):
 
 ```scheme
-;; ---- Linked Lists ----
+;; ---- 1. Linked Lists ----
 (define xs '(10 20 30 40))
 (length xs)                                      ; => 4
-(car xs)                                         ; => 10  (alias: `first`)
-(cdr xs)                                         ; => (20 30 40) (alias: `rest`)
-(cadr xs)                                        ; => 20  (alias: `second`)
-(list-ref xs 2)                                  ; => 30  (0-based indexing)
-(cons 5 xs)                                      ; => (5 10 20 30 40) (prepend)
+(car xs)                                         ; => 10         (first element; alias `first`)
+(cdr xs)                                         ; => (20 30 40) (tail; alias `rest`)
+(cadr xs)                                        ; => 20         (second element)
+(list-ref xs 2)                                  ; => 30         (0-based index)
+(cons 5 xs)                                      ; => (5 10 20 30 40)
 (append xs '(50 60))                             ; => (10 20 30 40 50 60)
 (reverse xs)                                     ; => (40 30 20 10)
-(iota 5)                                         ; => (0 1 2 3 4) (like Python list(range(5)))
-
-;; Functional pipelines (like Python list comprehensions):
-(map (lambda (x) (* x x)) '(1 2 3 4 5))          ; => (1 4 9 16 25)
+(range 5)                                        ; => (0 1 2 3 4)
+(map (lambda (x) (* x 2)) xs)                    ; => (20 40 60 80)
 (filter (lambda (x) (> x 20)) xs)                ; => (30 40)
-(fold-left + 0 xs)                               ; => 100
-(for-each (lambda (x) (println "item:" x)) xs)   ; side-effect iteration
+(fold-left + 0 xs)                               ; => 100 (aliases: `foldl`, `reduce`)
 
-;; ---- Mutable O(1) Vectors (closest to Python mutable `list`) ----
+;; ---- 2. Mutable O(1) Vectors (closest to Python mutable `list`) ----
 (define v (vector 10 20 30))
 (vector-length v)                                ; => 3
 (vector-ref v 1)                                 ; => 20
-(vector-set! v 1 99)                             ; mutates in place!
+(vector-set! v 1 99)                             ; mutate in place!
 (vector->list v)                                 ; => (10 99 30)
 (list->vector '(1 2 3))                          ; => #(1 2 3)
 
-;; ---- Hash Dictionaries (like Python `dict`) ----
-(define cfg (make-dict))
-(dict-set! cfg 'model "resnet18")
-(dict-set! cfg 'lr 0.001)
+;; ---- 3. Hash Dictionaries (like Python `dict`) ----
+(define cfg (make-dict 'model "resnet18" 'lr 0.001))
 (dict-ref cfg 'lr)                               ; => 0.001
-(dict-ref cfg 'momentum 0.9)                     ; => 0.9 (default if key missing!)
+(dict-ref cfg 'momentum 0.9)                     ; => 0.9 (default if key missing)
+(dict-set! cfg 'epochs 20)
+cfg.lr                                           ; => 0.001 (dot-notation shorthand!)
+(set! cfg.lr 0.0005)                             ; mutate key with dot notation!
 (dict-has? cfg 'model)                           ; => #t
-(dict-keys cfg)                                  ; => (lr model)
-(dict-delete! cfg 'lr)
-```
+(dict-keys cfg)                                  ; => (epochs lr model)
+(dict-delete! cfg 'epochs)
 
-### String Processing
-
-LiTorch provides a clean set of string manipulation, formatting, and parsing primitives:
-
-```scheme
+;; ---- 4. Strings ----
 (define s "Hello, LiTorch!")
-
-;; Length, character access & slicing
-(string-length s)                      ; => 15
-(string-ref s 0)                       ; => #\H   (character literal)
-(substring s 7 14)                     ; => "LiTorch" (start inclusive, end exclusive — like s[7:14]!)
-
-;; Concatenation & joining
-(string-append "Hello" " " "World")    ; => "Hello World"
-(string-join '("red" "green" "blue") ", ") ; => "red, green, blue"
-
-;; Comparison
-(string=? "abc" "abc")                 ; => #t
-(string<? "apple" "banana")            ; => #t
-
-;; Conversions (like Python `str()`, `int()`, `float()`)
-(number->string 42)                    ; => "42"
-(string->number "3.14159")             ; => 3.14159
-(symbol->string 'resnet18)             ; => "resnet18"
-(string->symbol "resnet18")            ; => resnet18
-
-;; Formatting (like Python f-strings / `.format()`):
-;;   ~a = human-readable (display), ~s = quoted repr, ~% = newline, ~~ = literal ~
-(format "Epoch ~a/~a | loss = ~a~%" 3 10 0.0421)
-;; => "Epoch 3/10 | loss = 0.0421\n"
-
-;; Parsing Lisp expressions from strings (like Python `ast.literal_eval`):
-(read-string "(10 20 30)")             ; => (10 20 30)
-
-;; Example: splitting a string by a delimiter character (e.g. CSV or lines)
-(define (string-split s delim)
-  "Split string `s` on single character `delim` into a list of substrings."
-  (let ((n (string-length s)))
-    (let loop ((i 0) (start 0) (acc '()))
-      (cond
-        ((>= i n) (reverse (cons (substring s start n) acc)))
-        ((eq? (string-ref s i) delim)
-         (loop (+ i 1) (+ i 1) (cons (substring s start i) acc)))
-        (else (loop (+ i 1) start acc))))))
-
-(string-split "cat,dog,bird" #\,)      ; => ("cat" "dog" "bird")
-```
-
-### Console, File & System I/O
-
-```scheme
-;; ---- Console Output ----
-(println "Epoch" 1 "loss:" 0.123)      ; space-separated + newline (like Python `print(...)`)
-(display "no newline ")                ; prints human-readable value without newline
-(write "quoted string")                ; prints repr with quotes: "quoted string"
-(newline)                              ; prints '\n'
-
-;; ---- Text File I/O ----
-(write-file "/tmp/hello.txt" "line 1\nline 2\n")
-(file-exists? "/tmp/hello.txt")        ; => #t
-(define contents (read-file "/tmp/hello.txt"))
-(string-split contents #\newline)      ; => ("line 1" "line 2" "")
-
-;; ---- Binary Tensor I/O (native PyTorch serialization) ----
-(tensor-save (tensor '((1.0 2.0) (3.0 4.0))) "/tmp/mat.pt")
-(define loaded-mat (tensor-load "/tmp/mat.pt"))
-
-;; ---- Directories, Environment & Shell ----
-(mkdir-p "/tmp/my_run/checkpoints")
-(getenv "HOME")                        ; => "/home/yourname"
-(define res (shell-exec "uname -s"))   ; => (list exit-code stdout-string)
-(println "Exit:" (car res) "Out:" (cadr res))
-
-;; ---- Command-Line Arguments ----
-;; When running `./litorch script.scm --epochs 10 --cpu`, `*args*` holds the CLI args list!
-(when (member "--cpu" *args*)
-  (println "CPU mode requested"))
+(string-length s)                                ; => 15
+(string-ref s 0)                                 ; => #\H
+(substring s 7 14)                               ; => "LiTorch"  (like Python `s[7:14]`)
+(string-append "Py" "Torch")                     ; => "PyTorch"
+(string-join '("a" "b" "c") ", ")                ; => "a, b, c"
+(string=? "abc" "abc")                           ; => #t
+(number->string 42)                              ; => "42"
+(string->number "3.14")                          ; => 3.14
+(symbol->string 'float32)                        ; => "float32"
+(format "Epoch ~a/~a | loss=~a" 3 10 0.042)      ; => "Epoch 3/10 | loss=0.042"
 ```
 
 ---
 
-## 5. Loading `.scm` Files & Importing Libraries
+## 10. Creating Tensors, Basic Operations & Tensor Arithmetic
 
-LiTorch gives you two ways to load code — directly analogous to interactive reloading vs Python's `import`:
-
-| Form | Behavior | When to Use |
-| :--- | :--- | :--- |
-| `(load "file.scm")` | **Always** loads & re-evaluates the file | Editing your own script iteratively in the REPL |
-| `(import "name")` *(alias: `libload`)* | Loads the file **once** (cached in `*loaded-files*`) | Importing libraries (`"nnlib"`, `"optim"`, `"faiss"`, `"gui"`, ...) |
-
-### Search Path (`*load-path*`)
-
-Both `load` and `import` search in this order (and automatically append `.scm` if omitted):
-1. Current working directory (`.`)
-2. Directory of the `.scm` file currently being loaded (so relative helper files just work!)
-3. Every directory in `*load-path*` — which by default includes `lib/` and all its subdirectories (`lib/nnlib/`, etc.)
+PyTorch (`libtorch`) tensors are **first-class built-in values** in LiTorch — no import needed! You can call methods using Python-style dot notation (`t.shape`, `(t.reshape '(2 3))`) or classic Lisp message-passing (`(t 'shape)`, `(t 'reshape '(2 3))`).
 
 ```scheme
-;; Importing built-in libraries (no need to write "lib/..." or ".scm"):
-(import "nnlib")       ; loads lib/nnlib/nnlib.scm once
-(import "optim")       ; loads lib/optim.scm once
-(import "faiss")       ; loads packages/faiss once
-(import "gui")         ; loads packages/gui once
-(import "image")       ; loads lib/image.scm once
-(import "audio")       ; loads lib/audio.scm once
-
-;; Adding your own project directory to the search path:
-(add-load-path! "./my_modules")        ; alias: `(addpath "./my_modules")`
-(import "my_utils")                    ; finds ./my_modules/my_utils.scm
-
-;; Inspecting where a file resolves:
-(resolve-load-path "nnlib")            ; => "lib/nnlib/nnlib.scm"
-```
-
-### Multi-File Project Example
-
-Suppose you create two files:
-
-```scheme
-;; math_utils.scm
-(define (clamp x lo hi)
-  "Clamp number x to [lo, hi]."
-  (max lo (min hi x)))
-```
-
-```scheme
-;; main.scm
-(import "math_utils")          ; found in the same folder as main.scm!
-(println (clamp 15 0 10))      ; => 10
-```
-
-Run `./litorch main.scm` (or `(load "main.scm")` inside the REPL!).
-
----
-
-## 6. Object-Oriented Programming (`define-class`) & Dot Notation
-
-If you know Python classes, LiTorch's OOP system is effortless. Here is the exact side-by-side translation:
-
-**Python:**
-```python
-class Vec2:
-    def __init__(self, x=0.0, y=0.0):
-        self.x = x
-        self.y = y
-    def norm(self):
-        return (self.x**2 + self.y**2) ** 0.5
-    def scale(self, k):
-        return Vec2(self.x * k, self.y * k)
-    def __call__(self, k):
-        return self.scale(k)
-
-v = Vec2(3.0, 4.0)
-print(v.norm(), v(2.0).norm())
-```
-
-**LiTorch:**
-```scheme
-(define-class Vec2 ()
-  "A 2D Euclidean vector."
-  ;; Fields with optional per-instance default values
-  (fields (x 0.0) (y 0.0))
-
-  ;; Inside constructors & methods, `self` and all declared fields are directly in scope!
-  ;; Read `x` directly; mutate it with `(setq x ...)`!
-  (constructor (x0 y0)
-    "Create a Vec2 at (x0, y0)."
-    (setq x x0 y y0))
-
-  (method (norm)
-    "Return Euclidean length."
-    (sqrt (+ (* x x) (* y y))))
-
-  (method (scale k)
-    "Return a new Vec2 scaled by k."
-    (Vec2 (* x k) (* y k)))
-
-  ;; Defining `call` is like Python's `__call__`!
-  (method (call k)
-    (self 'scale k)))
-
-(define v (Vec2 3.0 4.0))       ; `(new Vec2 3.0 4.0)` also works
-(println (v.norm) ((v 2.0) 'norm))   ; => 5.0 10.0  (dot syntax `(v.norm)` or `(v 'norm)`!)
-(println v.x v.y)                    ; => 3.0 4.0   (direct field access!)
-(set! v.x 6.0)                       ; mutate field directly (like `v.x = 6.0`)
-(map v.scale '(2.0 3.0))             ; bound method in value position!
-```
-
-### Inheritance, `super`, and Field Access
-
-```scheme
-(define-class LabeledVec2 (Vec2)      ; single inheritance from Vec2
-  (fields label)
-
-  (constructor (lbl x0 y0)
-    (super.init x0 y0)                ; call parent constructor (`(super 'init x0 y0)` also works)
-    (setq label lbl))
-
-  (method (describe)
-    (format "~a = (~a, ~a) |len|=~a" label x y (self.norm))))
-
-(define lv (LabeledVec2 "velocity" 3.0 4.0))
-(lv.describe)                         ; => "velocity = (3.0, 4.0) |len|=5.0"
-(is-a? lv Vec2)                       ; => #t  (like Python `isinstance(lv, Vec2)`)
-lv.x                                  ; => 3.0 (or `(field lv 'x)`)
-(set! lv.x 6.0)                       ; mutate field (or `(set-field! lv 'x 6.0)`)
-```
-
-> **Dot notation works everywhere!** You can also chain across fields, modules, tensors, and dicts:
-> - `(model.fc x)` invokes a callable `Linear` stored in field `fc`
-> - `model.fc.weight.shape` / `(model.fc.weight.to 'xpu)` chains field reads and tensor calls
-> - `t.shape`, `t.grad`, `t.dtype`, `t.T`, `(loss.backward!)`, `(opt.step!)`
-> - `cfg.lr` and `(set! cfg.lr 0.01)` read/write keys on `make-dict` dictionaries
-> - Quoted symbols like `'foo.bar`, dotted pairs `(a . b)`, floats `3.14`, and slice ellipses `...` are unaffected.
-
----
-
-# Part II — LiTorch for PyTorch Users
-
-If you already know PyTorch in Python, you already know 95% of LiTorch's deep learning stack: LiTorch links directly against **`libtorch`** (PyTorch's C++ core), exposes the same tensor semantics, autograd engine, optimizers, and `nn.Module` patterns, and lets you use Python-familiar dot notation (`x.shape`, `x.grad`, `(loss.backward!)`, `(opt.step!)`), `[...]` bracket slicing, and `{...}` infix math.
-
----
-
-## 7. The Tensor Library: Creation, `[slice]`, `{Infix}`, Linear Algebra & Devices
-
-### PyTorch Python → LiTorch Tensor Quick Reference
-
-| PyTorch (Python) | LiTorch (Dot / Sugar) | LiTorch (Classic Message / Functional) |
-| :--- | :--- | :--- |
-| `torch.tensor([[1., 2.], [3., 4.]])` | `(tensor '((1.0 2.0) (3.0 4.0)))` | same |
-| `torch.randn(4, 8)` | `(tensor-randn '(4 8))` | same |
-| `torch.zeros(3, 3, dtype=torch.int64)` | `(tensor-zeros '(3 3) 'dtype 'int64)` | same |
-| `torch.ones_like(x)` / `torch.eye(4)` | `(tensor-ones-like x)` / `(tensor-eye 4)` | same |
-| `torch.arange(0, 10)` / `linspace(0, 1, 5)` | `(tensor-arange 0 10)` / `(tensor-linspace 0.0 1.0 5)` | same |
-| `x.shape`, `x.dtype`, `x.device`, `x.ndim` | `x.shape`, `x.dtype`, `x.device`, `x.ndim` | `(x 'shape)`, `(x 'dtype)`, ... |
-| `x.to("xpu")`, `x.to(torch.float64)` | `(x.to 'xpu)`, `(x.to 'float64)` | `(x 'to 'xpu)`, `(x 'to 'float64)` |
-| `x.reshape(2, -1)` / `x.T` / `x.permute(0,2,1)` | `(x.reshape '(2 -1))` / `x.T` / `(x.permute '(0 2 1))` | `(x 'reshape '(2 -1))`, `(x 't)` |
-| `torch.cat([a, b], dim=0)` / `torch.stack(...)` | `(tensor-cat (list a b) 0)` / `(tensor-stack (list a b) 0)` | same |
-| `x[1:4, ::-1]` / `x[..., -1]` | `(x [1:4, ::-1])` / `(x [..., -1])` | `(x 'slice ...)` |
-| `W @ x + b` | `{W @ x + b}` | `(+ (@ W x) b)` |
-| `x.sum(dim=1, keepdim=True)` | `(x.sum 1 #t)` | `(x 'sum 1 #t)` / `(tensor-sum x 1 #t)` |
-| `x.topk(5, dim=-1)` | `(tensor-topk x 5 -1 #t)` → `(list vals idxs)` | `(x 'topk 5 -1 #t)` |
-| `x.item()` / `x.tolist()` | `(x.item)` / `(x.->list)` | `(x 'item)` / `(x '->list)` |
-| `torch.save(x, p)` / `torch.load(p)` | `(tensor-save x p)` / `(tensor-load p)` | same |
-
-### Creating, Inspecting & Manipulating Tensors
-
-```scheme
+;; ---- Creating Tensors ----
 (define a (tensor '((1.0 2.0 3.0) (4.0 5.0 6.0)) 'dtype 'float32))
-a.shape                    ; => (2 3)
-a.dtype                    ; => float32
-a.ndim                     ; => 2
-a.T.shape                  ; => (3 2)  (2D transpose!)
-((a.sum) 'item)            ; => 21.0
-(a.sum 1)                  ; => [6.0, 15.0]  (sum along dim 1)
-(a.mean 0 #t)              ; => [[2.5, 3.5, 4.5]]  (keepdim = #t)
+(define z (tensor-zeros '(3 4)))
+(define r (tensor-randn '(3 4) 'dtype 'float32))
+(define l (tensor-linspace 0.0 1.0 5))           ; => [0.0, 0.25, 0.5, 0.75, 1.0]
+(define I (tensor-eye 3))
 
-;; Broadcasting arithmetic works directly with +, -, *, /, @, **
-(define row-bias (tensor '(10.0 20.0 30.0)))
-(+ a row-bias)             ; => ((11.0 22.0 33.0) (14.0 25.0 36.0))
+;; ---- Inspecting Properties ----
+a.shape                                          ; => (2 3)
+a.dtype                                          ; => float32
+a.device                                         ; => cpu
+a.ndim                                           ; => 2
+a.T.shape                                        ; => (3 2)
 
-;; Reshaping, squeezing, stacking & concatenating
-(define b (tensor-randn '(2 3)))
-((tensor-cat (list a b) 0) 'shape)         ; => (4 3)
-((tensor-stack (list a b) 0) 'shape)       ; => (2 2 3)
-(((a.unsqueeze 0) 'permute '(0 2 1)) 'shape) ; => (1 3 2)
+;; ---- Tensor Arithmetic & Broadcasting ----
+;; Standard +, -, *, /, @ (matmul), ** work directly on tensors & scalars!
+(define bias (tensor '(10.0 20.0 30.0)))
+(+ a bias)                                       ; => ((11.0 22.0 33.0) (14.0 25.0 36.0))
+(* a 2.0)                                        ; scale every element by 2.0
+(@ a a.T)                                        ; matrix multiply (2x3) @ (3x2) -> (2x2)
+{a @ a.T + 0.1 * (tensor-eye 2)}                 ; same with `{...}` infix!
 
-;; Linear algebra & FFT (`linalg-*`, `fft-*`)
-(define A (tensor '((4.0 1.0) (1.0 3.0))))
-(define rhs (tensor '((1.0) (2.0))))
-(linalg-solve A rhs)       ; solve A x = rhs
-(linalg-svd A)             ; => (list U S Vh)
-(linalg-eigh A)            ; => (list eigenvalues eigenvectors)
+;; ---- Reductions, Reshaping & Slicing ----
+((a.sum) 'item)                                  ; => 21.0
+(a.sum 1)                                        ; => [6.0, 15.0]  (along dim 1)
+(a.mean 0 #t)                                    ; => [[2.5, 3.5, 4.5]] (keepdim = #t)
+((tensor-cat (list a a) 0) 'shape)               ; => (4 3)
+((tensor-stack (list a a) 0) 'shape)             ; => (2 2 3)
 
-;; Hardware accelerator selection (Intel Arc XPU, CUDA, or CPU)
+;; PyTorch/NumPy `[...]` bracket slicing:
+(define M ((tensor-arange 24) 'reshape '(6 4)))
+(M [1:4, :])                                     ; rows 1..3, all cols -> shape (3 4)
+(M [::-1, -1])                                   ; last column reversed
+(M [0, 3])                                       ; element at row 0, col 3
+
+;; Moving to GPU / Accelerator (CUDA, Intel Arc XPU, Apple MPS, or CPU):
 (define dev (cond ((torch-cuda-available?) 'cuda)
                   ((torch-xpu-available?)  'xpu)
+                  ((torch-mps-available?)  'mps)
                   (else                    'cpu)))
 (define a-dev (a.to dev))
 ```
 
-### PyTorch / NumPy `[...]` Bracket Slicing
+---
+
+## 11. Control Structures: Conditionals, Pattern Matching & Loops
+
+### Conditionals (`if`, `when`, `unless`, `cond`, `case`, `match`)
 
 ```scheme
-(define M ((tensor-arange 24) 'reshape '(6 4)))
+;; Single condition with two branches: (if test then-expr else-expr)
+(define (sign x)
+  (if (< x 0) -1 1))
 
-(M [2:5, :])               ; rows 2..4, all columns -> shape (3 4)
-(M [1:4, 1:3])             ; 3x2 submatrix
-(M [:, 0:4:2])             ; every other column
-(M [::-1, -1])             ; last column, reversed
-(M [0, 3])                 ; scalar element at row 0, col 3
+;; Multi-statement one-branch conditionals (`when` / `unless` have an implicit `begin`):
+(when (> lr 0.0)
+  (println "Decaying LR from" lr)
+  (set! lr (* lr 0.9)))
 
-;; Ellipsis slicing on N-D tensors:
-(define T (tensor-randn '(2 3 4 5)))
-((T [..., -1]) 'shape)     ; => (2 3 4)
+(unless (= batch-size 0)
+  (println "Batch size OK"))
+
+;; Multi-branch `if / elif / else` -> `cond`:
+(define (grade score)
+  (cond
+    ((>= score 90) "A")
+    ((>= score 80) "B")
+    ((>= score 70) "C")
+    (else          "F")))
+
+;; Switch on constants -> `case`:
+(define (dtype-bytes dt)
+  (case dt
+    ((float32 int32)    4)
+    ((float64 int64)    8)
+    ((float16 bfloat16) 2)
+    (else               1)))
+
+;; Short-circuit boolean operators (like Python `and` / `or` / `not`):
+(and (> 5 2) (< 5 10))             ; => #t
+(or #f "default")                  ; => "default"
+(not #f)                           ; => #t
+
+;; Algebraic pattern matching (`lib/match.scm` — even matches tensor shapes!):
+(import "match")
+(define (describe-val v)
+  (match v
+    ((tensor (b c h w)) (format "4D image batch ~ax~ax~ax~a" b c h w))
+    ((list a b)         (format "pair (~a, ~a)" a b))
+    (_                  (format "other: ~a" v))))
 ```
 
-### `{...}` Curly-Brace Infix Math
+### Loops (`for`, `for*`, `while`, and Named `let`)
 
-Any expression inside `{...}` expands at compile time into prefix LiTorch ops with Python operator precedence (`**`, unary `-`, `@`, `* / // %`, `+ -`, comparisons, method/property access `x.grad`):
+LiTorch gives you Python/Lush-familiar imperative loops **and** Scheme's O(1)-stack tail-recursive loops:
 
 ```scheme
-(let* ((W (tensor-randn '(3 4)))
-       (x (tensor-randn '(4 1)))
-       (b (tensor-randn '(3 1))))
-  {W @ x + b})                           ; expands to (+ (@ W x) b)
+;; 1. `for` — INCLUSIVE end: (for (i start end [step]) body...)
+(define total 0)
+(for (i 1 10)                      ; i = 1, 2, ..., 10
+  (setq total (+ total i)))
+total                              ; => 55
 
-(let ((theta (tensor-linspace 0.0 3.14159 5)))
-  {tensor-sin(theta)**2 + tensor-cos(theta)**2})  ; => [1, 1, 1, 1, 1]
+;; 2. `for*` — HALF-OPEN end (just like Python `for i in range(0, 5):`)
+(for* (i 0 5)                      ; i = 0, 1, 2, 3, 4
+  (display i) (display " "))
+(newline)                          ; prints: 0 1 2 3 4
+
+;; 3. `while` loop
+(let ((x 1))
+  (while (< x 1000)
+    (setq x (* x 2)))
+  x)                               ; => 1024
+
+;; 4. Tail-recursive named `let` (compiled to an O(1)-stack jump loop!)
+(let loop ((i 1) (acc 0))
+  (if (> i 100)
+      acc
+      (loop (+ i 1) (+ acc i))))   ; => 5050
 ```
 
 ---
 
-## 8. Automatic Differentiation (Autograd) & Optimizers
+## 12. Defining Classes & Methods (`define-class` & Dot Notation)
 
-Autograd in LiTorch is PyTorch's native C++ reverse-mode AD engine:
-
-| PyTorch (Python) | LiTorch |
-| :--- | :--- |
-| `torch.tensor([3.0], requires_grad=True)` | `(tensor '(3.0) 'requires-grad #t)` |
-| `loss.backward()` | `(loss.backward!)` *(or `(loss 'backward!)`)* |
-| `w.grad` | `w.grad` *(or `(w 'grad)`)* |
-| `w.grad.zero_()` | `(w.zero-grad!)` |
-| `x.detach()` / `x.clone()` | `(x.detach)` / `(x.clone)` |
-| `with torch.no_grad(): ...` | `(no-grad ...)` |
-| `torch.optim.SGD(params, lr=0.01, momentum=0.9)` | `(optim-sgd params 0.01 0.9)` |
-| `torch.optim.Adam(params, lr=1e-3)` | `(optim-adam params 1e-3)` |
-| `torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-2)` | `(optim-adamw params 1e-3 0.9 0.999 1e-8 1e-2)` |
-| `opt.zero_grad(); loss.backward(); opt.step()` | `(opt.zero-grad!) (loss.backward!) (opt.step!)` |
-| `torch.nn.utils.clip_grad_norm_(params, 1.0)` | `(clip-grad-norm! params 1.0)` |
-
-### Scalar & Vector Autograd Example
+LiTorch's OOP system maps 1-to-1 to Python classes, with single inheritance, `super`, callable instances (`call` ≈ `__call__`), and Python-like dot notation (`obj.field`, `(obj.method ...)`):
 
 ```scheme
-;; Scalar derivative: d/dx (x^3 + 2x) at x = 3 is 3*9 + 2 = 29
+(define-class Vec2 ()
+  "A 2D Euclidean vector."
+  (fields (x 0.0) (y 0.0))                 ; fields with optional defaults
+
+  ;; Inside constructors & methods, `self` and all fields are directly in scope!
+  (constructor (x0 y0)
+    (setq x x0 y y0))
+
+  (method (norm)
+    (sqrt (+ (* x x) (* y y))))
+
+  (method (scale k)
+    (Vec2 (* x k) (* y k)))
+
+  (method (call k)                         ; makes instances callable, like `__call__`!
+    (self.scale k)))
+
+(define v (Vec2 3.0 4.0))
+(println (v.norm) ((v 2.0) 'norm))         ; => 5.0 10.0
+(println v.x v.y)                          ; => 3.0 4.0
+(set! v.x 6.0)                             ; mutate field directly
+
+;; Inheritance with `super`:
+(define-class LabeledVec2 (Vec2)
+  (fields label)
+  (constructor (lbl x0 y0)
+    (super.init x0 y0)
+    (setq label lbl))
+  (method (describe)
+    (format "~a = (~a, ~a) |len|=~a" label x y (self.norm))))
+
+(define lv (LabeledVec2 "vel" 3.0 4.0))
+(lv.describe)                              ; => "vel = (3.0, 4.0) |len|=5.0"
+(is-a? lv Vec2)                            ; => #t (like Python `isinstance`)
+
+;; You can also attach or redefine methods live on an existing class (hot-patching!):
+(define-method (Vec2 dot other)
+  (+ (* x other.x) (* y other.y)))
+(v.dot (Vec2 1.0 2.0))                     ; => 14.0
+```
+
+---
+
+## 13. Autograd: Every Expression & Function Is Differentiable!
+
+Because PyTorch's reverse-mode automatic differentiation engine is built directly into LiTorch's tensor type, **any** Scheme expression, control-flow branch, loop, recursive function, or class method that operates on tensors with `'requires-grad #t` automatically builds a differentiable computation graph:
+
+```scheme
+;; 1. Differentiate a plain math expression: d/dx (x^3 + 2x) at x = 3 is 3*9 + 2 = 29
 (define x (tensor '(3.0) 'requires-grad #t))
 (define y {x**3 + 2.0 * x})
 (y.backward!)
-(println "dy/dx =" (x.grad.item))       ; => 29.0
-```
+(println "dy/dx =" (x.grad.item))          ; => 29.0
 
-### Side-by-Side Training Loop: PyTorch Python vs LiTorch
+;; 2. Differentiate through ANY Scheme function (even with loops & branches!):
+(define (poly-eval coeffs x)
+  "Horner's rule polynomial evaluation — 100% differentiable!"
+  (fold-left (lambda (acc c) (+ (* acc x) c)) (tensor '(0.0)) coeffs))
 
-**PyTorch (Python):**
-```python
-import torch
-import torch.nn.functional as F
+(define x2 (tensor '(2.0) 'requires-grad #t))
+(define p  (poly-eval '(1.0 3.0 5.0) x2))  ; x^2 + 3x + 5 -> derivative 2x + 3 = 7 at x=2
+(p.backward!)
+(println "dp/dx =" (x2.grad.item))         ; => 7.0
 
-X      = torch.linspace(-2.0, 2.0, 50)
-Y_true = 2.5 * X - 1.0 + 0.05 * torch.randn(50)
+;; 3. Higher-order derivatives via `autograd-grad` (`create-graph? = #t`):
+(define x3 (tensor '(2.0) 'requires-grad #t))
+(define f  {x3**4})                        ; f(x) = x^4, f'(x) = 4x^3, f''(x) = 12x^2 = 48
+(define df  (car (autograd-grad (list f)  (list x3) '() #t #t)))
+(define d2f (car (autograd-grad (list df) (list x3))))
+(println "f'(2) =" (df.item) "  f''(2) =" (d2f.item))  ; => 32.0  48.0
 
-w   = torch.zeros(1, requires_grad=True)
-b   = torch.zeros(1, requires_grad=True)
-opt = torch.optim.AdamW([w, b], lr=0.1)
+;; 4. End-to-end differentiable class + AdamW optimization loop:
+(define-class Affine1D ()
+  (fields w b)
+  (constructor ()
+    (setq w (tensor '(0.0) 'requires-grad #t)
+          b (tensor '(0.0) 'requires-grad #t)))
+  (method (parameters) (list w b))
+  (method (call x) {w * x + b}))
 
-for epoch in range(100):
-    opt.zero_grad()
-    pred = w * X + b
-    loss = F.mse_loss(pred, Y_true)
-    loss.backward()
-    opt.step()
-
-print(f"Learned: w={w.item()} (true 2.5), b={b.item()} (true -1.0)")
-```
-
-**LiTorch:**
-```scheme
 (define X      (tensor-linspace -2.0 2.0 50))
 (define Y-true (+ (* 2.5 X) -1.0 (* 0.05 (tensor-randn '(50)))))
-
-(define w   (tensor '(0.0) 'requires-grad #t))
-(define b   (tensor '(0.0) 'requires-grad #t))
-(define opt (optim-adamw (list w b) 0.1))
+(define model  (Affine1D))
+(define opt    (optim-adamw (model.parameters) 0.1))
 
 (for (epoch 1 100)
   (opt.zero-grad!)
-  (let* ((pred {w * X + b})
-         (loss (nn-mse-loss pred Y-true)))
+  (let ((loss (nn-mse-loss (model X) Y-true)))
     (loss.backward!)
     (opt.step!)))
 
-(println (format "Learned: w=~a (true 2.5), b=~a (true -1.0)" (w.item) (b.item)))
+(no-grad
+  (println (format "Learned w=~a (true 2.5), b=~a (true -1.0)"
+                   (model.w.item) (model.b.item))))
 ```
 
-> **Key autograd habits (identical to PyTorch):**
-> - Wrap evaluation and manual in-place updates inside `(no-grad ...)` so no graph is built.
-> - Call `(opt.zero-grad!)` before `(loss.backward!)` (gradients accumulate by default).
-> - Live LR changes without losing Adam momentum state: `(opt.set-lr! 0.0005)` or use `CosineLRScheduler`.
+> **Tip:** Just like PyTorch, wrap inference or manual parameter updates in `(no-grad ...)` so no graph is constructed, call `(opt.zero-grad!)` before `(loss.backward!)`, and use `(autograd-function fwd bwd)` whenever you want a custom backward rule in Scheme.
 
 ---
 
-## 9. The Neural Network Library (`lib/nnlib` — `torch.nn` in LiTorch)
+## 14. Basic I/O: Console, Files, Tensors & CLI Arguments
 
-Load the full neural network library once with `(import "nnlib")`. Every layer inherits from `Module` and is callable directly like `nn.Module` in PyTorch.
+```scheme
+;; ---- Console Output ----
+(println "Epoch" 1 "loss =" 0.042)         ; space-separated + newline (like Python `print`)
+(display "no newline ")                    ; human-readable without newline
+(write "with quotes")                      ; repr with quotes: "with quotes"
+(newline)
 
-### `torch.nn` → `lib/nnlib` Cheat Sheet
+;; ---- Text File I/O ----
+(write-file "/tmp/hello.txt" "line 1\nline 2\n")
+(file-exists? "/tmp/hello.txt")            ; => #t
+(define txt (read-file "/tmp/hello.txt"))
+
+;; ---- Native Binary Tensor I/O ----
+(tensor-save (tensor '((1.0 2.0) (3.0 4.0))) "/tmp/mat.pt")
+(define m (tensor-load "/tmp/mat.pt"))
+
+;; ---- Directories, Environment & CLI Arguments ----
+(mkdir-p "/tmp/my_run/checkpoints")
+(getenv "HOME")                            ; => "/home/yourname"
+(when (member "--cpu" *args*)              ; `*args*` holds CLI arguments
+  (println "CPU mode requested"))
+
+;; ---- Full POSIX, Path, JSON/CSV & Lisp Shell Pipelines (`packages/os`) ----
+(import "os" as 'os)
+(println "CWD:" (os.pwd) "Files:" (os.ls "examples/core"))
+```
+
+---
+
+## 15. Python / PyTorch ↔ LiTorch Correspondence Table
+
+Bookmark this table as your instant cheat sheet when moving between Python/PyTorch and LiTorch:
+
+| Concept | Python / PyTorch | LiTorch |
+| :--- | :--- | :--- |
+| **Core Syntax** | | |
+| Comment | `# comment` | `; comment` or `#| block |#` |
+| Booleans | `True`, `False` | `#t`, `#f` *(only `#f` is falsy!)* |
+| Variable / Mutate | `x = 1; x = 2` | `(define x 1)` / `(set! x 2)` / `(setq a 1 b 2)` |
+| Local block | `a = 3; b = a * 2` | `(let* ((a 3) (b (* a 2))) ...)` |
+| Function | `def f(x, y): return x + y` | `(define (f x y) (+ x y))` |
+| Lambda | `lambda x: x * x` | `(lambda (x) (* x x))` |
+| Variadic args | `def f(a, *rest): ...` | `(define (f a . rest) ...)` |
+| Unpack call | `f(*args)` | `(apply f args)` |
+| Arithmetic | `2 * (3 + 4)` | `(* 2 (+ 3 4))` or `{2 * (3 + 4)}` |
+| Conditional | `a if c else b` | `(if c a b)` |
+| `if / elif / else` | `if ... elif ... else` | `(cond (c1 e1) (c2 e2) (else e3))` |
+| Loop `0..n-1` | `for i in range(n): ...` | `(for* (i 0 n) ...)` *(or `(for (i 0 (- n 1)) ...)`)* |
+| `while` loop | `while cond: ...` | `(while cond ...)` |
+| Exceptions | `try: ... except Exception as e:` | `(try ... (catch e ...))` |
+| Print / Format | `print(f"x={x}")` | `(println (format "x=~a" x))` |
+| Import | `import nnlib as nn` | `(import "nnlib" as 'nn)` |
+| **Collections & OOP** | | |
+| List literal | `[1, 2, 3]` | `'(1 2 3)` or `(list 1 2 3)` |
+| Mutable O(1) array | `[1, 2, 3]` | `(vector 1 2 3)` (`vector-ref` / `vector-set!`) |
+| Dictionary | `{"a": 1}` | `(make-dict 'a 1)` (`d.a` / `dict-ref` / `dict-set!`) |
+| Class / Inheritance | `class Sub(Base): ...` | `(define-class Sub (Base) ...)` |
+| Method / Field | `obj.foo(x)`, `obj.x` | `(obj.foo x)` / `(obj 'foo x)`, `obj.x` |
+| `isinstance` | `isinstance(obj, Cls)` | `(is-a? obj Cls)` |
+| **PyTorch Tensors & DL** | | |
+| Create tensor | `torch.tensor([[1., 2.]])` | `(tensor '((1.0 2.0)))` |
+| Random / Zeros | `torch.randn(4, 8)` / `zeros(3, 3)` | `(tensor-randn '(4 8))` / `(tensor-zeros '(3 3))` |
+| Properties | `x.shape`, `x.dtype`, `x.device` | `x.shape`, `x.dtype`, `x.device` |
+| Move device | `x.to("cuda")` / `x.to("xpu")` | `(x.to 'cuda)` / `(x.to 'xpu)` |
+| Slicing | `x[1:4, ::-1]`, `x[..., -1]` | `(x [1:4, ::-1])`, `(x [..., -1])` |
+| Matmul + bias | `W @ x + b` | `{W @ x + b}` or `(+ (@ W x) b)` |
+| Autograd flag | `requires_grad=True` | `'requires-grad #t` |
+| Backward / Grad | `loss.backward()`, `w.grad` | `(loss.backward!)`, `w.grad` |
+| Disable grad | `with torch.no_grad(): ...` | `(no-grad ...)` |
+| Optimizer | `torch.optim.AdamW(p, lr=1e-3)` | `(optim-adamw p 1e-3)` |
+| Step / Zero grad | `opt.zero_grad(); opt.step()` | `(opt.zero-grad!) (opt.step!)` |
+| `nn.Module` | `class Net(nn.Module): ...` | `(define-class Net (Module) ... (method (submodules) ...))` |
+| Breakpoint | `breakpoint()` (`pdb`) | `(break)` or `Ctrl-C` (full live REPL in local scope!) |
+
+---
+
+## 16. Converting Python / PyTorch to LiTorch with the Transpiler
+
+Already have PyTorch models or scripts in Python? LiTorch includes **100% local, offline AST transpilers** (`packages/translate` & `scripts/torch2litorch.py` / `scripts/litorch2torch`) that translate Python/PyTorch code directly into idiomatic LiTorch (and back!) — no internet or LLM required!
+
+### 16.1 From the Command Line
+
+```bash
+# Convert any Python/PyTorch script to LiTorch Scheme:
+python3 scripts/torch2litorch.py my_model.py -o my_model.scm
+
+# Export a live torch.nn.Module + weights via torch.fx + .safetensors:
+python3 scripts/fx2litorch.py --module my_pkg:MyNet --shape 1,3,224,224 -o my_net.scm
+
+# Translate LiTorch back to Python/PyTorch:
+./scripts/litorch2torch my_model.scm -o my_model_out.py
+```
+
+### 16.2 Live Inside the REPL (`(import "translate")`)
+
+```scheme
+(import "translate")
+
+;; Convert Python/PyTorch source into LiTorch S-expressions:
+(println (torch->litorch "
+import torch
+import torch.nn as nn
+
+class ResidualMLP(nn.Module):
+    def __init__(self, dim, hidden):
+        super().__init__()
+        self.fc1 = nn.Linear(dim, hidden)
+        self.fc2 = nn.Linear(hidden, dim)
+    def forward(self, x):
+        return x + self.fc2(torch.relu(self.fc1(x)))
+"))
+
+;; Or translate AND evaluate Python/PyTorch immediately in the running LiTorch session:
+(eval-pytorch "x = torch.linspace(0, 3.14159, 5)\ny = torch.sin(x)")
+```
+
+### 16.3 Inside the LiTorch IDE (`Translate...`)
+
+Click **Translate...** in the LiTorch IDE toolbar to paste Python/PyTorch (or C/C++, Julia, MATLAB, or plain English!) on the left, inspect the highlighted LiTorch translation on the right, and click **Insert & Eval**:
+
+![LiTorch IDE Translator — Offline PyTorch to LiTorch AST translation side-by-side](assets/litorch-ide-translator-01.png)
+
+![LiTorch IDE Translator — Source selector supporting offline Python/PyTorch AST and LLM/DWIM modes](assets/litorch-ide-translator-02.png)
+
+See [docs/translators.md](translators.md) for full details.
+
+---
+
+## 17. DWIM ("Do What I Mean") Natural-Language Synthesis
+
+LiTorch's `packages/dwim` package provides a **compile-time macro** `(dwim "...")` that turns plain-English instructions directly into real, VM-compiled LiTorch code!
+
+Because `dwim` runs as a homoiconic macro, it automatically inspects your **enclosing function name, parameter names, and local variables** (`%compile-context`), synthesizes idiomatic Scheme code, caches the resulting AST on disk (`.litorch_dwim_cache/` so subsequent runs are instantaneous and 0-cost), and compiles it into your function:
+
+```scheme
+(import "dwim")
+
+;; Describe the body in plain English — DWIM sees `n` and synthesizes an iterative loop!
+(define (fibo n)
+  (dwim "return the n-th Fibonacci number using an iterative loop"))
+
+;; Or combine with any installed LiTorch package:
+(define (f x) (* x x))
+(dwim "using the `plot` package, plot function `f` on [-5, 5]")
+
+;; Inspect the generated Scheme code without executing it:
+(dwim-expand "sort a list of numbers in descending order")
+```
+
+See [docs/translators.md](translators.md) for configuring the backend (`agy login`, local Ollama, or custom providers) and caching options (`(dwim-clear-cache!)`).
+
+---
+
+## 18. Homoiconicity (Code Is Data) & Macros (`define-macro`)
+
+In Python, syntax is fixed by the parser — you cannot invent new control-flow keywords or declarative model-building blocks without fragile AST hacks.
+
+In Lisp/Scheme, **code IS a nested list** (*homoiconicity*): the expression `(+ 1 (* 2 3))` has the exact same representation as the data list `'(+ 1 (* 2 3))`. A **macro** (`define-macro`) is simply a Scheme function that runs at **compile time**, takes *unevaluated* code lists as arguments, and returns a new code list for LiTorch to compile!
+
+Use **quasiquote** (backtick `` ` ``) as a code template, **unquote** (`,expr`) to splice a single computed value, and **unquote-splicing** (`,@list-expr`) to splice a list of forms:
+
+```scheme
+;; Example 1: Build your own `my-unless` control structure in 3 lines!
+(define-macro (my-unless cond-expr . body)
+  `(if (not ,cond-expr)
+       (begin ,@body)
+       #f))
+
+(my-unless (= 2 3)
+  (println "2 is not 3!"))
+
+;; Example 2: A compile-time neural-architecture DSL macro!
+(import "nnlib")
+
+(define-macro (define-mlp name dims . opts)
+  (let* ((act (if (null? opts) 'GELU (car opts)))
+         (layers
+           (let loop ((ds dims) (acc '()))
+             (if (or (null? ds) (null? (cdr ds)))
+                 (reverse acc)
+                 (let ((lin   `(Linear ,(car ds) ,(cadr ds)))
+                       (last? (null? (cddr ds))))
+                   (loop (cdr ds)
+                         (if last? (cons lin acc) (cons (list act) (cons lin acc)))))))))
+    `(define-class ,name (Module)
+       (fields net)
+       (constructor () (setq net (Sequential ,@layers)))
+       (method (submodules) (list net))
+       (method (forward x) (net x)))))
+
+;; One declarative line expands into a complete PyTorch Module class at compile time!
+(define-mlp Classifier (784 256 128 10) GELU)
+(define clf (Classifier))
+(println "Params:" (clf.num-parameters) "Out:" ((clf (tensor-randn '(4 784))) 'shape))
+```
+
+In fact, much of LiTorch itself is built on macros: `{W @ x + b}` (`lib/infix.scm`), `[1:4, ::-1]` slicing, `for`/`for*`/`while`, `no-grad`, `dwim`, and even the **Homoiconic Deep Learning Compiler Suite** (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`) which algebraically optimizes, Z3-verifies, and fuses neural nets by transforming their S-expressions directly! See [docs/homoiconicity_autograd.md](homoiconicity_autograd.md).
+
+---
+
+## 19. LiTorch Is Its Own Debugger: Breakpoints (`(break)`) & `Ctrl-C`
+
+In Python, pressing `Ctrl-C` during a training run throws `KeyboardInterrupt`, unwinding and **destroying** your call stack and local variables; even `pdb` gives you a restricted prompt separate from the full REPL.
+
+In LiTorch, **the language itself is its own debugger**:
+- Drop `(break)` (or `(break "message")`) anywhere in your code — e.g. conditionally when a loss spikes or turns NaN!
+- Or press **`Ctrl-C`** at any moment during a long loop!
+
+Execution pauses **in place** without losing a single local variable or tensor, and drops you into a full **`break[1]>` REPL inside the exact lexical frame where execution paused**:
+
+```scheme
+(define (train-debug n)
+  (let ((acc 0) (lr 0.01))
+    (for (step 1 n)
+      (setq acc (+ acc step))
+      (when (= step 5)
+        (break "paused at step 5")))      ; opens a live break[1]> REPL right here!
+    (list acc lr)))
+```
+
+Inside `break[1]>` you have the **entire LiTorch language** plus debugger commands:
+
+```scheme
+break[1]> step                ; => 5       (inspect any local variable or tensor!)
+break[1]> acc                 ; => 15
+break[1]> :locals             ; list all local variables in the current frame
+break[1]> :bt                 ; print the full Scheme call stack backtrace
+break[1]> :up                 ; move up to inspect the caller's lexical frame (`:down` moves back)
+break[1]> (setq lr 0.001)     ; mutate live local variables mid-run!
+break[1]> :c                  ; continue execution right where it paused! (or `(continue val)`)
+break[1]> :abort              ; abort back to top-level `litorch>`
+```
+
+You can even redefine a buggy method with `(define-method ...)` while paused at `break[1]>`, then type `:c` to resume training without losing your weights!
+
+---
+
+## 20. Errors & Exceptions (`try` / `catch` / `error`)
+
+Raise an error with `(error "message" [detail ...])` and recover from any runtime, PyTorch, or file-I/O error with `(try body... (catch err handler...))` (the direct equivalent of Python's `try / except Exception as err:`):
+
+```scheme
+(define (safe-div a b)
+  (if (= b 0)
+      (error "safe-div: division by zero" a)
+      (/ a b)))
+
+(try
+  (safe-div 10 0)
+  (catch err
+    (println "Caught error:" err)
+    0.0))                          ; => 0.0 (handler's last expression is returned)
+
+;; Handy for optional files or shape checks:
+(define config-text
+  (try (read-file "config.scm")
+       (catch _ "()")))
+```
+
+---
+
+## 21. Basic Graphics, Scientific Plotting & Interactive Live GUIs
+
+Unlike Python (where `app.exec()` or `plt.show()` freezes your prompt), **LiTorch multiplexes Qt 6 GUI events concurrently with the live REPL** — windows stay animated and clickable while you keep evaluating expressions!
+
+### 21.1 Interactive Qt 6 GUI & 2D Canvas (`packages/gui`)
+
+```scheme
+(import "gui" as 'gui)
+
+(define win (gui.Window "Live LiTorch GUI — Sine Wave Explorer" 520 380))
+(define cv  (gui.Canvas 496 260))
+(define lbl (gui.Label "Frequency: 3.0 Hz"))
+(define sld (gui.Slider 10 80 30))            ; range 10..80 (1.0..8.0 Hz), initial 30
+(define btn (gui.Button "Reset"))
+
+(define (draw-wave! freq)
+  (cv 'clear "#0f172a")
+  (cv 'draw-line 0 130 496 130 "#334155" 1.0)
+  (let ((pts (let loop ((i 0) (acc '()))
+               (if (> i 496) (reverse acc)
+                   (let ((y (- 130.0 (* 95.0 (sin (* (/ i 496.0) 6.283185 freq))))))
+                     (loop (+ i 2) (cons (list i y) acc)))))))
+    (cv 'draw-polyline pts "#38bdf8" 2.5))
+  (cv 'draw-text 12 22 (format "y(t) = sin(2*pi*~a*t)  — REPL stays live!" freq) "#e2e8f0" 11.0)
+  (cv 'update!))
+
+(sld 'on-change (lambda (v)
+                  (let ((f (/ v 10.0)))
+                    (lbl 'set-text! (format "Frequency: ~a Hz" f))
+                    (draw-wave! f))))
+(btn 'on-click  (lambda () (sld 'set-value! 30)))
+
+(define lay (gui.VBox cv lbl (gui.HBox sld btn)))
+(lay 'set-spacing! 8) (lay 'set-margins! 12)
+(win 'set-layout! lay)
+(draw-wave! 3.0)
+(win 'show)
+;; In the interactive REPL, your prompt returns immediately — try `(sld 'set-value! 65)`!
+;; In a standalone script, end with: `((gui.Application) 'run)`
+```
+
+![Live non-blocking Qt 6 GUI Canvas + Slider + Button created in LiTorch](assets/tutorial-gui-demo.png)
+
+### 21.2 Matplotlib-Style Scientific Plotting (`packages/plot`)
+
+If you know `matplotlib.pyplot`, `packages/plot` (`(import "plot" as 'plt)`) uses the exact same API (`subplots`, `plot`, `scatter`, `hist`, `contourf`, `quiver`, `heatmap`, `plot-surface`, `colorbar`, `set-aspect! 'equal`, `savefig` to PNG or pure vector SVG, and interactive Qt 6 viewer with live zoom/pan/sliders):
+
+```scheme
+(import "plot" as 'plt)
+
+(define x (tensor-linspace 0.0 6.283 160))
+(plt.use-style 'seaborn)
+(plt.figure 'figsize '(8 4.8))
+(plt.plot x (sin x) "b-"  'lw 2.4 'label "sin(x)")
+(plt.plot x (cos x) "r--" 'lw 2.0 'label "cos(x)")
+(plt.title "Trigonometric Curves in LiTorch")
+(plt.xlabel "x (radians)")
+(plt.ylabel "y")
+(plt.legend 'loc 'upper-right)
+(plt.savefig "waves.png")          ; or "waves.svg" (pure vector SVG!)
+(plt.show)                         ; interactive Qt 6 viewer
+```
+
+Run `./litorch examples/gui-plotting/plot_gallery_demo.scm` to see the full 2×3 gallery:
+
+![LiTorch Matplotlib-style 2x3 Scientific Plotting Gallery](assets/tutorial-plot-gallery.png)
+
+---
+
+## 22. Native Compiled Functions (`define-native`) & Inline C/C++17 (`c-inline`)
+
+In Python + PyTorch, dropping to C++ for a tight loop, custom data parser, or DSP filter means leaving Python for `setup.py`, `pybind11`, and `CMake`.
+
+In LiTorch (inspired by **Lush**), **Scheme and bare-metal C++17 live side by side in the same `.scm` file — even inside the same function**:
+- Annotate argument & return types with **`define-native`** (`int64`, `int32`, `float64`/`double`, `float32`/`float`, `bool`, `void`, `string`, `pointer`, `f32*`, `f64*`, `i64*`, `tensor`).
+- LiTorch transpiles the function to C++17, compiles it with `g++ -O3 -march=native -shared`, caches the `.so` by content hash in `build/native_cache/`, and loads it automatically into your live session.
+- Inspect the generated C++17 anytime with `(c-source my-fn)`.
+
+### 22.1 Typed Native Functions & Zero-Copy Tensor Loops
+
+```scheme
+;; 1. Pure numeric loop compiled to native C++17:
+(define-native (sum-squares (n int64) -> int64)
+  "Compute sum_{i=0}^{n-1} i^2 in compiled C++17."
+  (let (((acc int64) 0))
+    (for (i 0 n)
+      (setq acc (+ acc (* i i))))
+    acc))
+
+(sum-squares 1000000)
+(c-source sum-squares)             ; view the generated C++17 source!
+
+;; 2. Zero-copy raw float* loop directly over PyTorch Tensors:
+(define-native (native-saxpy! (a float32) (x tensor) (y tensor) -> void)
+  "In-place y[i] += a * x[i] on contiguous float32 PyTorch tensors."
+  (let ((px (tensor-data-f32 x))
+        (py (tensor-data-f32 y))
+        (n  (tensor-numel x)))
+    (for (i 0 n)
+      (aset! py i (+ (aref py i) (* a (aref px i)))))))
+
+(define u (tensor '(1.0 2.0 3.0 4.0) 'dtype 'float32))
+(define v (tensor '(10.0 20.0 30.0 40.0) 'dtype 'float32))
+(native-saxpy! 2.0 u v)            ; v is now (12.0 24.0 36.0 48.0)
+```
+
+### 22.2 Interspersing Raw C/C++17 Code Inside Scheme Functions (`c-inline`)
+
+Drop raw C++17 — calling `libtorch` ATen C++, STL containers, POSIX syscalls, or CPU intrinsics — right inside `define-native` using `(c-inline "...")`. Every Scheme parameter `foo-bar` is automatically bound as C++ variable `v_foo_bar`:
+
+```scheme
+;; GCC bit-count intrinsic in one line:
+(define-native (popcount64 (x int64) -> int64)
+  (c-inline "__builtin_popcountll(static_cast<unsigned long long>(v_x))"))
+
+(popcount64 255)                   ; => 8
+
+;; Direct libtorch ATen C++17 inside a Scheme function:
+(define-native (cpp-l2-norm-rows (mat tensor) -> tensor)
+  "Normalize each row of a 2D float32 tensor using direct libtorch C++17."
+  (c-inline
+    "[&]() -> torch::Tensor {
+       auto m = v_mat.contiguous().to(torch::kFloat32);
+       auto norms = m.norm(2, /*dim=*/-1, /*keepdim=*/true).clamp_min(1e-8);
+       return m / norms;
+     }()"))
+
+(cpp-l2-norm-rows (tensor '((3.0 4.0) (0.0 5.0))))  ; => ((0.6 0.8) (0.0 1.0))
+```
+
+### 22.3 Measured Speedup Numbers
+
+Running `./litorch examples/core/bench_fib.scm` alongside `python3 examples/core/bench_fib.py`:
+
+| Benchmark | Python 3.13.2 | LiTorch Bytecode VM | LiTorch `define-native` (C++17) | Speedup vs VM / Python |
+| :--- | :---: | :---: | :---: | :---: |
+| `fib-rec(30)` (2.7M recursive calls) | 50.4 ms | 53.2 ms | **0.70 ms** | **76× vs VM / 72× vs Python** |
+| `fib-iter(80) × 10,000` (800k iters) | 10.9 ms | 10.2 ms | **0.24 ms** | **43× vs VM / 46× vs Python** |
+
+Real-world parts of LiTorch itself — including the MNIST loader ([data_mnist.scm](../lib/nnlib/data_mnist.scm)), streaming ImageNet-1k Parquet reader ([data_imagenet.scm](../lib/nnlib/data_imagenet.scm)), and zero-dependency Hugging Face `.safetensors` loader ([hub.scm](../lib/nnlib/hub.scm)) — are written directly in `.scm` files with `define-native` + `c-inline`. See [docs/compiler.md](compiler.md).
+
+---
+
+## 23. Foreign Function Interface (FFI)
+
+Call any C shared library (`.so` / `.dylib`) dynamically at runtime via `libffi` — including passing **Scheme closures as C function-pointer callbacks**, passing **zero-copy PyTorch tensor pointers** to C, and loading C++ `torch::Tensor` extensions (see [examples/core/ffi_demo.scm](../examples/core/ffi_demo.scm) and [docs/ffi.md](ffi.md)):
+
+```scheme
+;; 1. Bind C functions from libm (signature: `(ffi-fn lib "name" ret-type '(arg-types...))`)
+(define libm    (ffi-open "libm.so.6"))
+(define c-hypot (ffi-fn libm "hypot" 'double '(double double)))
+(c-hypot 3.0 4.0)                              ; => 5.0
+
+;; 2. Pass a Scheme closure as a C callback to libc `qsort`!
+(define libc    (ffi-open "libc.so.6"))
+(define c-qsort (ffi-fn libc "qsort" 'void '(pointer size_t size_t pointer)))
+(define buf     (ffi-alloc (* 4 (ffi-sizeof 'int32))))
+(for* (i 0 4) (ffi-poke! buf 'int32 (list-ref '(42 7 99 -3) i) (* i 4)))
+
+(define cmp-cb
+  (ffi-callback 'int32 '(pointer pointer)
+    (lambda (pa pb)
+      (let ((a (ffi-peek pa 'int32)) (b (ffi-peek pb 'int32)))
+        (cond ((< a b) -1) ((> a b) 1) (else 0))))))
+
+(c-qsort buf 4 4 cmp-cb)
+(map (lambda (i) (ffi-peek buf 'int32 (* i 4))) '(0 1 2 3))  ; => (-3 7 42 99)
+
+;; 3. Zero-copy PyTorch Tensor data pointer -> C function, OR native C++ Tensor extension:
+(ffi-load-extension "build/libcpp_ext_sample.so")
+(cpp-l2-normalize (tensor '(3.0 4.0)))         ; => (0.6 0.8)
+```
+
+---
+
+# Part II — Deep Learning with PyTorch in LiTorch
+
+## 24. The Neural Network Library (`lib/nnlib` — `torch.nn` in LiTorch)
+
+Import the neural network library with `(import "nnlib")` (or `(import "nnlib" as 'nn)`). Every layer inherits from `Module` and is directly callable just like `torch.nn.Module`.
+
+### `torch.nn` → `lib/nnlib` Quick Reference
 
 | PyTorch (`torch.nn` / `F`) | LiTorch (`lib/nnlib`) |
 | :--- | :--- |
@@ -757,7 +1178,7 @@ Load the full neural network library once with `(import "nnlib")`. Every layer i
 
 ### Writing a Custom `Module`: PyTorch Python vs LiTorch
 
-There is only **one** difference to remember compared to PyTorch Python: instead of Python's `__setattr__` magic auto-detecting child modules, a LiTorch `Module` explicitly returns its child modules from `(method (submodules) ...)` (and any raw leaf parameters it owns directly from `(method (own-parameters) ...)`). Once you declare `(submodules)`, everything — `(net.parameters)`, `(net.num-parameters)`, `(net.to! 'xpu)`, `(net.train!)`, `(net.eval!)`, `(net.zero-grad!)`, `(net.save-weights! dir)`, and `(net.load-weights! dir)` — works recursively automatically!
+The **only** extra line compared to Python PyTorch is declaring `(method (submodules) ...)` so `(net.parameters)`, `(net.to! dev)`, `(net.train!)`, `(net.eval!)`, and `(net.save-weights! dir)` automatically recurse through all child modules:
 
 **PyTorch (Python):**
 ```python
@@ -776,96 +1197,57 @@ class SmallCNN(nn.Module):
 
 **LiTorch:**
 ```scheme
-(import "nnlib")
+(import "nnlib" as 'nn)
 
-(define-class SmallCNN (Module)
+(define-class SmallCNN (nn.Module)
   (fields features classifier)
   (constructor (num-classes)
     (setq features
-          (Sequential
-            (Conv2d 1 16 3 1 1) (BatchNorm2d 16) (ReLU) (MaxPool2d 2)
-            (Conv2d 16 32 3 1 1) (BatchNorm2d 32) (ReLU) (AdaptiveAvgPool2d '(1 1))
-            (Flatten))
-          classifier (Linear 32 num-classes)))
-  ;; Declare child modules so parameters / to! / train! / eval! / save-weights! recurse automatically:
+          (nn.Sequential
+            (nn.Conv2d 1 16 3 1 1) (nn.BatchNorm2d 16) (nn.ReLU) (nn.MaxPool2d 2)
+            (nn.Conv2d 16 32 3 1 1) (nn.BatchNorm2d 32) (nn.ReLU) (nn.AdaptiveAvgPool2d '(1 1))
+            (nn.Flatten))
+          classifier (nn.Linear 32 num-classes)))
   (method (submodules) (list features classifier))
   (method (forward x)  (classifier (features x))))
 
 (define dev (if (torch-xpu-available?) 'xpu 'cpu))
 (define net (SmallCNN 10))
 (net.to! dev)
-(println "Params:" (net.num-parameters))
-(println "Classifier weight shape:" net.classifier.weight.shape)
+(println "Params:" (net.num-parameters) "Head shape:" net.classifier.weight.shape)
 
-;; Training with DataLoader + Trainer (or your own explicit loop!)
-(define X (tensor-randn '(64 1 28 28)))
-(define Y (tensor-randint 0 10 '(64) 'dtype 'int64))
-(define loader  (DataLoader X Y 'batch-size 16 'shuffle #t 'device dev))
-(define trainer (Trainer net 'optimizer "AdamW" 'lr 0.003))
+(define X       (tensor-randn '(64 1 28 28)))
+(define Y       (tensor-randint 0 10 '(64) 'dtype 'int64))
+(define loader  (nn.DataLoader X Y 'batch-size 16 'shuffle #t 'device dev))
+(define trainer (nn.Trainer net 'optimizer "AdamW" 'lr 0.003))
 (trainer.fit! loader 3)
 
-;; Switch to eval mode & checkpoint weights
 (net.eval!)
 (net.save-weights! "/tmp/small_cnn_ckpt")
 ```
 
-### Included Deep Learning Examples
-
 ```bash
 ./litorch examples/deep-learning/mlp_xor.scm                # 2-layer PyTorch MLP on XOR
-./litorch examples/deep-learning/lenet_mnist.scm            # Minimalist LeNet-5 on MNIST (terminal)
+./litorch examples/deep-learning/lenet_mnist.scm            # Minimalist LeNet-5 on MNIST
 ./litorch examples/deep-learning/lenet_mnist_gui.scm --run  # Interactive Qt 6 MNIST dashboard + XPU/OpenVINO
-./litorch examples/deep-learning/gpt2_text.scm              # Mini GPT-2 causal Transformer trained on text
+./litorch examples/deep-learning/gpt2_text.scm              # Mini GPT-2 causal Transformer on text
 ```
 
 ---
 
-## 10. Vision Model Zoo, ImageNet-1k & Hugging Face Checkpoints
+## 25. Vision Model Zoo, ImageNet-1k & Hugging Face `.safetensors`
 
-### Standard Vision Architectures (`lib/nnlib/models.scm`)
-
-All built-in architectures match torchvision / `timm` parameter counts and expose both `(model x)` (logits) and `(model.forward-features x)` (pooled embeddings):
-- `ResNet18`, `ResNet34`, `ResNet50`, `ResNet101`, `ResNeXt50`, `ResNeXt101`
-- `ConvNeXtTiny`, `ConvNeXtSmall`, `ConvNeXtBase`
-- `ViTTiny`, `ViTSmall`, `ViTBase`
-- `MobileNetV2`, `VGG11`, `VGG16`, `UNet`, `MLPMixer`
-
-### Loading Pretrained Hugging Face Checkpoints (Native `.safetensors`)
-
-`lib/nnlib/hub.scm` ships a zero-dependency C++17 `.safetensors` reader (`safetensors-load`, `safetensors-keys`) and exact weight mappers for 12 pretrained ImageNet-1k checkpoints (`(hf-list-pretrained)`):
+`lib/nnlib/models.scm` includes `ResNet18/34/50/101`, `ResNeXt50/101`, `ConvNeXtTiny/Small/Base`, `ViTTiny/Small/Base`, `MobileNetV2`, `VGG11/16`, `UNet`, and `MLPMixer`. `lib/nnlib/hub.scm` ships a zero-dependency C++17 `.safetensors` reader (`safetensors-load`) and pretrained ImageNet-1k loaders (`(hf-list-pretrained)`):
 
 ```scheme
 (import "nnlib")
 
 (define dev (if (torch-xpu-available?) 'xpu 'cpu))
-
-;; Download & load pretrained checkpoints directly onto Intel Arc XPU (or CPU):
 (define cnx (hf-load-pretrained 'convnext-tiny 'device dev)) ; ~81.6% ImageNet-1k Top-1
 (define vit (hf-load-pretrained 'vit-tiny      'device dev)) ; ~77.7% ImageNet-1k Top-1
 
-;; Transfer learning: keep pretrained backbone weights, replace head with a fresh 10-class Linear!
+;; Transfer learning: keep pretrained backbone, swap head to 10 classes
 (define ft  (hf-load-pretrained 'resnet18 'num-classes 10 'device dev 'eval? #f))
-```
-
-### Streaming ImageNet-1k Parquet Shards (`lib/nnlib/data_imagenet.scm`)
-
-```scheme
-(import "nnlib")
-(load "lib/nnlib/data_imagenet.scm")
-
-(define val-loader
-  (ImageNetLoader 'root "~/Data/imagenet-1k" 'split 'val
-                  'batch-size 32 'image-size 224 'max-samples 256 'device 'xpu))
-
-(define model (hf-load-pretrained 'convnext-tiny 'device 'xpu))
-(no-grad
-  (val-loader.for-each
-    (lambda (x y)
-      (let* ((pred (cadr (tensor-topk (model x) 1 -1 #t)))
-             (p0   (((pred.select 0 0) 'select 0 0) 'item))
-             (y0   ((y.select 0 0) 'item)))
-        (println (format "True: ~a | Pred: ~a"
-                         (imagenet-class-name y0) (imagenet-class-name p0)))))))
 ```
 
 ```bash
@@ -875,78 +1257,9 @@ All built-in architectures match torchvision / `timm` parameter counts and expos
 
 ---
 
-## 11. Native Compiled Functions (`define-native`), Inline C++ (`c-inline`) & Custom Autograd Kernels
+## 26. Custom Differentiable C++17 Kernels (`define-native-autograd`)
 
-One of LiTorch's unique advantages over Python+PyTorch (inherited from **Lush**) is its **two-tier compiler** — no `setup.py`, no `pybind11`, no `torch.utils.cpp_extension` boilerplate:
-- **Tier 1 (Automatic)**: Every `define`, `lambda`, and method compiles to a fast direct-threaded bytecode VM (already faster than CPython 3.13 on pure loops & recursion). Inspect bytecode anytime with `(disassemble fn)`.
-- **Tier 2 (`define-native`)**: Annotate argument and return types, and LiTorch transpiles your function directly to **C++17**, compiles it with `g++ -O3 -march=native -shared`, caches the `.so` in `build/native_cache/` by content hash, and loads it seamlessly into the running session (~65–110× faster than the VM!).
-
-### 11.1 Compiling Typed Lisp Functions to C++17 (`define-native`)
-
-Supported native types: `int64`, `int32`, `float64`/`double`, `float32`/`float`, `bool`, `void`, `string`, `pointer`, `f32*`, `f64*`, `i64*`, `tensor`.
-
-```scheme
-(define-native (sum-squares (n int64) -> int64)
-  "Compute sum_{i=0}^{n-1} i^2 in compiled C++17."
-  (let ((acc (int64 0)))
-    (for (i 0 n)
-      (setq acc (+ acc (* i i))))
-    acc))
-
-(sum-squares 1000000)
-(c-source sum-squares)   ; inspect the exact C++17 code LiTorch generated!
-```
-
-### 11.2 Zero-Copy Native PyTorch Tensor Loops
-
-Access raw `float*` / `double*` / `int64_t*` pointers of contiguous `torch::Tensor`s directly via `tensor-data-f32`, `aref`, and `aset!`:
-
-```scheme
-(define-native (native-saxpy! (a float32) (x tensor) (y tensor) -> void)
-  "In-place y[i] += a * x[i] on contiguous float32 PyTorch tensors."
-  (let ((px (tensor-data-f32 x))
-        (py (tensor-data-f32 y))
-        (n  (tensor-numel x)))
-    (for (i 0 n)
-      (aset! py i (+ (aref py i) (* a (aref px i)))))))
-
-(define u (tensor '(1.0 2.0 3.0 4.0) 'dtype 'float32))
-(define v (tensor '(10.0 20.0 30.0 40.0) 'dtype 'float32))
-(native-saxpy! 2.0 u v)
-v ; => (12.0 24.0 36.0 48.0)
-```
-
-### 11.3 Embedding Raw Inline C++17 (`c-inline`)
-
-Need direct access to `libtorch` ATen C++ APIs, STL containers, POSIX syscalls, or compiler intrinsics? Drop raw C++17 right inside `define-native` using `(c-inline "...")` — Lisp parameter `x` is automatically bound as C++ variable `v_x` (with hyphens turned into underscores):
-
-```scheme
-;; Example 1: GCC bit-count intrinsic
-(define-native (popcount64 (x int64) -> int64)
-  "Count set bits in a 64-bit integer using __builtin_popcountll."
-  (c-inline "__builtin_popcountll(static_cast<unsigned long long>(v_x))"))
-
-(popcount64 255) ; => 8
-
-;; Example 2: Inline C++17 directly calling libtorch ATen C++ APIs!
-(define-native (cpp-l2-norm-rows (mat tensor) -> tensor)
-  "Normalize each row of a 2D float32 tensor in inline C++17."
-  (c-inline
-    "[&]() -> torch::Tensor {
-       auto m = v_mat.contiguous().to(torch::kFloat32);
-       auto norms = m.norm(2, /*dim=*/-1, /*keepdim=*/true).clamp_min(1e-8);
-       return m / norms;
-     }()"))
-
-(cpp-l2-norm-rows (tensor '((3.0 4.0) (0.0 5.0))))
-;; => ((0.6 0.8) (0.0 1.0))
-```
-
-> **Real-world examples in this repo:** `lib/nnlib/data_mnist.scm`, `lib/nnlib/data_imagenet.scm`, and `lib/nnlib/hub.scm` (our zero-dependency `.safetensors` reader!) are all written using `define-native` + `c-inline`.
-
-### 11.4 Differentiable Custom C++17 Kernels (`define-native-autograd`)
-
-Write a fused C++17 forward AND backward pass that hooks directly into PyTorch's `torch::autograd::Function` engine — with zero Python/Scheme overhead during backprop:
+Write both a fused C++17 **forward** AND **backward** pass in one self-contained Scheme form — registered directly as a native `torch::autograd::Function` with zero interpreter callbacks during backpropagation:
 
 ```scheme
 (define-native-autograd (fast-swish (x tensor) (beta float64) -> tensor)
@@ -985,149 +1298,50 @@ Write a fused C++17 forward AND backward pass that hooks directly into PyTorch's
   (println "y =" y "  grad =" x.grad))
 ```
 
-See [examples/core/bench_fib.scm](../examples/core/bench_fib.scm) and [docs/compiler.md](compiler.md) for full details and benchmarks.
-
 ---
 
-## 12. Beyond PyTorch: Homoiconicity, Inline C++, Live Interactivity & Self-Debugging
+# Part III — Modern AI & Interactive Scientific Systems
 
-At first glance, LiTorch looks like a Lisp skin over `libtorch`. In practice, four properties of Lisp + Lush make entire workflows effortless in LiTorch that are clumsy, brittle, or impossible in Python + PyTorch:
+## 27. Energy-Based Models, Diffusion/Flow Matching, Fixed-Point RBP/DEQ & JEPA
 
-### 12.1 Homoiconicity (Code Is Data): Build Your Own Neural DSLs
+LiTorch provides a unified suite of energy-based, vector-field, implicit dynamical, and world-model architectures:
 
-Python's syntax is fixed: you cannot introduce new binding forms, declarative architecture blocks, or compile-time code generators without fragile `ast` transforms, metaclasses, or string `eval`.
+1. **Scalar Energy-Based Models (`lib/nnlib/ebm.scm`)**: Modular `EBM`, `Inferencer` (`GDInfer`, `AdamInfer`, `LangevinInfer`, `DiscreteInfer`, `CEMInfer`), and `EBMLoss` (`ContrastiveDivergenceLoss`, `GibbsNLLLoss`, `HingeLoss`).
+2. **Diffusion, Flow Matching, Consistency & DAE (`packages/diffusion`)**: Unifies scalar EBMs (`EnergyGradientEBM`, `DenoisingScoreMatchingLoss`, `SlicedScoreMatchingLoss`) with direct vector-field models (`DenoisingAutoencoder`, `ScoreModel`, `DDPM`/`DDIM`, `EDMDiffusion`, `FlowMatching` OT-CFM/Reflow/`log-prob`, `ConsistencyModel`). See [docs/diffusion.md](diffusion.md).
 
-Because Scheme is **homoiconic** — every expression is just a nested Lisp list — a 12-line `define-macro` can transform high-level specifications into compiled classes or loops at **compile time** with zero runtime cost:
+![Interactive Diffusion, Flow Matching & EBM Vector-Field Studio with Drawing Pad](assets/tutorial-diffusion-studio.png)
 
-```scheme
-(import "nnlib")
+3. **Implicit Fixed-Point Dynamics & $O(1)$-Memory RBP (`packages/fixedpoint`)**: Trains general non-conservative dynamical systems solely through their fixed points $z^* = f_\theta(z^*, x)$ without BPTT (`AlmeidaPinedaRNN`, `DEQLayer`, `MonotoneDEQ`, `AttractorMemory`, Brandon Amos `ImplicitOptLayer`, `EnergyFixedPoint`). See [docs/fixedpoint.md](fixedpoint.md).
 
-;; Define a declarative neural-architecture DSL macro at compile time!
-(define-macro (define-mlp name dims . opts)
-  (let* ((act (if (null? opts) 'GELU (car opts)))
-         (layers
-           (let loop ((ds dims) (acc '()))
-             (if (or (null? ds) (null? (cdr ds)))
-                 (reverse acc)
-                 (let ((lin `(Linear ,(car ds) ,(cadr ds)))
-                       (last? (null? (cddr ds))))
-                   (loop (cdr ds)
-                         (if last?
-                             (cons lin acc)
-                             (cons (list act) (cons lin acc)))))))))
-    `(define-class ,name (Module)
-       (fields net)
-       (constructor () (setq net (Sequential ,@layers)))
-       (method (submodules) (list net))
-       (method (forward x) (net x)))))
+![Interactive Fixed-Point Attractor & Basins-of-Attraction Studio](assets/tutorial-fixedpoint-studio.png)
 
-;; One declarative line expands into a full Module subclass:
-(define-mlp Classifier (784 256 128 10) GELU)
-(define model (Classifier))
-(println "Params:" (model.num-parameters) "Out:" ((model (tensor-randn '(4 784))) 'shape))
-```
-
-In fact, much of LiTorch itself is built on homoiconicity:
-- **`{W @ x + b}`** (`lib/infix.scm`) and **`[2:6, ::-1]`** slicing are Lisp macros expanding into standard prefix calls.
-- **`for` and `while`** are plain macros in `lib/prelude.scm`.
-- **Colon reader macros** (`define-colon-macro`) let you define REPL shorthand like `:p obj`.
-- **`(dwim "...")`** (`packages/dwim`) is a compile-time macro that inspects the enclosing function signature and local variables (`%compile-context`) and emits real VM-compiled code directly in place.
-
-### 12.2 Interspersing Scheme and Bare-Metal C++17 in the Same File
-
-In Python + PyTorch, dropping below Python when a loop, custom data parser, DSP filter, or non-standard backward pass is slow means leaving Python entirely for `setup.py`, `pybind11`, `CMake`, and `torch.utils.cpp_extension` (or wrestling with `torch.compile` graph breaks).
-
-In LiTorch, **Scheme and C++17 live side by side in the same `.scm` file** — even inside the same function:
-- Use **`define-native`** for typed numeric/tensor loops compiled with `g++ -O3 -march=native` (~65–110× faster than the VM) and cached automatically by content hash.
-- Use **`c-inline`** to embed raw C++17 calling `libtorch` ATen C++, POSIX I/O, or SIMD intrinsics directly.
-- Use **`define-native-autograd`** to write both the fused C++17 forward and backward passes in one self-contained Lisp form, registered directly as a native `torch::autograd::Function` with zero interpreter callbacks during backprop.
-- Inspect the exact generated C++ anytime with `(c-source my-fn)`.
-
-This is not a toy escape hatch—LiTorch's own MNIST loader ([data_mnist.scm](../lib/nnlib/data_mnist.scm)), streaming ImageNet-1k Parquet reader ([data_imagenet.scm](../lib/nnlib/data_imagenet.scm)), zero-dependency Hugging Face `.safetensors` reader ([hub.scm](../lib/nnlib/hub.scm)), and differentiable Eurorack BPTT synthesizer filters ([modular_dsp.scm](../packages/modular/modular_dsp.scm)) are all written directly in `.scm` files this way.
-
-### 12.3 Live Non-Blocking Interactivity & Hot-Patching Running Objects
-
-In Python, starting a Qt GUI (`app.exec()`), an interactive plot, or a real-time simulation blocks the interpreter prompt—and editing a class file (`importlib.reload`) creates a *new* class object, leaving existing instances stuck on the old methods.
-
-In LiTorch:
-1. **GUIs, 3D viewports, MuJoCo physics, and real-time audio never block the REPL.** You can keep typing expressions while training dashboards, 3D scenes, or synthesizers run live.
-2. **Methods can be added or redefined live on already-instantiated objects** with `define-method`—without restarting or losing trained weights:
-   ```scheme
-   ;; Attach a new helper method to `Classifier` AFTER `model` was already trained!
-   (define-method (Classifier predict-class x)
-     (cadr (tensor-topk (self x) 1 -1 #t)))
-
-   (model.predict-class (tensor-randn '(4 784))) ; works immediately on existing `model`!
-   ```
-3. **Deterministic Reference-Counted GC**: Non-cyclic objects—including multi-gigabyte GPU/CPU tensors—are freed **immediately** when leaving scope (`(gc-stats)`), avoiding sudden OOM spikes from delayed generational garbage collection.
-
-### 12.4 LiTorch Is Its Own Debugger (`Ctrl-C` & `(break)`)
-
-In Python, pressing `Ctrl-C` during a long training run throws `KeyboardInterrupt`, unwinding and **destroying** your stack frames and local variables; even `pdb` drops you into a restricted command prompt separate from your normal REPL.
-
-In LiTorch, **the language itself is its own debugger**:
-- Hit **`Ctrl-C`** at any moment—or place `(break)` conditionally inside a training loop (e.g. `(when (nan? loss-val) (break "NaN detected"))`)—and execution pauses **in place**, opening a full LiTorch REPL **inside the exact lexical scope of the paused frame**:
-  ```scheme
-  ;; Inside the break prompt (`break[1]>`) you have the ENTIRE LiTorch language:
-  break[1]> loss                        ; inspect any local tensor or scalar
-  break[1]> x.shape                     ; check shapes, grads, stats
-  break[1]> (opt.set-lr! 0.0001)        ; lower the learning rate mid-run!
-  break[1]> (setq grad-clip 1.0)        ; mutate local variables directly!
-  break[1]> (define-method (MyNet forward x) ...) ; even hot-patch a buggy method!
-  break[1]> :c                          ; resume execution right where it paused!
-  ```
-- Inspect any function's bytecode with `(disassemble fn)`, generated C++ with `(c-source fn)`, docstrings with `(help sym)`, and object internals with `:p obj` — all without ever leaving the running session.
-
----
-
-# Part III — Advanced AI, Scientific Computing & Interactive Systems
-
-## 13. Energy-Based Models (EBM) & World Models (CTP-JEPA)
-
-### Modular Energy-Based Models (`lib/nnlib/ebm.scm`)
-
-An `EBM` is a trainable scalar cost module $F(x, y) \to \mathbb{R}$, cleanly separated from its inference container (`Inferencer`) and training loss (`EBMLoss`):
-
-```scheme
-(import "nnlib")
-
-(define enc-x (Sequential (Linear 2 32) (GELU) (Linear 32 8)))
-(define enc-y (Embedding 4 8))
-(define ebm   (JointEmbeddingEBM enc-x enc-y (MSECost)))
-
-;; Wrap the EBM in an Inferencer (GDInfer, AdamInfer, LangevinInfer, DiscreteInfer, CEMInfer)
-(define infer    (DiscreteInfer ebm '(0 1 2 3) 'beta 1.0))
-(define loss-mod (GibbsNLLLoss infer))
-(define trainer  (Trainer loss-mod 'loss-fn 'model-loss 'optimizer "Adam" 'lr 0.02))
-```
+4. **JEPA World Models (`packages/jepa`)**, **Open-Weights LLMs (`packages/llm`)**, and **Reinforcement Learning (`packages/rl`)**:
 
 ```bash
-./litorch examples/deep-learning/ebm_demo.scm         # live Qt 6 energy landscape during training
-./litorch examples/deep-learning/ctp_jepa_demo.scm    # Causal Temporal JEPA & action-conditioned MPC
+./litorch examples/deep-learning/ebm_demo.scm              # Live Qt 6 EBM energy landscape
+./litorch examples/deep-learning/diffusion_gui_demo.scm    # Interactive Drawing Pad + 6 Diffusion/Flow models
+./litorch examples/deep-learning/fixedpoint_gui_demo.scm   # Interactive Non-Conservative Attractor Studio
+./litorch examples/deep-learning/jepa_world_model_demo.scm # JEPA Hierarchy & Slow-SVReg showcase
+./litorch examples/deep-learning/llm_chatbot_demo.scm      # Local streaming Qwen3-0.6B chatbot
+./litorch examples/deep-learning/rl_gui_demo.scm           # Interactive Qt 6 Reinforcement Learning Studio
 ```
 
 ---
 
-## 14. Numerical Optimization, Meta FAISS & Differentiable Associative Memory
+## 28. Numerical Optimization, Meta FAISS & Differentiable Associative Memory
 
-### Second-Order & Quasi-Newton Optimization (`lib/optim.scm`)
+### Second-Order & Quasi-Newton Optimization (`packages/nummath/optim.scm`)
 
-Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants (`PolakRibiereCG`, `FletcherReevesCG`, `HestenesStiefelCG`, `DaiYuanCG`, `HagerZhangCG`), `BFGS`, `LBFGS`, matrix-free `NewtonCG` (Pearlmutter HVP), `BarzilaiBorwein`, and `NelderMead`:
+Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants, `BFGS`, `LBFGS`, matrix-free `NewtonCG` (Pearlmutter HVP), and `NelderMead`:
 
 ```scheme
-(import "optim")
+(import "nummath.optim")
 
 (define (himmelblau x)
   (let ((a (x 'select 0 0)) (b (x 'select 0 1)))
     {(a**2 + b - 11.0)**2 + (a + b**2 - 7.0)**2}))
 
-(minimize himmelblau (tensor '(0.0 0.0)) 'method 'pr-cg 'tol 1e-7)
 (minimize himmelblau (tensor '(0.0 0.0)) 'method 'lbfgs 'tol 1e-7)
-```
-
-```bash
-./litorch examples/applied-math/optim_demo.scm
-./litorch examples/applied-math/optim_gui_demo.scm  # click anywhere to race optimizers live!
 ```
 
 ### Meta FAISS & Differentiable Key-Value `AssociativeMemory`
@@ -1135,101 +1349,58 @@ Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants (`Pola
 ```scheme
 (import "nnlib")
 
-;; y = SUM_{i in top-m(q)} a_i v_i, with FAISS top-m search + exact PyTorch autograd!
 (define mem (AssociativeMemory 50000 64 32
-              'similarity 'cosine
-              'normalization 'entmax15
-              'temperature 0.2
-              'learnable-temp #t
-              'top-m 32
-              'faiss-factory "HNSW32"
-              'sync-every 20))
+              'similarity 'cosine 'normalization 'entmax15
+              'temperature 0.2 'learnable-temp #t 'top-m 32
+              'faiss-factory "HNSW32" 'sync-every 20))
 
 (define q   (tensor-requires-grad! (tensor-randn '(8 64)) #t))
-(define ret (mem 'retrieve q)) ; dict('output, 'weights, 'scores, 'indices)
+(define ret (mem 'retrieve q))     ; dict('output, 'weights, 'scores, 'indices)
 (((dict-ref ret 'output) 'sum) 'backward!)
 ```
 
 ```bash
-./litorch examples/algorithms/faiss_demo.scm
-./litorch examples/deep-learning/associative_memory_demo.scm
+./litorch examples/applied-math/optim_gui_demo.scm             # Click landscape to race optimizers live
+./litorch examples/algorithms/faiss_demo.scm                   # Meta FAISS Flat/IVF/PQ/HNSW + K-Means
+./litorch examples/deep-learning/associative_memory_demo.scm   # 50k-entry differentiable memory
 ```
 
 ---
 
-## 15. Live Non-Blocking Qt 6 GUIs, Image Processing, 3D Graphics, Games & MuJoCo
-
-In LiTorch, **Qt 6 windows run concurrently with the REPL** — you can edit widgets, inspect variables, or change model parameters live while windows animate:
-
-```scheme
-(import "gui")
-
-(define win    (Window "Live LiTorch" 420 220))
-(define layout (VBox))
-(define lbl    (Label "Slider value: 50"))
-(define sld    (Slider 'horizontal 0 100 50))
-(define btn    (Button "Reset"))
-
-(sld 'on-change! (lambda (v) (lbl 'set-text! (format "Slider value: ~a" v))))
-(btn 'on-click!  (lambda ()  (sld 'set-value! 50)))
-
-(layout 'add! lbl) (layout 'add! sld) (layout 'add! btn)
-(win 'set-layout! layout)
-(win 'show!)
-;; Your REPL prompt stays live — try `(sld 'set-value! 88)`!
-```
+## 29. 3D Graphics, CAD, MuJoCo Robotics, Audio DSP & Remote Clusters
 
 ```bash
-./litorch examples/gui-plotting/qt_widgets_demo.scm     # Qt 6 widgets, sliders & timed painting
-./litorch examples/vision/image_demo.scm          # Tensor image processing (Canny, Harris, FFT, SSIM)
-./litorch examples/3d-cad/gl3d_demo.scm           # Qt 6 + OpenGL 3.3 Core 3D studio
-./litorch examples/simulation-games/raylib_demo.scm         # raylib 5.5 60 FPS 3D Tensor terrain & GLSL shaders
-./litorch examples/simulation-games/mujoco_demo.scm          # MuJoCo 3D robotics + PyTorch DARE-LQR
-./litorch examples/simulation-games/truck_backer_upper.scm   # Widrow-Nguyen (1989) Truck Backer-Upper (BPTT)
+# Vision, 3D Graphics, CAD, Robotics & Games
+./litorch examples/vision/image_demo.scm                       # Tensor image processing (Canny, Harris, FFT, SSIM)
+./litorch examples/3d-cad/gl3d_demo.scm                        # Qt 6 + OpenGL 3.3 Core 3D studio
+./litorch examples/3d-cad/cgal_demo.scm                        # CGAL 6.x Exact B-Rep CAD Studio
+./litorch examples/simulation-games/mujoco_demo.scm            # MuJoCo 3D robotics + PyTorch DARE-LQR
+./litorch examples/simulation-games/raylib_demo.scm            # raylib 5.5 60 FPS 3D Tensor terrain
 ./litorch examples/simulation-games/lunar_lander.scm           # Lunar Lander arcade game (with PD Autopilot)
-./litorch examples/simulation-games/air_taxi.scm               # Neon skyline Air Taxi game
-./litorch examples/simulation-games/spacewar.scm               # Orbital Spacewar! around Jupiter
+
+# Audio DSP, Differentiable Eurorack Modular Synths & Neural Jazz
+./litorch examples/music-audio/audio_demo.scm                  # CQT, LPC, Cepstrum, YIN, TD-PSOLA
+./litorch examples/music-audio/eurorack_studio.scm             # 26-Module Differentiable Eurorack Studio
+./litorch examples/music-audio/jazz_composer_demo.scm          # Bebop/Hardbop jazz composer + neural synth
+
+# Parallel Binary Tensor RPC & Remote GPU Cluster Sessions
+./litorch examples/system/remote_session_demo.scm              # Remote GPU training + live local Qt 6 monitor
 ```
-
----
-
-## 16. Audio DSP, Real-Time MIDI, Modular Synthesis, FFI, RPC & DWIM
-
-### Audio DSP, Real-Time MIDI & Differentiable Modular Synths
-
-```bash
-./litorch examples/music-audio/audio_demo.scm             # Time-Domain CQT, LPC, Cepstrum, TD-PSOLA
-./litorch examples/music-audio/music_synth_demo.scm       # PipeWire/ALSA audio & MIDI polyphonic synth
-./litorch examples/music-audio/poly_analog_synth.scm      # "PolyPutney D" 8-voice Minimoog/VCS3 synth
-./litorch examples/music-audio/modular_demo.scm           # Differentiable Eurorack inverse synthesis
-./litorch examples/music-audio/modular_matrix_gui.scm     # VCS3 / MatrixBrute pin-matrix GUI + Autograd Match
-./litorch examples/music-audio/jazz_composer_demo.scm     # Bebop/Hardbop jazz composer + neural synth
-```
-
-### C/C++ FFI, Distributed Tensor RPC & DWIM
 
 ```scheme
-;; Dynamic C FFI (`libm`, `libc` callbacks, C++ Tensor extensions — see examples/core/ffi_demo.scm)
-(define libm  (ffi-open "libm.so.6"))
-(define hypot (ffi-fn libm "hypot" '(double double) 'double))
-(hypot 3.0 4.0) ; => 5.0
-
-;; Lush-style Remote Interpreters & Parallel Binary Tensor RPC (`lib/remote.scm`)
+;; Parallel Binary Tensor RPC (`lib/remote.scm`):
 (import "remote")
 (define pool (WorkerPool 4))
 (pool 'eval-all '(define (square-t t) (* t t)))
 (define res (pool 'map (lambda (i) `(square-t ,(tensor-full '(4) (* 1.0 (+ i 1)))))))
 (pool 'close!)
-
-;; DWIM ("Do What I Mean") code synthesis (`packages/dwim`)
-(define (fibo n)
-  (dwim "return the n-th Fibonacci number using an iterative loop"))
 ```
 
 ---
 
 ## Where to Go Next
 
-- Run the live showcase: `./litorch examples/core/teaser.scm`
-- Browse all 35+ categorized demos: [examples/README.md](../examples/README.md)
-- Read detailed reference manuals for each subsystem: [docs/README.md](README.md)
+- Run the 5-second live feature showcase: `./litorch examples/core/teaser.scm`
+- Read the non-Python-centric introductory tour: [docs/teaser_general.md](teaser_general.md)
+- Browse all 65+ runnable demos: [examples/README.md](../examples/README.md)
+- Explore the full manual index (`lib/` & `packages/`): [docs/README.md](README.md)

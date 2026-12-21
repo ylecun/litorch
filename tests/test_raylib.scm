@@ -5,6 +5,7 @@
 (define (assert-true cond msg)
   (when (not cond) (error (string-append "FAIL: " msg))))
 
+(unprotect! 'assert-equal)
 (define (assert-equal a b msg)
   (when (not (equal? a b))
     (error (format "FAIL: ~a | expected=~a got=~a" msg b a))))

@@ -184,7 +184,7 @@ Beyond core deep learning (`nnlib`: `ResNet`, `ConvNeXt`, `ViT`, `GPT`, modular 
 
 | Goal | Read This |
 |---|---|
-| **Learn LiTorch step by step from Python & PyTorch** | **[16-Chapter Tutorial (Python → PyTorch → LiTorch)](tutorial.md)** |
+| **Learn LiTorch step by step from Python & PyTorch** | **[Complete LiTorch Tutorial (Python & PyTorch → LiTorch)](tutorial.md)** |
 | **Build & explore the full manual** | **[Documentation Index & Build Guide](README.md)** |
 | **Launch the self-hosted IDE** | **[LiTorch IDE Guide](ide.md)** (`./scripts/litorch-ide`) |
 | **Port existing PyTorch code** | **[PyTorch ↔ LiTorch Translators & DWIM](translators.md)** |

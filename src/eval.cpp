@@ -959,6 +959,10 @@ Val eval(Val expr, Rc<EnvObj> env) {
                     } else if (val.is_vm_closure() && val.as_vm_closure()->name().empty()) {
                         val.as_vm_closure()->set_name(target.as_symbol()->name());
                     }
+                    if (env->is_protected_local(target.as_symbol()) ||
+                        (!env->parent() && EnvObj::is_reserved_syntax_keyword(target.as_symbol()))) {
+                        env->define(target.as_symbol(), val); // throws clear protection error before touching docs
+                    }
                     if (items.size() == 2) {
                         std::string d = items[1].as_string()->value();
                         if (val.is_closure() && val.as_closure()->doc().empty()) {
@@ -1948,6 +1952,10 @@ Interpreter::Interpreter(bool load_prelude) : global_env_(make_rc<EnvObj>(nullpt
                     std::ostringstream oss;
                     oss << ifs.rdbuf();
                     eval_string(oss.str(), global_env_, path);
+                    Val lf;
+                    if (global_env_->lookup(intern_symbol("*loaded-files*"), lf) && lf.is_dict()) {
+                        lf.as_dict()->map()[path] = Val::make_bool(true);
+                    }
                     break;
                 }
             }
@@ -1960,6 +1968,9 @@ Interpreter::Interpreter(bool load_prelude) : global_env_(make_rc<EnvObj>(nullpt
         try_load_lib("lib/match.scm", "../lib/match.scm");
         try_load_lib("lib/pkg.scm", "../lib/pkg.scm");
     }
+
+    // Protect all core language keywords, builtins, and startup macros against accidental trashing.
+    global_env_->protect_all_core_bindings();
 }
 
 Interpreter::~Interpreter() {

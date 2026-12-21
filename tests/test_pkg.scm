@@ -4,6 +4,7 @@
   (unless cond
     (error (string-append "ASSERT FAILED: " msg))))
 
+(unprotect! 'assert-near)
 (define (assert-near a b tol msg)
   (unless (<= (abs (- a b)) tol)
     (error (format "ASSERT-NEAR FAILED (~a): got ~a, expected ~a (tol ~a)" msg a b tol))))

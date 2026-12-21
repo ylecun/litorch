@@ -310,7 +310,7 @@ Run any of these from the repository root:
 | If You Want To... | Read This |
 |---|---|
 | **Compare LiTorch side-by-side with Python & PyTorch** | **[3-Minute Teaser for Python & PyTorch Developers](teaser.md)** |
-| **Learn LiTorch step by step from the ground up** | **[16-Chapter Tutorial](tutorial.md)** |
+| **Learn LiTorch step by step from the ground up** | **[Complete LiTorch Tutorial](tutorial.md)** |
 | **Explore homoiconicity + autograd superpowers (with examples)** | **[Why Homoiconicity + Autograd?](homoiconicity_autograd.md)** |
 | **See graph fusion, Z3 shape proofs & zero-tape AD** | **[Homoiconic DL Compiler Suite](dl_compiler.md)** |
 | **Look up all language forms & syntax** | **[Language & Standard Library Reference](language.md)** |

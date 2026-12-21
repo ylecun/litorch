@@ -117,6 +117,8 @@
 (assert-equal (map + '(1 2 3) '(10 20 30)) '(11 22 33) "multi-list map")
 (assert-equal (filter even? (range 10)) '(0 2 4 6 8) "filter + range")
 (assert-equal (fold-left + 0 (iota 10 1)) 55 "fold-left + iota")
+(assert-equal (reduce + 0 (iota 10 1)) 55 "reduce alias of fold-left")
+(assert-equal (reduce (lambda (acc x) (cons x acc)) '() '(1 2 3)) '(3 2 1) "reduce left-to-right order")
 
 (define v #(10 20 30))
 (vector-set! v 1 99)
@@ -226,5 +228,66 @@
 
 ;; Step = 0 raises error
 (assert (try (begin (for (i 0 5 0) i) #f) (catch e #t)) "for step=0 throws error")
+
+;; ==================== Global Symbol Protection ====================
+
+;; Core macros, builtins, and special-form keywords are protected automatically at startup
+(assert (protected? 'while)  "while is protected")
+(assert (protected? 'for)    "for is protected")
+(assert (protected? 'for*)   "for* is protected")
+(assert (protected? 'repeat) "repeat is protected")
+(assert (protected? 'if)     "if is protected")
+(assert (protected? 'define) "define is protected")
+(assert (protected? '+)      "+ is protected")
+(assert (protected? 'car)    "car is protected")
+(assert (protected? 'load)   "load is protected")
+(assert (protected? 'import) "import is protected")
+(assert (protected? 'tensor) "lazy-autoloaded tensor is protected")
+(assert (not (protected? '*load-path*)) "earmuff dynamic var *load-path* remains mutable")
+(assert (> (length (protected-symbols)) 100) "protected-symbols lists core protected bindings")
+
+;; Attempting to trash core globals via define / set! / setq / define-macro / define-class raises error
+(assert (try (begin (eval '(define while 42)) #f)              (catch e #t)) "cannot define while")
+(assert (try (begin (eval '(set! while 42)) #f)                (catch e #t)) "cannot set! while")
+(assert (try (begin (eval '(setq for 10)) #f)                  (catch e #t)) "cannot setq for")
+(assert (try (begin (eval '(define (for* x) x)) #f)            (catch e #t)) "cannot redefine for* as fn")
+(assert (try (begin (eval '(define-macro (repeat x) x)) #f)    (catch e #t)) "cannot redefine repeat macro")
+(assert (try (begin (eval '(define-class while () )) #f)       (catch e #t)) "cannot redefine while as class")
+(assert (try (begin (eval '(define if 123)) #f)                (catch e #t)) "cannot define syntax keyword if")
+(assert (try (begin (eval '(set! if 123)) #f)                  (catch e #t)) "cannot set! syntax keyword if")
+(assert (try (begin (eval '(define + 999)) #f)                 (catch e #t)) "cannot redefine +")
+(assert (try (begin (eval '(set! car 999)) #f)                 (catch e #t)) "cannot set! car")
+;; Even inside a local scope, mutating a protected global is blocked!
+(assert (try (begin (let ((x 1)) (set! while x)) #f)           (catch e #t)) "cannot set! protected global from inside let")
+;; Hardwired core syntax keywords cannot be unprotected
+(assert (try (begin (unprotect! 'if) #f)                       (catch e #t)) "cannot unprotect core syntax keyword if")
+(assert (try (begin (unprotect! 'define) #f)                   (catch e #t)) "cannot unprotect core syntax keyword define")
+
+;; Local lexical shadowing (let / lambda) still works without touching protected globals!
+(assert-equal (let ((min 10) (max 20)) (+ min max)) 30 "local let shadowing of builtin names still works")
+(assert-equal ((lambda (list) (* list 2)) 21) 42 "local lambda param shadowing still works")
+;; And global while / for / + remain completely intact after failed trashing attempts!
+(let ((s 0))
+  (for (i 1 4) (set! s (+ s i)))
+  (assert-equal s 10 "for and + remain intact after blocked redefinitions"))
+
+;; User-defined constants via define-constant, protect!, unprotect!
+(define-constant *test-const-val* 31415 "Test protected constant")
+(assert (protected? '*test-const-val*) "define-constant protects symbol")
+(assert (try (begin (eval '(define *test-const-val* 0)) #f) (catch e #t)) "cannot redefine define-constant")
+(assert (try (begin (set! *test-const-val* 0) #f)           (catch e #t)) "cannot set! define-constant")
+(unprotect! '*test-const-val*)
+(assert (not (protected? '*test-const-val*)) "unprotect! clears protection")
+(set! *test-const-val* 27182)
+(assert-equal *test-const-val* 27182 "unprotected symbol can be mutated")
+(protect! '*test-const-val*)
+(assert (try (begin (set! *test-const-val* 0) #f) (catch e #t)) "re-protected symbol blocks mutation again")
+
+;; Lazy PyTorch loading works seamlessly and keeps tensor protected after loading!
+(let ((t (tensor '(1.0 2.0 3.0))))
+  (assert-equal (t 'shape) '(3) "lazy PyTorch autoload replaces stub cleanly")
+  (assert (protected? 'tensor) "tensor stays protected after PyTorch loads")
+  (assert (try (begin (set! tensor 42) #f) (catch e #t)) "cannot set! tensor after PyTorch loads"))
+(assert (try (begin (eval '(define tensor 42)) #f) (catch e #t)) "cannot redefine tensor at top-level after PyTorch loads")
 
 (println "PASS: test_scheme.scm")

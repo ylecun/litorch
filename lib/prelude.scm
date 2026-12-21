@@ -37,6 +37,7 @@
   (lambda (a b) (f b a)))
 
 (define foldl fold-left "Left fold (alias for fold-left).")
+(define reduce fold-left "Left fold (alias for fold-left): (reduce proc init lst).")
 (define foldr fold-right "Right fold (alias for fold-right).")
 
 (define (memq x lst)
@@ -227,6 +228,13 @@ Evaluates `body...` `n` times, returning the last value (or `()` if `n <= 0`)."
            (let ((,tmp-sym ,body-form))
              (,loop-sym (- ,i-sym 1) ,tmp-sym))
            ,res-sym))))
+
+(define-macro (define-constant name val . doc)
+  "Define a global/module binding `name` and immediately protect it against redefinition or mutation.
+Usage: `(define-constant PI 3.141592653589793 [\"docstring\"])`."
+  (if (null? doc)
+      `(begin (define ,name ,val) (protect! ',name))
+      `(begin (define ,name ,val ,(car doc)) (protect! ',name))))
 
 ;; Simple assertion helpers
 (define (assert-equal actual expected . msg)
