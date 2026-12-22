@@ -139,4 +139,69 @@
 ;; Restore default backend
 (set! *dwim-backend* #f)
 
+;; 11. Shell-free `exec-argv`, `system-temp-dir`, `remove-path!`, and `%dwim-call-agy` hardening
+(let ((td (system-temp-dir)))
+  (assert (and (string? td) (> (string-length td) 0) (directory? td))
+          "system-temp-dir returns a valid existing directory"))
+
+(let* ((sandbox (%path-join (system-temp-dir) (format "litorch_dwim_exec_test_~a" (hash-string (format "~a" (time-ms))))))
+       (nested  (%path-join sandbox "sub/deep"))
+       (sentinel (%path-join sandbox "pwned.txt")))
+  (remove-path! sandbox)
+  (mkdir-p nested)
+  (write-file (%path-join nested "hello.txt") "world")
+  (assert (regular-file? (%path-join nested "hello.txt")) "nested test file created")
+
+  ;; exec-argv passes shell metacharacters literally without invoking /bin/sh
+  (let* ((tricky (string-append "hello 'world' \"quoted\" $(touch " sentinel ") `touch " sentinel "` ; echo nope"))
+         (r (exec-argv (list "printf" "%s" tricky))))
+    (assert-equal (car r) 0 "exec-argv printf exits 0")
+    (assert-equal (cadr r) tricky "exec-argv preserves metacharacters verbatim")
+    (assert (not (file-exists? sentinel)) "exec-argv never executes shell substitutions"))
+
+  ;; exec-argv supports stdin, cwd, and env options
+  (let* ((opts (make-dict))
+         (envd (make-dict)))
+    (dict-set! envd "LITORCH_TEST_VAR" "val_42")
+    (dict-set! opts 'cwd nested)
+    (dict-set! opts 'env envd)
+    (dict-set! opts 'stdin "from-stdin")
+    (let ((r (exec-argv (list "/bin/sh" "-c" "printf '%s|%s|%s' \"$(basename \"$PWD\")\" \"$LITORCH_TEST_VAR\" \"$(cat)\"") opts)))
+      (assert-equal (car r) 0 "exec-argv with cwd/env/stdin exits 0")
+      (assert-equal (cadr r) "deep|val_42|from-stdin" "exec-argv honors cwd, env, and stdin")))
+
+  ;; `%dwim-call-agy` invokes `*dwim-cmd*` via exec-argv with zero shell interpolation
+  (let* ((stub (%path-join sandbox "fake_agy.sh"))
+         (saved-cmd *dwim-cmd*)
+         (saved-backend *dwim-backend*)
+         (saved-cache-dir *dwim-cache-dir*)
+         (prompt-payload (string-append "compute '(ok)' with $(touch " sentinel ") and 'quotes'")))
+    (write-file stub "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-p\" ]; then\n    printf 'PROMPT_OK:%s' \"$2\"\n    exit 0\n  fi\n  shift\ndone\nexit 2\n")
+    (exec-argv (list "chmod" "+x" stub))
+    (try
+      (begin
+        (set! *dwim-backend* #f)
+        (set! *dwim-cmd* stub)
+        (set! *dwim-cache-dir* #f)
+        (let ((out (%dwim-call-agy prompt-payload #f "low" "10s")))
+          (assert-equal out (string-append "PROMPT_OK:" prompt-payload)
+                        "%dwim-call-agy passes metacharacter prompt verbatim via argv")
+          (assert (not (file-exists? sentinel))
+                  "%dwim-call-agy never triggers shell execution")))
+      (catch err
+        (set! *dwim-cmd* saved-cmd)
+        (set! *dwim-backend* saved-backend)
+        (set! *dwim-cache-dir* saved-cache-dir)
+        (remove-path! sandbox)
+        (error err)))
+    (set! *dwim-cmd* saved-cmd)
+    (set! *dwim-backend* saved-backend)
+    (set! *dwim-cache-dir* saved-cache-dir))
+
+  ;; remove-path! cleans up recursively and is idempotent on missing paths (like rm -rf)
+  (assert (remove-path! sandbox) "remove-path! returns #t when deleting existing directory")
+  (assert (not (directory? sandbox)) "remove-path! removed directory recursively")
+  (assert (remove-path! sandbox) "remove-path! is idempotent (#t) on nonexistent path"))
+
 (println "PASS: test_dwim.scm")
+

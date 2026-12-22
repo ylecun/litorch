@@ -137,14 +137,88 @@ LiTorch separates its **core runtime libraries** (kept lean in `lib/`) from **op
 - **Core Libraries (`lib/`)**: `prelude`, `docs`, `compiler`, `pretty`, `infix`, `match`, `pkg`, `nnlib`, `data`, `audio`, `image`, `video`, `openvino`, `profile`, `remote`.
 - **Bundled Packages (`packages/`)**:
   - **Applied Math & Optimization**: `nummath` (including `nummath.optim` for CG/BFGS/L-BFGS/Newton-CG)
-  - **GUI, IDE, 3D & Games**: `gui`, `gl3d`, `opencsg`, `cgal`, `raylib`, `ide`
-  - **Music & Synthesizers**: `music`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`
-  - **Robotics, Control & Search**: `mujoco`, `control`, `faiss`
+  - **GUI, IDE, Plotting & Remote Monitoring**: `gui`, `plot`, `ide`, `remote_session`
+  - **3D Graphics & CAD**: `gl3d`, `opencsg`, `cgal`
+  - **Simulation, Robotics, Control & Search**: `mujoco`, `raylib`, `control`, `faiss`
+  - **Music & Synthesizers**: `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`
+  - **Deep Learning & Research**: `jepa`, `diffusion`, `fixedpoint`, `llm`, `rl`
+  - **Applied Math, PDEs & Algorithms**: `nummath`, `pde`, `symreg`, `nevergrad`, `graph`, `sat`, `combopt`
   - **Symbolic, PPL, SMT, GOFAI & Lean**: `sym`, `prob`, `z3`, `gofai`, `lean`, `proof_world_model`
   - **Homoiconic DL Compiler & AD**: `dl_opt`, `shape_verify`, `ad_compile`
-  - **Code Synthesis, Translators & Tracing**: `dwim`, `translate`, `py_compat`, `trace`, `vecmath`
+  - **Code Synthesis, Translators, Tracing & OS**: `dwim`, `translate`, `py_compat`, `trace`, `os`, `vecmath`
 
 Every bundled package is immediately importable (`(import "gui")`, `(import "sym" as 'sym)`) and also installable/manageable with `(install-package "<name>")` or `./lipip install <name>`.
+
+---
+
+## Multi-Package Git Repositories & Out-of-Tree Native Extensions
+
+`lipip` supports installing both individual subpackages and whole multi-package sibling repositories from Git or archives:
+
+### 1. Installing Subdirectories (`#subdir`) & Multi-Package Bundles
+
+```bash
+# Install a single package living in a subdirectory of a Git repository
+./lipip install gh:ylecun/litorch-math#packages/nummath
+./lipip install gh:ylecun/litorch-math@v1.0#packages/nummath
+
+# Install all subpackages declared in a bundle repo's root `package.scm`
+./lipip install gh:ylecun/litorch-math
+```
+
+A multi-package bundle repository simply places a root `package.scm` declaring `(packages . (...))`:
+
+```scheme
+((name . "litorch-math")
+ (version . "1.0.0")
+ (description . "Applied math, PDE, SAT, and combinatorial optimization bundle")
+ (packages . ("packages/nummath" "packages/pde" "packages/sat" "packages/combopt")))
+```
+
+Registry entries in `packages/registry.scm` can likewise point directly to a subpackage in an external Git repository:
+
+```scheme
+((name . "nummath")
+ (version . "1.0.0")
+ (kind . git)
+ (url . "https://github.com/ylecun/litorch-math.git")
+ (ref . "main")
+ (subdir . "packages/nummath")
+ (alias . "nm")
+ (description . "Applied mathematics & numerical methods"))
+```
+
+### 2. Out-of-Tree C++ Native Extension Builds
+
+When a package's `package.scm` specifies a `(build . "...")` command string or `(build . ("make" ...))` argv list, `lipip` runs it via `exec-argv` inside the installed package directory with the following environment variables exported automatically:
+
+| Variable | Value |
+|---|---|
+| `LITORCH_ROOT` | Canonical path to the active LiTorch installation root |
+| `LITORCH_SRC_DIR` | `$LITORCH_ROOT/src` (core runtime headers) |
+| `LITORCH_INCLUDE_DIR` | `$LITORCH_ROOT/include` (`litorch_ffi.hpp` / `litorch_ffi_core.hpp`) |
+| `LITORCH_TORCH_PREFIX` | Active `libtorch` prefix (`(torch-prefix)`) |
+| `LITORCH_CXX_STD` | Host binary C++ standard (`c++17` or `c++20`) |
+| `LITORCH_CXX11_ABI` | Host binary `_GLIBCXX_USE_CXX11_ABI` (`0` or `1`) |
+
+At runtime, an out-of-tree package can locate its own directory and compiled `.so`/`.dylib`/`.dll` cleanly using `(package-dir "my_pkg")`:
+
+```scheme
+(ffi-load-extension (%path-join (package-dir "my_ext") "build/libmy_ext.so"))
+```
+
+### 3. Planned Sibling-Repository Split Boundary
+
+As LiTorch matures, heavy optional domains can be moved cleanly out of the core repository into `lipip`-managed sibling repositories without changing user `import` code:
+
+| Repository | Owned Packages |
+|---|---|
+| `ylecun/litorch` (Core) | Runtime VM/GC/FFI/LibTorch (`src/`, `lib/`), `dl_opt`, `shape_verify`, `ad_compile`, `sym`, `z3`, `jepa`, `diffusion`, `fixedpoint`, `translate`, `py_compat`, `trace`, `dwim`, `os` |
+| `ylecun/litorch-music` | `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords` |
+| `ylecun/litorch-cad` | `gl3d`, `opencsg`, `cgal` |
+| `ylecun/litorch-sim` | `mujoco`, `raylib`, `control`, `rl` |
+| `ylecun/litorch-ide` | `gui`, `plot`, `ide`, `remote_session` |
+| `ylecun/litorch-math` | `nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm` |
 
 <!-- doc-nav -->
 ---

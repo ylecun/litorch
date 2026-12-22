@@ -7,16 +7,20 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #if !defined(_WIN32)
+#  include <fcntl.h>
+#  include <poll.h>
 #  include <readline/history.h>
 #  include <readline/readline.h>
 #  include <sys/wait.h>
@@ -1639,6 +1643,284 @@ void register_builtins(EnvObj* env) {
         int code = WIFEXITED(status) ? WEXITSTATUS(status) : status;
 #endif
         return vec_to_list({Val::make_int(code), make_string(std::move(output))});
+    });
+
+    def_builtin(env, "system-temp-dir", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("system-temp-dir", args, 0);
+        std::error_code ec;
+        auto p = std::filesystem::temp_directory_path(ec);
+        if (ec || p.empty()) return make_string("/tmp");
+        std::string s = p.string();
+        while (s.size() > 1 && (s.back() == '/' || s.back() == '\\')) s.pop_back();
+        return make_string(std::move(s));
+    });
+
+    def_builtin(env, "remove-path!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("remove-path!", args, 1);
+        std::error_code ec;
+        std::filesystem::remove_all(args[0].as_string()->value(), ec);
+        return Val::make_bool(!ec);
+    });
+
+    def_builtin(env, "exec-argv", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity_range("exec-argv", args, 1, 2);
+        auto items = list_to_vec(args[0], "exec-argv");
+        if (items.empty()) throw LispError("exec-argv: argv list must not be empty");
+        std::vector<std::string> argv_strs;
+        argv_strs.reserve(items.size());
+        for (const auto& it : items) {
+            argv_strs.push_back(it.is_string() ? it.as_string()->value() : it.to_display());
+        }
+
+        std::string stdin_data;
+        bool has_stdin = false;
+        std::string cwd_str;
+        std::vector<std::pair<std::string, std::string>> env_overrides;
+        if (args.size() == 2 && args[1].is_dict()) {
+            const auto& m = args[1].as_dict()->map();
+            if (auto it = m.find("stdin"); it != m.end() && it->second.is_string()) {
+                stdin_data = it->second.as_string()->value();
+                has_stdin = true;
+            }
+            if (auto it = m.find("cwd"); it != m.end() && it->second.is_string()) {
+                cwd_str = it->second.as_string()->value();
+            }
+            if (auto it = m.find("env"); it != m.end() && it->second.is_dict()) {
+                for (const auto& kv : it->second.as_dict()->map()) {
+                    env_overrides.emplace_back(
+                        kv.first,
+                        kv.second.is_string() ? kv.second.as_string()->value() : kv.second.to_display());
+                }
+            }
+        } else if (args.size() == 2 && args[1].is_string()) {
+            stdin_data = args[1].as_string()->value();
+            has_stdin = true;
+        } else if (args.size() == 2 && !args[1].is_bool() && !args[1].is_nil()) {
+            throw LispError("exec-argv: optional 2nd argument must be a dict or stdin string");
+        }
+
+#if defined(_WIN32)
+        auto quote_win_arg = [](const std::string& a) -> std::string {
+            if (!a.empty() && a.find_first_of(" \t\n\v\"") == std::string::npos) return a;
+            std::string out = "\"";
+            size_t bs = 0;
+            for (char c : a) {
+                if (c == '\\') {
+                    ++bs;
+                } else if (c == '"') {
+                    out.append(bs * 2 + 1, '\\');
+                    out.push_back('"');
+                    bs = 0;
+                } else {
+                    out.append(bs, '\\');
+                    bs = 0;
+                    out.push_back(c);
+                }
+            }
+            out.append(bs * 2, '\\');
+            out.push_back('"');
+            return out;
+        };
+        std::string cmdline;
+        for (size_t i = 0; i < argv_strs.size(); ++i) {
+            if (i > 0) cmdline.push_back(' ');
+            cmdline += quote_win_arg(argv_strs[i]);
+        }
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        HANDLE out_r = nullptr, out_w = nullptr;
+        if (!CreatePipe(&out_r, &out_w, &sa, 0)) throw LispError("exec-argv: CreatePipe(out) failed");
+        SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+        HANDLE in_r = nullptr, in_w = nullptr;
+        if (has_stdin) {
+            if (!CreatePipe(&in_r, &in_w, &sa, 0)) {
+                CloseHandle(out_r); CloseHandle(out_w);
+                throw LispError("exec-argv: CreatePipe(in) failed");
+            }
+            SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+        }
+        STARTUPINFOA si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = out_w;
+        si.hStdError = out_w;
+        si.hStdInput = has_stdin ? in_r : GetStdHandle(STD_INPUT_HANDLE);
+        PROCESS_INFORMATION pi{};
+        std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+        mutable_cmd.push_back('\0');
+        // Apply env overrides temporarily around CreateProcessA (parent process is single-threaded)
+        std::vector<std::pair<std::string, std::pair<bool, std::string>>> saved_env;
+        for (const auto& kv : env_overrides) {
+            const char* oldv = std::getenv(kv.first.c_str());
+            saved_env.push_back({kv.first, {oldv != nullptr, oldv ? std::string(oldv) : ""}});
+            SetEnvironmentVariableA(kv.first.c_str(), kv.second.c_str());
+        }
+        BOOL ok = CreateProcessA(
+            nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE, 0, nullptr,
+            cwd_str.empty() ? nullptr : cwd_str.c_str(), &si, &pi);
+        for (const auto& sv : saved_env) {
+            SetEnvironmentVariableA(sv.first.c_str(), sv.second.first ? sv.second.second.c_str() : nullptr);
+        }
+        CloseHandle(out_w);
+        if (in_r) CloseHandle(in_r);
+        if (!ok) {
+            CloseHandle(out_r);
+            if (in_w) CloseHandle(in_w);
+            return vec_to_list({Val::make_int(127), make_string("exec-argv: failed to launch: " + argv_strs[0])});
+        }
+        if (in_w) {
+            DWORD written = 0;
+            if (!stdin_data.empty()) {
+                WriteFile(in_w, stdin_data.data(), static_cast<DWORD>(stdin_data.size()), &written, nullptr);
+            }
+            CloseHandle(in_w);
+        }
+        std::string output;
+        std::array<char, 4096> buf{};
+        DWORD nread = 0;
+        while (ReadFile(out_r, buf.data(), static_cast<DWORD>(buf.size()), &nread, nullptr) && nread > 0) {
+            output.append(buf.data(), nread);
+        }
+        CloseHandle(out_r);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD exit_code = 0;
+        GetExitCodeProcess(pi.hProcess, &exit_code);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        return vec_to_list({Val::make_int(static_cast<int64_t>(exit_code)), make_string(std::move(output))});
+#else
+        int out_pipe[2] = {-1, -1};
+        if (pipe(out_pipe) != 0) throw LispError("exec-argv: pipe(out) failed");
+        int in_pipe[2] = {-1, -1};
+        if (has_stdin && pipe(in_pipe) != 0) {
+            close(out_pipe[0]); close(out_pipe[1]);
+            throw LispError("exec-argv: pipe(in) failed");
+        }
+
+        pid_t pid = fork();
+        if (pid < 0) {
+            close(out_pipe[0]); close(out_pipe[1]);
+            if (has_stdin) { close(in_pipe[0]); close(in_pipe[1]); }
+            throw LispError("exec-argv: fork failed");
+        }
+        if (pid == 0) {
+            // Child process
+            close(out_pipe[0]);
+            dup2(out_pipe[1], STDOUT_FILENO);
+            dup2(out_pipe[1], STDERR_FILENO);
+            close(out_pipe[1]);
+            if (has_stdin) {
+                close(in_pipe[1]);
+                dup2(in_pipe[0], STDIN_FILENO);
+                close(in_pipe[0]);
+            }
+            if (!cwd_str.empty()) {
+                if (chdir(cwd_str.c_str()) != 0) {
+                    const char* msg = "exec-argv: chdir failed\n";
+                    if (write(STDERR_FILENO, msg, std::strlen(msg)) < 0) {}
+                    _exit(126);
+                }
+            }
+            for (const auto& kv : env_overrides) {
+                setenv(kv.first.c_str(), kv.second.c_str(), 1);
+            }
+            std::vector<char*> c_argv;
+            c_argv.reserve(argv_strs.size() + 1);
+            for (auto& s : argv_strs) c_argv.push_back(const_cast<char*>(s.c_str()));
+            c_argv.push_back(nullptr);
+            execvp(c_argv[0], c_argv.data());
+            int err = errno;
+            std::string emsg = "exec-argv: failed to exec '" + argv_strs[0] + "': " + std::strerror(err) + "\n";
+            if (write(STDERR_FILENO, emsg.c_str(), emsg.size()) < 0) {}
+            _exit(127);
+        }
+
+        // Parent process: non-blocking poll loop to avoid pipe deadlocks on large stdin/stdout
+        close(out_pipe[1]);
+        if (has_stdin) close(in_pipe[0]);
+
+        int out_fd = out_pipe[0];
+        int in_fd = has_stdin ? in_pipe[1] : -1;
+        if (in_fd >= 0) {
+            int fl = fcntl(in_fd, F_GETFL, 0);
+            if (fl >= 0) fcntl(in_fd, F_SETFL, fl | O_NONBLOCK);
+            if (stdin_data.empty()) {
+                close(in_fd);
+                in_fd = -1;
+            }
+        }
+        {
+            int fl = fcntl(out_fd, F_GETFL, 0);
+            if (fl >= 0) fcntl(out_fd, F_SETFL, fl | O_NONBLOCK);
+        }
+
+        std::string output;
+        std::array<char, 4096> buf{};
+        size_t in_off = 0;
+        while (out_fd >= 0 || in_fd >= 0) {
+            struct pollfd pfds[2];
+            nfds_t nfds = 0;
+            int out_idx = -1, in_idx = -1;
+            if (out_fd >= 0) {
+                out_idx = static_cast<int>(nfds);
+                pfds[nfds].fd = out_fd;
+                pfds[nfds].events = POLLIN;
+                pfds[nfds].revents = 0;
+                ++nfds;
+            }
+            if (in_fd >= 0) {
+                in_idx = static_cast<int>(nfds);
+                pfds[nfds].fd = in_fd;
+                pfds[nfds].events = POLLOUT;
+                pfds[nfds].revents = 0;
+                ++nfds;
+            }
+            int pr = poll(pfds, nfds, -1);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+                while (true) {
+                    ssize_t n = read(out_fd, buf.data(), buf.size());
+                    if (n > 0) {
+                        output.append(buf.data(), static_cast<size_t>(n));
+                    } else if (n == 0) {
+                        close(out_fd);
+                        out_fd = -1;
+                        break;
+                    } else {
+                        if (errno == EINTR) continue;
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                        close(out_fd);
+                        out_fd = -1;
+                        break;
+                    }
+                }
+            }
+            if (in_idx >= 0 && (pfds[in_idx].revents & (POLLOUT | POLLHUP | POLLERR))) {
+                ssize_t n = write(in_fd, stdin_data.data() + in_off, stdin_data.size() - in_off);
+                if (n > 0) {
+                    in_off += static_cast<size_t>(n);
+                    if (in_off >= stdin_data.size()) {
+                        close(in_fd);
+                        in_fd = -1;
+                    }
+                } else if (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+                    close(in_fd);
+                    in_fd = -1;
+                }
+            }
+        }
+        if (out_fd >= 0) close(out_fd);
+        if (in_fd >= 0) close(in_fd);
+
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        int code = WIFEXITED(status) ? WEXITSTATUS(status) : (WIFSIGNALED(status) ? (128 + WTERMSIG(status)) : status);
+        return vec_to_list({Val::make_int(code), make_string(std::move(output))});
+#endif
     });
 
     def_builtin(env, "torch-prefix", [](const std::vector<Val>& args, EnvObj*) -> Val {

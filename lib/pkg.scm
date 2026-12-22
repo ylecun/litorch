@@ -397,8 +397,7 @@ Forms:
                          (cache-f   (%path-join cache-dir (string-append "reg_" (hash-string src) ".scm"))))
                     (unless (regular-file? cache-f)
                       (mkdir-p cache-dir)
-                      (shell-exec (format "curl -fsSL ~a -o ~a"
-                                          (%pkg-shell-quote src) (%pkg-shell-quote cache-f))))
+                      (exec-argv (list "curl" "-fsSL" src "-o" cache-f)))
                     (%pkg-read-registry-file cache-f)))
                  (else
                   (%pkg-read-registry-file src)))))
@@ -416,8 +415,7 @@ Forms:
                   (%pkg-str-has-prefix? src "https://"))
           (let ((cache-f (%path-join cache-dir (string-append "reg_" (hash-string src) ".scm"))))
             (println (format "[lipip] Fetching registry ~a ..." src))
-            (let ((r (shell-exec (format "curl -fsSL ~a -o ~a"
-                                         (%pkg-shell-quote src) (%pkg-shell-quote cache-f)))))
+            (let ((r (exec-argv (list "curl" "-fsSL" src "-o" cache-f))))
               (unless (= (car r) 0)
                 (error (format "update-registry!: failed to fetch ~a: ~a" src (cadr r))))))))
       *package-registries*)
@@ -463,17 +461,64 @@ Forms:
           ((equal? (%pkg-alist-ref (car xs) 'name "") name) (car xs))
           (else (loop (cdr xs))))))
 
+(define (package-dir name)
+  "Return the resolved root directory for installed or bundled package `name` (or `#f` if not found).
+Useful for out-of-tree packages locating their own compiled native extensions (e.g. `build/libfoo.so`)."
+  (let* ((s   (if (symbol? name) (symbol->string name) name))
+         (rec (%pkg-db-find s)))
+    (cond
+      ((and rec (directory? (%pkg-alist-ref rec 'path "")))
+       (%pkg-alist-ref rec 'path ""))
+      (else
+       (let ((entry (resolve-package-path s)))
+         (if entry (%path-dirname entry) #f))))))
+
 ;; ==================== Package Installer (`install-package`) ====================
 
+(define (%pkg-split-at-hash s)
+  ;; Split `"url#packages/foo"` -> `(cons "url" "packages/foo")` or `(cons s #f)`
+  (let ((n (string-length s)))
+    (let loop ((i 0))
+      (cond ((>= i n) (cons s #f))
+            ((eq? (string-ref s i) #\#)
+             (let ((frag (substring s (+ i 1) n)))
+               (cons (substring s 0 i)
+                     (if (> (string-length frag) 0) frag #f))))
+            (else (loop (+ i 1)))))))
+
 (define (%pkg-split-at-ref s)
-  ;; Split `"gh:owner/repo@v1.0"` -> `(cons "gh:owner/repo" "v1.0")` or `(cons s #f)`
+  ;; Split `"gh:owner/repo@v1.0"` or `"file:///repo@main"` -> `(cons base "v1.0")` or `(cons s #f)`
   (let ((n (string-length s)))
     (let loop ((i (- n 1)))
       (cond ((< i 0) (cons s #f))
             ((eq? (string-ref s i) #\/) (cons s #f))
+            ((eq? (string-ref s i) #\:) (cons s #f))
             ((eq? (string-ref s i) #\@)
              (cons (substring s 0 i) (substring s (+ i 1) n)))
             (else (loop (- i 1)))))))
+
+(define (%pkg-split-url-parts s)
+  ;; Parse `"gh:owner/repo@v1.0#packages/foo"` -> `(list norm-url ref subdir)`
+  (let* ((hpair    (%pkg-split-at-hash s))
+         (no-frag  (car hpair))
+         (subdir   (cdr hpair))
+         (rpair    (if (or (%pkg-str-has-prefix? no-frag "gh:")
+                           (%pkg-str-has-prefix? no-frag "git+")
+                           (%pkg-str-has-prefix? no-frag "file://")
+                           (%pkg-str-has-prefix? no-frag "https://")
+                           (%pkg-str-has-prefix? no-frag "http://"))
+                       (%pkg-split-at-ref no-frag)
+                       (cons no-frag #f)))
+         (base-url (car rpair))
+         (ref      (cdr rpair))
+         (norm-url (cond
+                     ((%pkg-str-has-prefix? base-url "gh:")
+                      (string-append "https://github.com/"
+                                     (substring base-url 3 (string-length base-url)) ".git"))
+                     ((%pkg-str-has-prefix? base-url "git+")
+                      (substring base-url 4 (string-length base-url)))
+                     (else base-url))))
+    (list norm-url ref subdir)))
 
 (define (%pkg-is-url? s)
   (or (%pkg-str-has-prefix? s "http://")
@@ -495,11 +540,37 @@ Forms:
       (%path-ends-with? s ".tgz")
       (%path-ends-with? s ".zip")))
 
-(define (%pkg-exec-checked! cmd ctx)
-  (let ((r (shell-exec cmd)))
+(define (%pkg-exec-argv-checked! argv ctx . rest)
+  (let* ((opts (if (pair? rest) (car rest) #f))
+         (r    (if opts (exec-argv argv opts) (exec-argv argv))))
     (unless (= (car r) 0)
       (error (format "~a failed (exit ~a):\n~a" ctx (car r) (cadr r))))
     (cadr r)))
+
+(define (%pkg-build-env)
+  "Environment variables exported to out-of-tree package `build` hooks so native C++ extensions
+can compile cleanly against the active LiTorch headers and LibTorch installation."
+  (let* ((root (canonical-path (%pkg-repo-root)))
+         (envd (make-dict)))
+    (dict-set! envd "LITORCH_ROOT"         root)
+    (dict-set! envd "LITORCH_SRC_DIR"      (%path-join root "src"))
+    (dict-set! envd "LITORCH_INCLUDE_DIR"  (%path-join root "include"))
+    (dict-set! envd "LITORCH_TORCH_PREFIX" (torch-prefix))
+    (dict-set! envd "LITORCH_CXX_STD"      (try (torch-cxx-std) (catch _ "c++17")))
+    (dict-set! envd "LITORCH_CXX11_ABI"    (format "~a" (try (torch-cxx11-abi) (catch _ 1))))
+    envd))
+
+(define (%pkg-run-build-step! dst build ctx)
+  (let* ((plat (try (os-platform) (catch _ 'linux)))
+         (win? (eq? plat 'windows))
+         (opts (make-dict))
+         (argv (cond
+                 ((list? build)   build)
+                 ((string? build) (if win? (list "cmd" "/c" build) (list "/bin/sh" "-c" build)))
+                 (else (error "install-package: build field must be a command string or argv list:" build)))))
+    (dict-set! opts 'cwd dst)
+    (dict-set! opts 'env (%pkg-build-env))
+    (%pkg-exec-argv-checked! argv ctx opts)))
 
 (define (%pkg-write-default-manifest! dir name source)
   (let ((mf (%path-join dir "package.scm")))
@@ -511,14 +582,12 @@ Forms:
 (define (%pkg-extract-archive! archive-path stage-dir)
   (mkdir-p stage-dir)
   (if (%path-ends-with? archive-path ".zip")
-      (%pkg-exec-checked! (format "unzip -q -o ~a -d ~a"
-                                  (%pkg-shell-quote archive-path) (%pkg-shell-quote stage-dir))
-                          "install-package (unzip)")
-      (%pkg-exec-checked! (format "tar -xzf ~a -C ~a"
-                                  (%pkg-shell-quote archive-path) (%pkg-shell-quote stage-dir))
-                          "install-package (tar)"))
+      (%pkg-exec-argv-checked! (list "unzip" "-q" "-o" archive-path "-d" stage-dir)
+                               "install-package (unzip)")
+      (%pkg-exec-argv-checked! (list "tar" "-xzf" archive-path "-C" stage-dir)
+                               "install-package (tar)"))
   ;; If archive unpacked into a single top-level directory, unwrap it!
-  (let* ((r (shell-exec (format "ls -A ~a" (%pkg-shell-quote stage-dir))))
+  (let* ((r (exec-argv (list "ls" "-A" stage-dir)))
          (lines (filter (lambda (x) (> (string-length x) 0))
                         (let split ((s (cadr r)) (i 0) (st 0) (acc '()))
                           (cond ((>= i (string-length s))
@@ -533,54 +602,82 @@ Forms:
 (define (%pkg-finalize-dir! src-dir pkg-name source-str dest-root editable? upgrade? no-deps? visited)
   (mkdir-p dest-root)
   (let* ((mf       (%pkg-read-manifest src-dir))
-         (final-nm (or (and mf (%pkg-alist-ref mf 'name #f)) pkg-name))
-         (ver      (or (and mf (%pkg-alist-ref mf 'version #f)) "0.1.0"))
-         (desc     (or (and mf (%pkg-alist-ref mf 'description #f)) ""))
-         (entry    (or (and mf (%pkg-alist-ref mf 'entry #f)) "init.scm"))
-         (deps     (or (and mf (%pkg-alist-ref mf 'dependencies #f)) '()))
-         (build    (and mf (%pkg-alist-ref mf 'build #f)))
-         (dst      (%path-join dest-root final-nm)))
-    (when (or (directory? dst) (file-exists? dst))
-      (if upgrade?
-          (%pkg-exec-checked! (format "rm -rf ~a" (%pkg-shell-quote dst)) "install-package (replace)")
-          (begin
-            (println (format "[lipip] Package '~a' (~a) is already installed at ~a (pass 'upgrade? #t to reinstall)."
-                             final-nm ver dst))
-            (set! dst #f))))
-    (when dst
-      (if editable?
-          (let ((abs-src (canonical-path src-dir)))
-            (%pkg-exec-checked! (format "ln -s ~a ~a"
-                                        (%pkg-shell-quote abs-src) (%pkg-shell-quote dst))
-                                "install-package (editable symlink)"))
-          (begin
-            (%pkg-exec-checked! (format "cp -r ~a ~a"
-                                        (%pkg-shell-quote src-dir) (%pkg-shell-quote dst))
-                                "install-package (copy)")
-            (%pkg-write-default-manifest! dst final-nm source-str)))
-      (when (and (string? build) (> (string-length build) 0))
-        (println (format "[lipip] Running build step for '~a': ~a" final-nm build))
-        (%pkg-exec-checked! (format "cd ~a && ~a" (%pkg-shell-quote dst) build)
-                            (format "install-package build (~a)" final-nm)))
-      (%pkg-db-put! (list (cons 'name final-nm)
-                          (cons 'version ver)
-                          (cons 'description desc)
-                          (cons 'entry entry)
-                          (cons 'path dst)
-                          (cons 'source source-str)
-                          (cons 'editable editable?)))
-      (println (format "[lipip] Installed '~a' (~a) -> ~a~a"
-                       final-nm ver dst (if editable? " [editable]" "")))
-      ;; Install dependencies recursively
-      (unless no-deps?
-        (for-each
-          (lambda (dep)
-            (let ((dep-str (if (symbol? dep) (symbol->string dep) dep)))
-              (unless (member dep-str visited)
-                (println (format "[lipip] Resolving dependency '~a' for '~a' ..." dep-str final-nm))
-                (%pkg-install-impl dep-str dest-root #f #f #f (cons final-nm visited)))))
-          deps)))
-    final-nm))
+         (bundle   (and mf (%pkg-alist-ref mf 'packages #f))))
+    ;; Multi-package bundle repository (e.g. sibling repo with `(packages . ("packages/a" "packages/b"))`)
+    (if (and (list? bundle) (not (null? bundle)))
+        (let ((installed '()))
+          (for-each
+            (lambda (sub-rel)
+              (let* ((sub-str (if (symbol? sub-rel) (symbol->string sub-rel) sub-rel))
+                     (sub-dir (%path-join src-dir sub-str))
+                     (sub-nm  (%pkg-strip-ext (%pkg-basename sub-dir))))
+                (unless (directory? sub-dir)
+                  (error (format "install-package: bundle subpackage '~a' not found in ~a" sub-str src-dir)))
+                (set! installed
+                  (cons (%pkg-finalize-dir! sub-dir sub-nm
+                                            (string-append source-str "#" sub-str)
+                                            dest-root editable? upgrade? no-deps? visited)
+                        installed))))
+            bundle)
+          (reverse installed))
+        (let* ((final-nm (or (and mf (%pkg-alist-ref mf 'name #f)) pkg-name))
+               (ver      (or (and mf (%pkg-alist-ref mf 'version #f)) "0.1.0"))
+               (desc     (or (and mf (%pkg-alist-ref mf 'description #f)) ""))
+               (entry    (or (and mf (%pkg-alist-ref mf 'entry #f)) "init.scm"))
+               (deps     (or (and mf (%pkg-alist-ref mf 'dependencies #f)) '()))
+               (build    (and mf (%pkg-alist-ref mf 'build #f)))
+               (dst      (%path-join dest-root final-nm)))
+          (when (or (directory? dst) (file-exists? dst))
+            (if upgrade?
+                (remove-path! dst)
+                (begin
+                  (println (format "[lipip] Package '~a' (~a) is already installed at ~a (pass 'upgrade? #t to reinstall)."
+                                   final-nm ver dst))
+                  (set! dst #f))))
+          (when dst
+            (if editable?
+                (let ((abs-src (canonical-path src-dir)))
+                  (%pkg-exec-argv-checked! (list "ln" "-s" abs-src dst)
+                                           "install-package (editable symlink)"))
+                (begin
+                  (%pkg-exec-argv-checked! (list "cp" "-r" src-dir dst)
+                                           "install-package (copy)")
+                  (%pkg-write-default-manifest! dst final-nm source-str)))
+            (when (and build (or (and (string? build) (> (string-length build) 0))
+                                 (and (list? build) (not (null? build)))))
+              (println (format "[lipip] Running build step for '~a': ~a" final-nm build))
+              (%pkg-run-build-step! dst build (format "install-package build (~a)" final-nm)))
+            (%pkg-db-put! (list (cons 'name final-nm)
+                                (cons 'version ver)
+                                (cons 'description desc)
+                                (cons 'entry entry)
+                                (cons 'path dst)
+                                (cons 'source source-str)
+                                (cons 'editable editable?)))
+            (println (format "[lipip] Installed '~a' (~a) -> ~a~a"
+                             final-nm ver dst (if editable? " [editable]" "")))
+            ;; Install dependencies recursively
+            (unless no-deps?
+              (for-each
+                (lambda (dep)
+                  (let* ((dep-str (if (symbol? dep) (symbol->string dep) dep))
+                         (dep-dst (%path-join dest-root dep-str)))
+                    (unless (or (member dep-str visited)
+                                (and (not (%pkg-is-url? dep-str))
+                                     (not (%pkg-is-local-path? dep-str))
+                                     (directory? dep-dst)))
+                      (println (format "[lipip] Resolving dependency '~a' for '~a' ..." dep-str final-nm))
+                      (%pkg-install-impl dep-str dest-root #f #f #f (cons final-nm visited)))))
+                deps)))
+          final-nm))))
+
+(define (%pkg-select-subdir root-dir subdir source-desc)
+  (if (and subdir (> (string-length subdir) 0))
+      (let ((sub (%path-join root-dir subdir)))
+        (unless (directory? sub)
+          (error (format "install-package: subdirectory '~a' not found in ~a" subdir source-desc)))
+        sub)
+      root-dir))
 
 (define (%pkg-install-impl spec dest-root upgrade? editable? no-deps? visited)
   (let ((s (if (symbol? spec) (symbol->string spec) spec)))
@@ -592,77 +689,74 @@ Forms:
           (let ((nm (%pkg-strip-ext (%pkg-basename (canonical-path s)))))
             (%pkg-finalize-dir! s nm s dest-root editable? upgrade? no-deps? visited)))
          ((%pkg-is-archive? s)
-          (let* ((stage (%path-join "/tmp" (format "lipip_stage_~a" (hash-string (format "~a_~a" s (time-ms))))))
+          (let* ((stage (%path-join (system-temp-dir) (format "lipip_stage_~a" (hash-string (format "~a_~a" s (time-ms))))))
                  (unpacked (%pkg-extract-archive! s stage))
                  (nm (%pkg-strip-ext (%pkg-basename s)))
                  (res (%pkg-finalize-dir! unpacked nm s dest-root #f upgrade? no-deps? visited)))
-            (shell-exec (format "rm -rf ~a" (%pkg-shell-quote stage)))
+            (remove-path! stage)
             res))
          ((%path-ends-with? s ".scm")
           (let* ((nm (%pkg-strip-ext (%pkg-basename s)))
-                 (stage (%path-join "/tmp" (format "lipip_scm_~a" (hash-string (format "~a_~a" s (time-ms)))))))
+                 (stage (%path-join (system-temp-dir) (format "lipip_scm_~a" (hash-string (format "~a_~a" s (time-ms)))))))
             (mkdir-p stage)
-            (%pkg-exec-checked! (format "cp ~a ~a"
-                                        (%pkg-shell-quote s) (%pkg-shell-quote (%path-join stage "init.scm")))
-                                "install-package (copy .scm)")
+            (%pkg-exec-argv-checked! (list "cp" s (%path-join stage "init.scm"))
+                                     "install-package (copy .scm)")
             (%pkg-write-default-manifest! stage nm s)
             (let ((res (%pkg-finalize-dir! stage nm s dest-root #f upgrade? no-deps? visited)))
-              (shell-exec (format "rm -rf ~a" (%pkg-shell-quote stage)))
+              (remove-path! stage)
               res)))
          (else
           (error "install-package: unsupported local path:" s))))
 
-      ;; 2. Remote URL or Git / GitHub shorthand
+      ;; 2. Remote URL or Git / GitHub shorthand (supports `@ref` and `#subdir`!)
       ((%pkg-is-url? s)
-       (let* ((pair (if (or (%pkg-str-has-prefix? s "gh:") (%pkg-str-has-prefix? s "git+"))
-                        (%pkg-split-at-ref s)
-                        (cons s #f)))
-              (base-url (car pair))
-              (ref      (cdr pair))
-              (norm-url (cond
-                          ((%pkg-str-has-prefix? base-url "gh:")
-                           (string-append "https://github.com/"
-                                          (substring base-url 3 (string-length base-url)) ".git"))
-                          ((%pkg-str-has-prefix? base-url "git+")
-                           (substring base-url 4 (string-length base-url)))
-                          (else base-url)))
-              (stage (%path-join "/tmp" (format "lipip_dl_~a" (hash-string (format "~a_~a" s (time-ms)))))))
+       (let* ((parts    (%pkg-split-url-parts s))
+              (norm-url (car parts))
+              (ref      (cadr parts))
+              (subdir   (caddr parts))
+              (stage    (%path-join (system-temp-dir) (format "lipip_dl_~a" (hash-string (format "~a_~a" s (time-ms)))))))
          (mkdir-p stage)
          (let ((res
-                (cond
-                  ;; Remote archive (.tar.gz / .tgz / .zip)
-                  ((%pkg-is-archive? norm-url)
-                   (let* ((arch (%path-join stage (%pkg-basename norm-url)))
-                          (nm   (%pkg-strip-ext (%pkg-basename norm-url))))
-                     (println (format "[lipip] Downloading ~a ..." norm-url))
-                     (%pkg-exec-checked! (format "curl -fSL --retry 3 ~a -o ~a"
-                                                 (%pkg-shell-quote norm-url) (%pkg-shell-quote arch))
-                                         "install-package (curl)")
-                     (let ((unpacked (%pkg-extract-archive! arch (%path-join stage "out"))))
-                       (%pkg-finalize-dir! unpacked nm s dest-root #f upgrade? no-deps? visited))))
-                  ;; Single remote `.scm` file
-                  ((%path-ends-with? norm-url ".scm")
-                   (let* ((nm (%pkg-strip-ext (%pkg-basename norm-url)))
-                          (pkg-s (%path-join stage "pkg")))
-                     (mkdir-p pkg-s)
-                     (println (format "[lipip] Downloading ~a ..." norm-url))
-                     (%pkg-exec-checked! (format "curl -fSL --retry 3 ~a -o ~a"
-                                                 (%pkg-shell-quote norm-url)
-                                                 (%pkg-shell-quote (%path-join pkg-s "init.scm")))
-                                         "install-package (curl)")
-                     (%pkg-write-default-manifest! pkg-s nm s)
-                     (%pkg-finalize-dir! pkg-s nm s dest-root #f upgrade? no-deps? visited)))
-                  ;; Git repository clone (GitHub / GitLab / file://)
-                  (else
-                   (let* ((nm   (%pkg-strip-ext (%pkg-basename norm-url)))
-                          (repo (%path-join stage "repo"))
-                          (bopt (if ref (format "--branch ~a " (%pkg-shell-quote ref)) "")))
-                     (println (format "[lipip] Cloning ~a~a ..." norm-url (if ref (format " (@~a)" ref) "")))
-                     (%pkg-exec-checked! (format "git clone --depth 1 ~a~a ~a"
-                                                 bopt (%pkg-shell-quote norm-url) (%pkg-shell-quote repo))
-                                         "install-package (git clone)")
-                     (%pkg-finalize-dir! repo nm s dest-root #f upgrade? no-deps? visited))))))
-           (shell-exec (format "rm -rf ~a" (%pkg-shell-quote stage)))
+                (try
+                  (cond
+                    ;; Remote archive (.tar.gz / .tgz / .zip)
+                    ((%pkg-is-archive? norm-url)
+                     (let* ((arch (%path-join stage (%pkg-basename norm-url)))
+                            (nm   (%pkg-strip-ext (%pkg-basename (or subdir norm-url)))))
+                       (println (format "[lipip] Downloading ~a ..." norm-url))
+                       (%pkg-exec-argv-checked! (list "curl" "-fSL" "--retry" "3" norm-url "-o" arch)
+                                                "install-package (curl)")
+                       (let* ((unpacked (%pkg-extract-archive! arch (%path-join stage "out")))
+                              (target   (%pkg-select-subdir unpacked subdir norm-url)))
+                         (%pkg-finalize-dir! target nm s dest-root #f upgrade? no-deps? visited))))
+                    ;; Single remote `.scm` file
+                    ((%path-ends-with? norm-url ".scm")
+                     (let* ((nm (%pkg-strip-ext (%pkg-basename norm-url)))
+                            (pkg-s (%path-join stage "pkg")))
+                       (mkdir-p pkg-s)
+                       (println (format "[lipip] Downloading ~a ..." norm-url))
+                       (%pkg-exec-argv-checked! (list "curl" "-fSL" "--retry" "3" norm-url "-o" (%path-join pkg-s "init.scm"))
+                                                "install-package (curl)")
+                       (%pkg-write-default-manifest! pkg-s nm s)
+                       (%pkg-finalize-dir! pkg-s nm s dest-root #f upgrade? no-deps? visited)))
+                    ;; Git repository clone (GitHub / GitLab / file://), with optional `@ref` and `#subdir`
+                    (else
+                     (let* ((nm   (%pkg-strip-ext (%pkg-basename (or subdir norm-url))))
+                            (repo (%path-join stage "repo"))
+                            (argv (append (list "git" "clone" "--depth" "1")
+                                          (if ref (list "--branch" ref) '())
+                                          (list norm-url repo))))
+                       (println (format "[lipip] Cloning ~a~a~a ..."
+                                        norm-url
+                                        (if ref (format " (@~a)" ref) "")
+                                        (if subdir (format " [#~a]" subdir) "")))
+                       (%pkg-exec-argv-checked! argv "install-package (git clone)")
+                       (let ((target (%pkg-select-subdir repo subdir norm-url)))
+                         (%pkg-finalize-dir! target nm s dest-root #f upgrade? no-deps? visited)))))
+                  (catch err
+                    (remove-path! stage)
+                    (error err)))))
+           (remove-path! stage)
            res)))
 
       ;; 3. Registry lookup by package name
@@ -670,7 +764,7 @@ Forms:
        (let ((reg (%pkg-registry-find s)))
          (unless reg
            (error (format "install-package: unknown package ~s.
-  Run `(search-packages \"\")` to see registry packages, or pass a Git URL (`\"gh:user/repo\"`),
+  Run `(search-packages \"\")` to see registry packages, or pass a Git URL (`\"gh:user/repo\"` or `\"gh:user/repo#subdir\"`),
   archive URL (`\"https://.../pkg.tar.gz\"`), or local directory (`\"./my-pkg\"`)." s)))
          (let ((kind (%pkg-alist-ref reg 'kind 'builtin)))
            (cond
@@ -683,15 +777,11 @@ Forms:
                 (cond
                   ((and so-p (not (regular-file? so-p)) setup)
                    (println (format "[lipip] Installing native backend for built-in package '~a' via ~a ..." s setup))
-                   (%pkg-exec-checked! (format "cd ~a && bash ~a"
-                                               (%pkg-shell-quote repo) (%pkg-shell-quote setup))
-                                       (format "install-package (~a)" s))
+                   (%pkg-run-build-step! repo (list "bash" setup) (format "install-package (~a)" s))
                    (println (format "[lipip] Built-in package '~a' (~a) is ready!" s ver)))
                   ((and upgrade? setup)
                    (println (format "[lipip] Rebuilding built-in package '~a' via ~a ..." s setup))
-                   (%pkg-exec-checked! (format "cd ~a && bash ~a"
-                                               (%pkg-shell-quote repo) (%pkg-shell-quote setup))
-                                       (format "install-package (~a)" s))
+                   (%pkg-run-build-step! repo (list "bash" setup) (format "install-package (~a)" s))
                    (println (format "[lipip] Built-in package '~a' (~a) updated!" s ver)))
                   (else
                    (println (format "[lipip] Built-in package '~a' (~a) is already installed and ready: (import ~s as '~a)"
@@ -705,13 +795,17 @@ Forms:
                      (src    (%path-join repo (%pkg-alist-ref reg 'path ""))))
                 (when (and setup (or (and so-p (not (regular-file? so-p))) upgrade?))
                   (println (format "[lipip] Running native setup for package '~a' via ~a ..." s setup))
-                  (%pkg-exec-checked! (format "cd ~a && bash ~a"
-                                              (%pkg-shell-quote repo) (%pkg-shell-quote setup))
-                                      (format "install-package (~a)" s)))
+                  (%pkg-run-build-step! repo (list "bash" setup) (format "install-package (~a)" s)))
                 (%pkg-install-impl src dest-root upgrade? editable? no-deps? visited)))
              ((or (eq? kind 'git) (eq? kind 'url))
-              (let ((url (%pkg-alist-ref reg 'url "")))
-                (%pkg-install-impl url dest-root upgrade? #f no-deps? visited)))
+              (let* ((base-url (%pkg-alist-ref reg 'url ""))
+                     (ref      (%pkg-alist-ref reg 'ref #f))
+                     (subdir   (%pkg-alist-ref reg 'subdir #f))
+                     (spec-url (string-append
+                                 base-url
+                                 (if (and ref (> (string-length ref) 0)) (string-append "@" ref) "")
+                                 (if (and subdir (> (string-length subdir) 0)) (string-append "#" subdir) ""))))
+                (%pkg-install-impl spec-url dest-root upgrade? #f no-deps? visited)))
              (else
               (error "install-package: unsupported registry kind:" kind)))))))))
 
@@ -719,8 +813,8 @@ Forms:
   "Download and install a LiTorch package into `*package-dir*` (`~/.litorch/packages`).
 `spec` may be:
   - A package name in the registry (e.g. `\"nnlib\"`, `\"cgal\"`, `\"vecmath\"`)
-  - A GitHub shorthand (`\"gh:user/repo\"` or `\"gh:user/repo@v1.0\"`)
-  - A Git URL (`\"https://github.com/user/repo.git\"`, `\"file:///path/to/repo\"`)
+  - A GitHub shorthand (`\"gh:user/repo\"`, `\"gh:user/repo@v1.0\"`, or `\"gh:user/repo@v1.0#packages/subpkg\"`)
+  - A Git URL (`\"https://github.com/user/repo.git\"`, `\"file:///path/to/repo#subdir\"`)
   - A remote or local `.tar.gz`/`.zip` archive or `.scm` file
   - A local package directory (`\"./my-pkg\"`)
 Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`."
@@ -743,7 +837,7 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
     (cond
       ((or rec (directory? dst) (file-exists? dst))
        (when (or (directory? dst) (file-exists? dst))
-         (%pkg-exec-checked! (format "rm -rf ~a" (%pkg-shell-quote dst)) "uninstall-package"))
+         (remove-path! dst))
        (%pkg-db-remove! s)
        ;; Purge any cached modules under dst
        (println (format "[lipip] Uninstalled '~a' (removed ~a)." s dst))
@@ -755,13 +849,17 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
        (error (format "uninstall-package: package '~a' is not installed." s))))))
 
 (define (list-packages . opts)
-  "List user-installed, bundled (`packages/`), and core (`lib/`) LiTorch packages. Pass `'quiet? #t` to return data without printing."
+  "List user-installed, remote registry, bundled (`packages/`), and core (`lib/`) LiTorch packages. Pass `'quiet? #t` to return data without printing."
   (let* ((cfg      (%pkg-parse-opts opts '((quiet? . #f))))
          (quiet?   (dict-ref cfg 'quiet? #f))
          (user     (%pkg-db-read))
          (reg      (%pkg-load-registry))
          (builtins (filter (lambda (e) (eq? (%pkg-alist-ref e 'kind 'builtin) 'builtin)) reg))
-         (bundled  (filter (lambda (e) (eq? (%pkg-alist-ref e 'kind 'builtin) 'local)) reg)))
+         (bundled  (filter (lambda (e) (eq? (%pkg-alist-ref e 'kind 'builtin) 'local)) reg))
+         (remote   (filter (lambda (e)
+                             (let ((k (%pkg-alist-ref e 'kind 'builtin)))
+                               (or (eq? k 'git) (eq? k 'url))))
+                           reg)))
     (unless quiet?
       (println (format "User-installed packages (~a):" *package-dir*))
       (if (null? user)
@@ -801,8 +899,20 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
                              (%pkg-alist-ref e 'version "1.0.0")
                              status
                              (%pkg-alist-ref e 'description "")))))
-        bundled))
-    (list (cons 'installed user) (cons 'bundled bundled) (cons 'builtin builtins))))
+        bundled)
+      (unless (null? remote)
+        (println "\nRemote registry packages (install via `./lipip install <name>`):")
+        (for-each
+          (lambda (e)
+            (let* ((nm     (%pkg-alist-ref e 'name ""))
+                   (status (if (%pkg-db-find nm) "installed" "available")))
+              (println (format "  ~a (~a) [~a]  — ~a"
+                               nm
+                               (%pkg-alist-ref e 'version "1.0.0")
+                               status
+                               (%pkg-alist-ref e 'description "")))))
+          remote)))
+    (list (cons 'installed user) (cons 'bundled bundled) (cons 'remote remote) (cons 'builtin builtins))))
 
 (define (search-packages query . opts)
   "Search the LiTorch package registry for packages matching `query` (case-insensitive)."
@@ -842,6 +952,10 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
       (println (format "Description: ~a" (%pkg-alist-ref info 'description "")))
       (when (%pkg-alist-ref info 'source #f)
         (println (format "Source:      ~a" (%pkg-alist-ref info 'source ""))))
+      (when (%pkg-alist-ref info 'url #f)
+        (println (format "URL:         ~a" (%pkg-alist-ref info 'url ""))))
+      (when (%pkg-alist-ref info 'subdir #f)
+        (println (format "Subdir:      ~a" (%pkg-alist-ref info 'subdir ""))))
       (when (%pkg-alist-ref info 'path #f)
         (println (format "Location:    ~a" (%pkg-alist-ref info 'path "")))))
     (when res

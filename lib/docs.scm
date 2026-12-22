@@ -455,12 +455,19 @@ Example:
   "When `#t`, `define-native` prints a notice whenever a cache miss triggers `g++` compilation (default: `#f`).")
 (set-doc! 'file-exists? "(file-exists? path) — Return #t if file or directory at path exists, #f otherwise.")
 (set-doc! 'mkdir-p "(mkdir-p path) — Create directory and any missing parent directories; returns #t.")
+(set-doc! 'remove-path! "(remove-path! path) — Recursively remove a file, symlink, or directory; returns #t on success.")
+(set-doc! 'system-temp-dir "(system-temp-dir) — Return the system temporary directory path (portable across Linux, macOS, and Windows).")
 (set-doc! 'shell-exec "(shell-exec cmd) — Execute shell command via popen and return (exit-code output-string).")
+(set-doc! 'exec-argv "(exec-argv argv [opts-dict-or-stdin]) — Execute process directly with argv list (no shell interpolation) and return (exit-code combined-output).
+Optional opts dict supports 'stdin (string), 'cwd (directory), and 'env (dict of env overrides).")
 (set-doc! 'hash-string "(hash-string str) — Return 16-char lowercase hex FNV-1a 64-bit hash of str.")
 (set-doc! 'string-join "(string-join list-of-strings [sep]) — Join strings with separator sep (default \"\").")
-(set-doc! 'torch-prefix "(torch-prefix) — Return the libtorch installation prefix compiled into litorch.")
+(set-doc! 'torch-prefix "(torch-prefix) — Return the libtorch installation prefix (TORCH_PREFIX env var or compiled-in prefix).")
+(set-doc! 'torch-cxx11-abi "(torch-cxx11-abi) — Return _GLIBCXX_USE_CXX11_ABI (0 or 1) compiled into litorch.")
+(set-doc! 'torch-cxx-std "(torch-cxx-std) — Return C++ standard string (\"c++17\" or \"c++20\") compiled into litorch.")
+(set-doc! 'tensor-is-leaf? "(tensor-is-leaf? t) / (t 'is-leaf?) — Return #t if tensor t is an autograd leaf tensor.")
 (set-doc! 'torch-loaded? "(torch-loaded?) — Return #t if the on-demand PyTorch backend (build/liblitorch_torch.so) is currently loaded, else #f.")
-(set-doc! 'torch-load! "(torch-load! [path]) — Explicitly load the on-demand PyTorch backend (build/liblitorch_torch.so, including XPU if built with it) and register all tensor/torch builtins. Called automatically by the prelude on first use of any PyTorch primitive.")
+(set-doc! 'torch-load! "(torch-load! [path]) — Explicitly load the on-demand PyTorch backend (build/liblitorch_torch.so, including XPU/CUDA if built with it) and register all tensor/torch builtins. Called automatically by the prelude on first use of any PyTorch primitive.")
 
 ;; ==================== PyTorch Tensor Class & Operations ====================
 

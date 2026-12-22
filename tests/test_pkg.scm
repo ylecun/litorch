@@ -129,9 +129,93 @@
 (import "geomkit" as 'gk)
 (assert-near (gk.area-tri '(2 0 0) '(0 3 0)) 3.0 1e-6 "Git package importing dependency works")
 
-;; 5g. Test `list-packages`, migrated bundled packages & `uninstall-package`
+;; 5g. Multi-package Git repository (`#subdir`, bundle manifest `(packages . (...))`,
+;;     remote registry `subdir`/`ref`, `list-packages` `'remote`, and out-of-tree C++ native build!)
+(define mono-repo (%path-join (system-temp-dir) "litorch_pkg_test_monorepo"))
+(remove-path! mono-repo)
+(mkdir-p (%path-join mono-repo "packages/alpha"))
+(mkdir-p (%path-join mono-repo "packages/beta"))
+(mkdir-p (%path-join mono-repo "packages/natpkg"))
+
+(write-file (%path-join mono-repo "package.scm")
+  "((name . \"test-bundle\")\n (version . \"0.1.0\")\n (description . \"Multi-package bundle\")\n (packages . (\"packages/alpha\" \"packages/beta\")))\n")
+(write-file (%path-join mono-repo "packages/alpha/package.scm")
+  "((name . \"alpha\")\n (version . \"0.1.0\")\n (description . \"Alpha subpackage\")\n (entry . \"init.scm\"))\n")
+(write-file (%path-join mono-repo "packages/alpha/init.scm")
+  "(define (alpha-val) 17)\n(export alpha-val)\n")
+(write-file (%path-join mono-repo "packages/beta/package.scm")
+  "((name . \"beta\")\n (version . \"0.1.0\")\n (description . \"Beta subpackage depending on alpha\")\n (entry . \"init.scm\")\n (dependencies . (\"alpha\")))\n")
+(write-file (%path-join mono-repo "packages/beta/init.scm")
+  "(import \"alpha\" as 'al)\n(define (beta-val) (+ (al.alpha-val) 25))\n(export beta-val)\n")
+
+;; Out-of-tree native C++ extension built via LITORCH_* build env vars and loaded via (package-dir "natpkg")
+(define nat-ext (if (eq? (try (os-platform) (catch _ 'linux)) 'macos) ".dylib" ".so"))
+(define nat-link-flag (if (eq? (try (os-platform) (catch _ 'linux)) 'macos) "-dynamiclib -undefined dynamic_lookup" "-shared"))
+(write-file (%path-join mono-repo "packages/natpkg/package.scm")
+  (format
+    "((name . \"natpkg\")\n (version . \"0.1.0\")\n (description . \"Out-of-tree C++ native extension test\")\n (entry . \"init.scm\")\n (build . \"test -n \\\"$LITORCH_ROOT\\\" && test -d \\\"$LITORCH_INCLUDE_DIR\\\" && test -d \\\"$LITORCH_SRC_DIR\\\" && test -n \\\"$LITORCH_CXX_STD\\\" && mkdir -p build && c++ -std=$LITORCH_CXX_STD -O2 -fPIC ~a -I\\\"$LITORCH_INCLUDE_DIR\\\" -I\\\"$LITORCH_SRC_DIR\\\" natpkg.cpp -o build/libnatpkg~a\"))\n"
+    nat-link-flag nat-ext))
+(write-file (%path-join mono-repo "packages/natpkg/natpkg.cpp")
+  "#include \"litorch_ffi_core.hpp\"\nLITORCH_INIT_FN {\n    litorch::ffi::register_fn(env, \"nat-mul-add\", [](int64_t a, int64_t b, int64_t c) -> int64_t {\n        return a * b + c;\n    });\n}\n")
+(write-file (%path-join mono-repo "packages/natpkg/init.scm")
+  (format
+    "(define %natpkg-so (%path-join (package-dir \"natpkg\") \"build/libnatpkg~a\"))\n(ffi-load-extension %natpkg-so)\n(export nat-mul-add)\n"
+    nat-ext))
+
+(exec-argv (list "git" "init" "-q") (let ((d (make-dict))) (dict-set! d 'cwd mono-repo) d))
+(exec-argv (list "git" "config" "user.email" "test@litorch") (let ((d (make-dict))) (dict-set! d 'cwd mono-repo) d))
+(exec-argv (list "git" "config" "user.name" "test") (let ((d (make-dict))) (dict-set! d 'cwd mono-repo) d))
+(exec-argv (list "git" "add" ".") (let ((d (make-dict))) (dict-set! d 'cwd mono-repo) d))
+(exec-argv (list "git" "commit" "-q" "-m" "init") (let ((d (make-dict))) (dict-set! d 'cwd mono-repo) d))
+
+;; Install single subpackage via `#subdir`
+(assert-true (equal? (install-package (string-append "file://" mono-repo "#packages/alpha")) "alpha")
+             "install-package with #subdir installs alpha")
+(assert-true (directory? (%path-join *package-dir* "alpha")) "alpha installed from #subdir")
+(assert-true (equal? (canonical-path (package-dir "alpha"))
+                     (canonical-path (%path-join *package-dir* "alpha")))
+             "(package-dir \"alpha\") resolves installed package directory")
+
+;; Install via remote registry entry with `subdir` and verify `list-packages` `'remote`
+(define saved-registries *package-registries*)
+(define custom-reg-file (%path-join (system-temp-dir) "litorch_pkg_test_registry.scm"))
+(write-file custom-reg-file
+  (format "(((name . \"beta\")\n  (kind . git)\n  (url . ~s)\n  (subdir . \"packages/beta\")\n  (version . \"0.1.0\")\n  (description . \"Remote git registry test package\")))\n"
+          (string-append "file://" mono-repo)))
+(try
+  (begin
+    (set! *package-registries* (cons custom-reg-file *package-registries*))
+    (let* ((lp-rem (list-packages 'quiet? #t))
+           (rems   (cdr (assq 'remote lp-rem))))
+      (assert-true (and (assoc "beta" (map (lambda (e) (cons (cdr (assq 'name e)) e)) rems)) #t)
+                   "list-packages reports remote git registry entries under 'remote"))
+    (assert-true (equal? (install-package "beta") "beta")
+                 "install-package installs remote registry entry with subdir")
+    (import "beta" as 'bt)
+    (assert-true (= (bt.beta-val) 42) "remote subdir package beta imports alpha and computes 42")
+
+    ;; Bundle install via root `package.scm` `(packages . ("packages/alpha" "packages/beta"))`
+    (let ((bundle-res (install-package (string-append "file://" mono-repo) 'upgrade? #t)))
+      (assert-true (equal? bundle-res '("alpha" "beta"))
+                   "bundle repository installs all declared subpackages"))
+
+    ;; Out-of-tree C++ native extension build & load via `#subdir`
+    (assert-true (equal? (install-package (string-append "file://" mono-repo "#packages/natpkg")) "natpkg")
+                 "out-of-tree native C++ package builds and installs via #subdir")
+    (import "natpkg" as 'np)
+    (assert-true (= (np.nat-mul-add 6 7 3) 45)
+                 "out-of-tree C++ native extension executes compiled C++ function"))
+  (catch err
+    (set! *package-registries* saved-registries)
+    (remove-path! custom-reg-file)
+    (remove-path! mono-repo)
+    (error err)))
+(set! *package-registries* saved-registries)
+(remove-path! custom-reg-file)
+
+;; 5h. Test `list-packages`, migrated bundled packages & `uninstall-package`
 (define lp (list-packages 'quiet? #t))
-(assert-true (>= (length (cdr (assq 'installed lp))) 3) "list-packages tracks installed packages")
+(assert-true (>= (length (cdr (assq 'installed lp))) 6) "list-packages tracks installed packages")
 (assert-true (>= (length (cdr (assq 'bundled lp))) 25) "list-packages lists migrated bundled packages")
 (assert-true (string? (resolve-package-path "gui")) "resolves migrated package gui")
 (assert-true (string? (resolve-package-path "sym")) "resolves migrated package sym")
@@ -141,14 +225,23 @@
 (assert-true (string? (resolve-package-path "ide")) "resolves migrated package ide")
 (import "sym" as 'S)
 (assert-true (equal? (S.sym-diff '(+ (* x x) (* 3 x)) 'x) '(+ (* 2 x) 3)) "namespaced import of migrated package sym works")
+(uninstall-package "natpkg")
+(uninstall-package "beta")
+(uninstall-package "alpha")
 (uninstall-package "geomkit")
 (uninstall-package "vecmath")
 (uninstall-package "greeter")
 (uninstall-package "litorch_pkg_test_calc")
-(shell-exec (format "rm -rf ~a ~a ~a ~a ~a" tmp-root dev-dir tar-file single-scm git-pkg))
+(remove-path! tmp-root)
+(remove-path! dev-dir)
+(remove-path! tar-file)
+(remove-path! single-scm)
+(remove-path! git-pkg)
+(remove-path! mono-repo)
 
 ;; 6. Verify legacy global `(import "nnlib")` still works 100% backwards-compatibly!
 (import "nnlib")
 (assert-true (class? Linear) "legacy `(import \"nnlib\")` still exposes Linear globally")
 
 (println "PASS: test_pkg.scm")
+

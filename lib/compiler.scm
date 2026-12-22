@@ -33,7 +33,7 @@
        (let ((repo-cache (%path-join *litorch-root* "build/native_cache")))
          (if (mkdir-p repo-cache)
              repo-cache
-             (%path-join (or (getenv "HOME") "/tmp") ".litorch/native_cache")))))))
+             (%path-join (or (getenv "HOME") (system-temp-dir)) ".litorch/native_cache")))))))
 
 (define *native-cache-dir* (%litorch-default-native-cache))
 (define *native-sources* (make-dict))
@@ -444,6 +444,57 @@
             ((file-exists? (car xs)) (car xs))
             (else (loop (cdr xs)))))))
 
+(define (%native-compile-argv src-inc hdr-inc cpp-path so-path . rest)
+  (let* ((omp?        (and (pair? rest) (car rest)))
+         (needs-torch (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+         (plat        (try (os-platform) (catch _ 'linux)))
+         (macos?      (eq? plat 'macos))
+         (windows?    (eq? plat 'windows))
+         (cxx-std     (try (torch-cxx-std) (catch _ "c++17")))
+         (tp          (if needs-torch (torch-prefix) "")))
+    (cond
+      (windows?
+       (let* ((core-lib  (%win-find-import-lib "litorch_core.lib"))
+              (torch-lib (if needs-torch (%win-find-import-lib "litorch_torch.lib") "")))
+         (append
+           (list "cl" "/nologo" (string-append "/std:" cxx-std)
+                 "/O2" "/EHsc" "/MD" "/utf-8" "/DNOMINMAX" "/D_CRT_SECURE_NO_WARNINGS" "/LD")
+           (if omp? (list "/openmp") '())
+           (list (string-append "/I" src-inc) (string-append "/I" hdr-inc))
+           (if needs-torch
+               (list (string-append "/I" tp "/include")
+                     (string-append "/I" tp "/include/torch/csrc/api/include"))
+               '())
+           (list cpp-path (string-append "/Fe:" so-path) "/link")
+           (if (> (string-length core-lib) 0) (list core-lib) '())
+           (if needs-torch
+               (append (list (string-append "/LIBPATH:" tp "/lib")
+                             "torch.lib" "torch_cpu.lib" "c10.lib")
+                       (if (> (string-length torch-lib) 0) (list torch-lib) '()))
+               '()))))
+      (macos?
+       (append
+         (list "clang++" (string-append "-std=" cxx-std) "-O3" "-fPIC" "-shared"
+               "-undefined" "dynamic_lookup"
+               (string-append "-I" src-inc) (string-append "-I" hdr-inc) cpp-path)
+         (if needs-torch
+             (list "-isystem" (string-append tp "/include")
+                   "-isystem" (string-append tp "/include/torch/csrc/api/include"))
+             '())
+         (list "-o" so-path)))
+      (else
+       (let ((abi (try (torch-cxx11-abi) (catch _ 1))))
+         (append
+           (list "g++" (string-append "-std=" cxx-std) "-O3" "-march=native" "-fPIC" "-shared"
+                 (format "-D_GLIBCXX_USE_CXX11_ABI=~a" abi))
+           (if omp? (list "-fopenmp") '())
+           (list (string-append "-I" src-inc) (string-append "-I" hdr-inc) cpp-path)
+           (if needs-torch
+               (list "-isystem" (string-append tp "/include")
+                     "-isystem" (string-append tp "/include/torch/csrc/api/include"))
+               '())
+           (list "-o" so-path)))))))
+
 (define (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path . rest)
   (let* ((omp?        (and (pair? rest) (car rest)))
          (needs-torch (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
@@ -566,26 +617,19 @@
                 (dict-set! *native-sources* (car p) cpp-src))
               parsed)
 
-    ;; Compile with g++ only on cache miss!
+    ;; Compile with C++ compiler directly via argv only on cache miss!
     (unless (file-exists? so-path)
       (write-file cpp-path cpp-src)
-      (let* ((tp (torch-prefix))
-             ;; The host `litorch` binary already loads libtorch/libc10 (+ XPU if enabled)
-             ;; in the global ELF scope, so plugins only need the include paths.
-             (torch-flags (if needs-torch
-                              (format "-isystem ~a/include -isystem ~a/include/torch/csrc/api/include"
-                                      tp tp)
-                              ""))
-             (src-inc (%path-join *litorch-root* "src"))
+      (let* ((src-inc (%path-join *litorch-root* "src"))
              (hdr-inc (%path-join *litorch-root* "include"))
-             (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path needs-omp needs-torch))
-             (res (shell-exec cmd))
+             (argv (%native-compile-argv src-inc hdr-inc cpp-path so-path needs-omp needs-torch))
+             (res  (exec-argv argv))
              (code (car res))
              (out  (cadr res)))
         (when *native-verbose*
           (println "[define-native] compiled:" so-path))
         (unless (= code 0)
-          (error (format "define-native: g++ compilation failed:\n~a\n--- Generated C++ ---\n~a"
+          (error (format "define-native: native compilation failed:\n~a\n--- Generated C++ ---\n~a"
                          out cpp-src)))))
 
     ;; Hot-load into running LiTorch interpreter!
@@ -785,19 +829,16 @@
 
         (unless (file-exists? so-path)
           (write-file cpp-path cpp-src)
-          (let* ((tp (torch-prefix))
-                 (torch-flags (format "-isystem ~a/include -isystem ~a/include/torch/csrc/api/include"
-                                      tp tp))
-                 (src-inc (%path-join *litorch-root* "src"))
+          (let* ((src-inc (%path-join *litorch-root* "src"))
                  (hdr-inc (%path-join *litorch-root* "include"))
-                 (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path needs-omp #t))
-                 (res (shell-exec cmd))
+                 (argv (%native-compile-argv src-inc hdr-inc cpp-path so-path needs-omp #t))
+                 (res  (exec-argv argv))
                  (code (car res))
                  (out  (cadr res)))
             (when *native-verbose*
               (println "[define-native-autograd] compiled:" so-path))
             (unless (= code 0)
-              (error (format "define-native-autograd: g++ compilation failed:\n~a\n--- Generated C++ ---\n~a"
+              (error (format "define-native-autograd: native compilation failed:\n~a\n--- Generated C++ ---\n~a"
                              out cpp-src)))))
 
         (torch-load!)
