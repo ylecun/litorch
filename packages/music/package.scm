@@ -4,4 +4,12 @@
  (author . "LiTorch")
  (entry . "init.scm")
  (dependencies . ())
- (native-so . "build/liblitorch_music.so"))
+ (native-so . "build/liblitorch_music.so")
+ (system-deps . (
+   ((name . "ALSA sound & MIDI headers (libasound2)")
+    (os . (linux))
+    (pkg-config . "alsa")
+    (header . "alsa/asoundlib.h")
+    (apt . ("libasound2-dev"))
+    (dnf . ("alsa-lib-devel"))
+    (pacman . ("alsa-lib"))))))

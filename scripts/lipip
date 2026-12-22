@@ -2,7 +2,8 @@
 # lipip — Standalone pip-like Package Manager CLI for LiTorch
 #
 # Usage:
-#   lipip install <pkg|url|gh:user/repo|path> [--upgrade|-U] [-e|--editable] [--no-deps]
+#   lipip install <pkg|url|gh:user/repo|path> [--upgrade|-U] [-e|--editable] [--no-deps] [--sys-deps] [-y|--yes]
+#   lipip sysdeps <pkg|path> [--install] [--dry-run] [-y|--yes] [--manager apt|brew|dnf|pacman|conda|pip]
 #   lipip uninstall <pkg>
 #   lipip list
 #   lipip show <pkg>

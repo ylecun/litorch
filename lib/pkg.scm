@@ -50,6 +50,12 @@
         '()))
   "Optional list of remote registry URLs or local `.scm` registry files searched by `install-package`.")
 
+(define *lipip-sys-pkg-manager* #f
+  "Optional override for the host system package manager used by `install-system-deps!` (`'apt`, `'brew`, `'dnf`, `'pacman`, `'conda`, `'pip`, or `#f` for auto-detect).")
+
+(define *lipip-auto-install-sys-deps* #f
+  "When `#t`, `install-package` automatically installs missing `system-deps` without requiring `'sys-deps 'install` / `--sys-deps`.")
+
 (define *loaded-modules* (make-dict)
   "Module cache mapping canonical file path -> live Module object (like Python `sys.modules`).")
 
@@ -572,6 +578,414 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
     (dict-set! opts 'env (%pkg-build-env))
     (%pkg-exec-argv-checked! argv ctx opts)))
 
+;; ==================== System Dependencies (pkg-config / headers / OS pkg manager) ====================
+
+(define (%pkg-split-char s ch)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (st 0) (acc '()))
+      (cond ((>= i n)
+             (reverse (if (< st i) (cons (substring s st i) acc) acc)))
+            ((eq? (string-ref s i) ch)
+             (loop (+ i 1) (+ i 1) (if (< st i) (cons (substring s st i) acc) acc)))
+            (else (loop (+ i 1) st acc))))))
+
+(define (%pkg-trim s)
+  (let* ((n (string-length s))
+         (ws? (lambda (c) (or (eq? c #\space) (eq? c #\tab) (eq? c #\newline) (eq? c #\return))))
+         (i (let loop ((k 0))
+              (if (and (< k n) (ws? (string-ref s k))) (loop (+ k 1)) k)))
+         (j (let loop ((k n))
+              (if (and (> k i) (ws? (string-ref s (- k 1)))) (loop (- k 1)) k))))
+    (substring s i j)))
+
+(define (%pkg-find-exe name)
+  "Search PATH for executable `name` (without invoking a shell); returns full path or `#f`."
+  (let* ((plat (try (os-platform) (catch _ 'linux)))
+         (win? (eq? plat 'windows))
+         (sep  (if win? #\; #\:))
+         (path-env (or (getenv "PATH") "")))
+    (let loop ((dirs (%pkg-split-char path-env sep)))
+      (if (null? dirs)
+          #f
+          (let* ((d (car dirs))
+                 (p (%path-join d name))
+                 (p-exe (if win? (string-append p ".exe") #f)))
+            (cond ((regular-file? p) p)
+                  ((and p-exe (regular-file? p-exe)) p-exe)
+                  (else (loop (cdr dirs)))))))))
+
+(define (%pkg-is-root?)
+  (let ((plat (try (os-platform) (catch _ 'linux))))
+    (if (eq? plat 'windows)
+        #f
+        (try
+          (let ((r (exec-argv (list "id" "-u"))))
+            (and (= (car r) 0) (string=? (%pkg-trim (cadr r)) "0")))
+          (catch _ #f)))))
+
+(define (%pkg-manager-available? mgr)
+  (cond
+    ((eq? mgr 'apt)    (and (%pkg-find-exe "apt-get") #t))
+    ((eq? mgr 'brew)   (and (%pkg-find-exe "brew") #t))
+    ((eq? mgr 'dnf)    (and (%pkg-find-exe "dnf") #t))
+    ((eq? mgr 'pacman) (and (%pkg-find-exe "pacman") #t))
+    ((eq? mgr 'conda)  (and (%pkg-find-exe "conda") #t))
+    ((eq? mgr 'pip)    (and (or (%pkg-find-exe "python3") (%pkg-find-exe "pip3") (%pkg-find-exe "pip")) #t))
+    (else #f)))
+
+(define (%pkg-available-sys-managers . rest)
+  (let* ((pref (if (and (pair? rest) (car rest)) (car rest) *lipip-sys-pkg-manager*))
+         (plat (try (os-platform) (catch _ 'linux)))
+         (base (cond
+                 ((eq? plat 'macos)   '(brew conda pip))
+                 ((eq? plat 'windows) '(conda pip))
+                 (else                '(apt dnf pacman brew conda pip))))
+         (avail (filter %pkg-manager-available? base)))
+    (if pref
+        (cons pref (filter (lambda (m) (not (eq? m pref))) avail))
+        avail)))
+
+(define (%pkg-detect-sys-manager . rest)
+  (let ((ms (apply %pkg-available-sys-managers rest)))
+    (if (null? ms) #f (car ms))))
+
+(define (%pkg-as-str-list v)
+  (cond
+    ((not v) '())
+    ((string? v) (if (> (string-length v) 0) (list v) '()))
+    ((symbol? v) (list (symbol->string v)))
+    ((list? v)
+     (filter (lambda (x) (> (string-length x) 0))
+             (map (lambda (x) (if (symbol? x) (symbol->string x) (if (string? x) x ""))) v)))
+    (else '())))
+
+(define (%pkg-include-search-dirs)
+  (let* ((repo   (%pkg-repo-root))
+         (sys-p  (or (getenv "LITORCH_SYS_PREFIX") (getenv "SYS_PREFIX")))
+         (conda  (getenv "CONDA_PREFIX"))
+         (opt-subs '("cgal" "faiss" "ffmpeg" "mujoco" "raylib" "opencsg" "openvino"))
+         (opt-dirs (map (lambda (sub) (%path-join (%path-join (%path-join repo ".opt") sub) "include")) opt-subs)))
+    (%dedup-strings
+      (append
+        (if (and sys-p (> (string-length sys-p) 0))
+            (list (%path-join sys-p "include") (%path-join sys-p "include/qt6"))
+            '())
+        (if (and conda (> (string-length conda) 0))
+            (list (%path-join conda "include") (%path-join conda "include/qt6"))
+            '())
+        opt-dirs
+        (list "/opt/homebrew/include"
+              "/opt/homebrew/opt/qt@6/include"
+              "/usr/local/opt/qt@6/include"
+              "/usr/local/include"
+              "/usr/include"
+              "/usr/include/x86_64-linux-gnu"
+              "/usr/include/aarch64-linux-gnu"
+              "/usr/include/qt6"
+              "/usr/include/x86_64-linux-gnu/qt6"
+              "/usr/include/aarch64-linux-gnu/qt6")))))
+
+(define (%pkg-sysdep-applies? dep)
+  (let ((os-spec (%pkg-alist-ref dep 'os #f)))
+    (if (not os-spec)
+        #t
+        (let* ((plat (try (os-platform) (catch _ 'linux)))
+               (allowed (if (list? os-spec) os-spec (list os-spec))))
+          (and (memq plat allowed) #t)))))
+
+(define (%pkg-all? pred xs)
+  (let loop ((ls xs))
+    (cond ((null? ls) #t)
+          ((pred (car ls)) (loop (cdr ls)))
+          (else #f))))
+
+(define (%pkg-any? pred xs)
+  (let loop ((ls xs))
+    (cond ((null? ls) #f)
+          ((pred (car ls)) #t)
+          (else (loop (cdr ls))))))
+
+(define (%pkg-pkg-config-ok? names)
+  (and (not (null? names))
+       (%pkg-find-exe "pkg-config")
+       (%pkg-all?
+         (lambda (pc)
+           (try (= (car (exec-argv (list "pkg-config" "--exists" pc))) 0)
+                (catch _ #f)))
+         names)))
+
+(define (%pkg-headers-ok? headers)
+  (and (not (null? headers))
+       (let ((dirs (%pkg-include-search-dirs)))
+         (%pkg-all?
+           (lambda (hdr)
+             (or (regular-file? hdr)
+                 (%pkg-any? (lambda (d) (regular-file? (%path-join d hdr))) dirs)))
+           headers))))
+
+(define (%pkg-cmds-ok? cmds)
+  (and (not (null? cmds))
+       (%pkg-all? (lambda (c) (and (%pkg-find-exe c) #t)) cmds)))
+
+(define (%pkg-files-ok? files)
+  (and (not (null? files))
+       (let ((repo (%pkg-repo-root)))
+         (%pkg-all?
+           (lambda (f)
+             (or (regular-file? f)
+                 (regular-file? (%path-join repo f))))
+           files))))
+
+(define (%pkg-sysdep-satisfied? dep)
+  "Return `#t` if system dependency entry `dep` is satisfied on this host."
+  (let* ((pcs   (%pkg-as-str-list (%pkg-alist-ref dep 'pkg-config #f)))
+         (hdrs  (%pkg-as-str-list (%pkg-alist-ref dep 'header #f)))
+         (cmds  (%pkg-as-str-list (or (%pkg-alist-ref dep 'cmd #f) (%pkg-alist-ref dep 'command #f))))
+         (files (%pkg-as-str-list (or (%pkg-alist-ref dep 'file #f) (%pkg-alist-ref dep 'path #f)))))
+    (or (%pkg-pkg-config-ok? pcs)
+        (%pkg-headers-ok? hdrs)
+        (%pkg-cmds-ok? cmds)
+        (%pkg-files-ok? files))))
+
+(define (%pkg-format-sys-install-argv mgr pkgs)
+  (let* ((clean (%dedup-strings pkgs))
+         (sudo? (and (not (%pkg-is-root?)) (%pkg-find-exe "sudo") #t))
+         (with-sudo (lambda (argv) (if sudo? (cons "sudo" argv) argv))))
+    (cond
+      ((null? clean) #f)
+      ((eq? mgr 'apt)    (with-sudo (append (list "apt-get" "install" "-y") clean)))
+      ((eq? mgr 'brew)   (append (list "brew" "install") clean))
+      ((eq? mgr 'dnf)    (with-sudo (append (list "dnf" "install" "-y") clean)))
+      ((eq? mgr 'pacman) (with-sudo (append (list "pacman" "-S" "--noconfirm" "--needed") clean)))
+      ((eq? mgr 'conda)  (append (list "conda" "install" "-y" "-c" "conda-forge") clean))
+      ((eq? mgr 'pip)    (append (list "python3" "-m" "pip" "install") clean))
+      (else #f))))
+
+(define (%pkg-format-argv argv)
+  (string-join
+    (map (lambda (a)
+           (if (or (%pkg-str-contains? a " ") (%pkg-str-contains? a "\""))
+               (format "~s" a)
+               a))
+         argv)
+    " "))
+
+(define (%pkg-plan-sys-installs missing . rest)
+  "Group `missing` system-deps into `((mgr . argv) ...)` commands plus any `unmapped` entries."
+  (let* ((pref   (if (pair? rest) (car rest) #f))
+         (mgrs   (%pkg-available-sys-managers pref))
+         (groups (make-dict))
+         (order  '())
+         (unmapped '()))
+    (for-each
+      (lambda (dep)
+        (let loop ((ms mgrs))
+          (if (null? ms)
+              (set! unmapped (cons dep unmapped))
+              (let* ((m    (car ms))
+                     (pkgs (%pkg-as-str-list (%pkg-alist-ref dep m #f))))
+                (if (not (null? pkgs))
+                    (let ((prev (dict-ref groups m '())))
+                      (when (null? prev)
+                        (set! order (cons m order)))
+                      (dict-set! groups m (append prev pkgs)))
+                    (loop (cdr ms)))))))
+      missing)
+    (let ((cmds '()))
+      (for-each
+        (lambda (m)
+          (let ((argv (%pkg-format-sys-install-argv m (dict-ref groups m '()))))
+            (when argv
+              (set! cmds (cons (cons m argv) cmds)))))
+        (reverse order))
+      (list (cons 'install-cmds (reverse cmds))
+            (cons 'unmapped (reverse unmapped))))))
+
+(define (%pkg-merge-sysdeps a b)
+  (let ((seen '()) (out '()))
+    (for-each
+      (lambda (dep)
+        (when (list? dep)
+          (let ((nm (%pkg-alist-ref dep 'name (format "~a" dep))))
+            (unless (member nm seen)
+              (set! seen (cons nm seen))
+              (set! out (cons dep out))))))
+      (append (or a '()) (or b '())))
+    (reverse out)))
+
+(define (%pkg-resolve-sysdeps-target target)
+  "Resolve `target` (manifest alist, directory, or package name/symbol) into `(cons label sysdeps-list)`."
+  (cond
+    ;; Direct manifest alist: ((name . "foo") (system-deps . (...)))
+    ((and (list? target) (not (null? target)) (pair? (car target)))
+     (cons (%pkg-alist-ref target 'name "<package>")
+           (or (%pkg-alist-ref target 'system-deps #f) '())))
+    ;; String or symbol: directory path or package name
+    ((or (string? target) (symbol? target))
+     (let ((s (if (symbol? target) (symbol->string target) target)))
+       (if (directory? s)
+           (let ((mf (%pkg-read-manifest s)))
+             (cons (or (and mf (%pkg-alist-ref mf 'name #f)) (%pkg-basename s))
+                   (or (and mf (%pkg-alist-ref mf 'system-deps #f)) '())))
+           (let* ((reg     (%pkg-registry-find s))
+                  (reg-sd  (and reg (%pkg-alist-ref reg 'system-deps #f)))
+                  (pdir    (or (package-dir s)
+                               (and reg (%pkg-alist-ref reg 'path #f)
+                                    (%path-join (%pkg-repo-root) (%pkg-alist-ref reg 'path "")))))
+                  (mf      (and pdir (directory? pdir) (%pkg-read-manifest pdir)))
+                  (mf-sd   (and mf (%pkg-alist-ref mf 'system-deps #f))))
+             (unless (or reg mf)
+               (error (format "check-system-deps: unknown package or directory ~s" s)))
+             (cons s (%pkg-merge-sysdeps reg-sd mf-sd))))))
+    (else
+     (error "check-system-deps: expected package name, directory, or manifest alist:" target))))
+
+(define (%pkg-native-so-exists? repo so-rel)
+  (and so-rel
+       (let ((p (%path-join repo so-rel))
+             (plat (try (os-platform) (catch _ 'linux))))
+         (or (regular-file? p)
+             (and (eq? plat 'macos) (%path-ends-with? p ".so")
+                  (let ((base (substring p 0 (- (string-length p) 3))))
+                    (or (regular-file? (string-append base ".dylib"))
+                        (regular-file? (string-append base "_macos.so")))))))))
+
+(define (check-system-deps target . opts)
+  "Check external C/C++/system library prerequisites (`system-deps`) for `target`
+(a package name, directory path, or `package.scm` manifest alist).
+Options: `'quiet? #f`, `'manager #f` (e.g. `'apt`, `'brew`, `'dnf`, `'pacman`, `'conda`, `'pip`).
+Returns an alist with `'name`, `'present`, `'missing`, `'manager`, `'install-cmd`, `'install-cmds`, `'unmapped`, and `'ok?`."
+  (let* ((cfg     (%pkg-parse-opts opts '((quiet? . #f) (manager . #f))))
+         (quiet?  (dict-ref cfg 'quiet? #f))
+         (pref    (dict-ref cfg 'manager #f))
+         (res-tgt (%pkg-resolve-sysdeps-target target))
+         (label   (car res-tgt))
+         (all-sd  (filter %pkg-sysdep-applies? (cdr res-tgt)))
+         (present '())
+         (missing '()))
+    (for-each
+      (lambda (dep)
+        (if (%pkg-sysdep-satisfied? dep)
+            (set! present (cons dep present))
+            (set! missing (cons dep missing))))
+      all-sd)
+    (set! present (reverse present))
+    (set! missing (reverse missing))
+    (let* ((plan     (%pkg-plan-sys-installs missing pref))
+           (cmds     (%pkg-alist-ref plan 'install-cmds '()))
+           (unmapped (%pkg-alist-ref plan 'unmapped '()))
+           (primary  (if (pair? cmds) (cdar cmds) #f))
+           (mgr      (if (pair? cmds) (caar cmds) (%pkg-detect-sys-manager pref)))
+           (ok?      (null? missing)))
+      (unless quiet?
+        (if (null? all-sd)
+            (println (format "[lipip] '~a' declares no external system dependencies." label))
+            (begin
+              (println (format "[lipip] System dependencies for '~a':" label))
+              (for-each
+                (lambda (d)
+                  (println (format "  [ok]      ~a" (%pkg-alist-ref d 'name "<unnamed>"))))
+                present)
+              (for-each
+                (lambda (d)
+                  (println (format "  [missing] ~a" (%pkg-alist-ref d 'name "<unnamed>"))))
+                missing)
+              (unless ok?
+                (when (pair? cmds)
+                  (println "  Suggested install command(s):")
+                  (for-each
+                    (lambda (mc)
+                      (println (format "    ~a" (%pkg-format-argv (cdr mc)))))
+                    cmds))
+                (for-each
+                  (lambda (d)
+                    (let ((note (%pkg-alist-ref d 'notes #f)))
+                      (println (format "  Manual install needed for '~a'~a"
+                                       (%pkg-alist-ref d 'name "<unnamed>")
+                                       (if note (string-append ": " note) "")))))
+                  unmapped)))))
+      (list (cons 'name label)
+            (cons 'present present)
+            (cons 'missing missing)
+            (cons 'manager mgr)
+            (cons 'install-cmd primary)
+            (cons 'install-cmds cmds)
+            (cons 'unmapped unmapped)
+            (cons 'ok? ok?)))))
+
+(define (install-system-deps! target . opts)
+  "Check and (with opt-in or confirmation) install missing external system dependencies for `target`
+using the host package manager (`apt-get`, `brew`, `dnf`, `pacman`, `conda`, or `pip`).
+Options: `'yes? #f`, `'dry-run? #f`, `'manager #f`, `'quiet? #f`."
+  (let* ((cfg      (%pkg-parse-opts opts '((yes? . #f) (dry-run? . #f) (manager . #f) (quiet? . #f))))
+         (yes?     (or (dict-ref cfg 'yes? #f) *lipip-auto-install-sys-deps*))
+         (dry-run? (dict-ref cfg 'dry-run? #f))
+         (pref     (dict-ref cfg 'manager #f))
+         (quiet?   (dict-ref cfg 'quiet? #f))
+         (report   (check-system-deps target 'quiet? quiet? 'manager pref))
+         (label    (%pkg-alist-ref report 'name "<package>"))
+         (missing  (%pkg-alist-ref report 'missing '()))
+         (cmds     (%pkg-alist-ref report 'install-cmds '()))
+         (unmapped (%pkg-alist-ref report 'unmapped '())))
+    (cond
+      ((null? missing)
+       (unless quiet?
+         (println (format "[lipip] All system dependencies for '~a' are already satisfied." label)))
+       #t)
+      (dry-run?
+       (map cdr cmds))
+      ((null? cmds)
+       (error (format "install-system-deps!: cannot auto-install missing system dependencies for '~a' (no supported package manager mapping found on this host)." label)))
+      (else
+       (let ((proceed?
+              (if yes?
+                  #t
+                  (let ((ans (read-line (format "[lipip] Install missing system dependencies for '~a' now? [y/N] " label))))
+                    (and (string? ans)
+                         (let ((lo (%pkg-tolower (%pkg-trim ans))))
+                           (or (string=? lo "y") (string=? lo "yes"))))))))
+         (if (not proceed?)
+             (begin
+               (println "[lipip] Skipping system dependency installation. Install them manually with the command(s) above.")
+               #f)
+             (begin
+               (for-each
+                 (lambda (mc)
+                   (let ((argv (cdr mc)))
+                     (println (format "[lipip] Running: ~a" (%pkg-format-argv argv)))
+                     (%pkg-exec-argv-checked! argv (format "install-system-deps! (~a)" label))))
+                 cmds)
+               (unless (null? unmapped)
+                 (println (format "[lipip] Warning: some dependencies for '~a' require manual installation." label)))
+               (let ((after (check-system-deps target 'quiet? #t 'manager pref)))
+                 (%pkg-alist-ref after 'ok? #f)))))))))
+
+(define (%pkg-normalize-sysdeps-mode v)
+  (cond
+    ((or (eq? v 'install) (eq? v #t)) 'install)
+    ((or (eq? v 'skip) (eq? v #f))    'skip)
+    (else                             'check)))
+
+(define (%pkg-ensure-sysdeps! label target sys-deps-mode yes? required?)
+  "Check or install `system-deps` for `target` according to `sys-deps-mode` (`'check`, `'install`, `'skip`)."
+  (let ((mode (if (and (eq? sys-deps-mode 'check) *lipip-auto-install-sys-deps*)
+                  'install
+                  sys-deps-mode)))
+    (unless (eq? mode 'skip)
+      (let* ((rep     (check-system-deps target 'quiet? #t))
+             (missing (%pkg-alist-ref rep 'missing '())))
+        (unless (null? missing)
+          (cond
+            ((eq? mode 'install)
+             (let ((ok? (install-system-deps! target 'yes? yes?)))
+               (when (and required? (not ok?))
+                 (error (format "install-package: missing required system dependencies for '~a'." label)))))
+            (else
+             (check-system-deps target 'quiet? #f)
+             (println (format "  Tip: re-run with `./lipip install ~a --sys-deps` (or `(install-package ~s 'sys-deps 'install)`) to install automatically." label label))
+             (when required?
+               (error (format "install-package: missing required system dependencies for '~a' (pass --sys-deps to install automatically, or --no-sys-deps to bypass)." label))))))))))
+
 (define (%pkg-write-default-manifest! dir name source)
   (let ((mf (%path-join dir "package.scm")))
     (unless (regular-file? mf)
@@ -599,7 +1013,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
         (%path-join stage-dir (car lines))
         stage-dir)))
 
-(define (%pkg-finalize-dir! src-dir pkg-name source-str dest-root editable? upgrade? no-deps? visited)
+(define (%pkg-finalize-dir! src-dir pkg-name source-str dest-root editable? upgrade? no-deps? visited sys-deps-mode yes?)
   (mkdir-p dest-root)
   (let* ((mf       (%pkg-read-manifest src-dir))
          (bundle   (and mf (%pkg-alist-ref mf 'packages #f))))
@@ -616,7 +1030,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
                 (set! installed
                   (cons (%pkg-finalize-dir! sub-dir sub-nm
                                             (string-append source-str "#" sub-str)
-                                            dest-root editable? upgrade? no-deps? visited)
+                                            dest-root editable? upgrade? no-deps? visited sys-deps-mode yes?)
                         installed))))
             bundle)
           (reverse installed))
@@ -625,7 +1039,10 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
                (desc     (or (and mf (%pkg-alist-ref mf 'description #f)) ""))
                (entry    (or (and mf (%pkg-alist-ref mf 'entry #f)) "init.scm"))
                (deps     (or (and mf (%pkg-alist-ref mf 'dependencies #f)) '()))
+               (sys-deps (and mf (%pkg-alist-ref mf 'system-deps #f)))
                (build    (and mf (%pkg-alist-ref mf 'build #f)))
+               (has-build? (and build (or (and (string? build) (> (string-length build) 0))
+                                          (and (list? build) (not (null? build))))))
                (dst      (%path-join dest-root final-nm)))
           (when (or (directory? dst) (file-exists? dst))
             (if upgrade?
@@ -635,6 +1052,8 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
                                    final-nm ver dst))
                   (set! dst #f))))
           (when dst
+            (when (and sys-deps (not (null? sys-deps)))
+              (%pkg-ensure-sysdeps! final-nm mf sys-deps-mode yes? has-build?))
             (if editable?
                 (let ((abs-src (canonical-path src-dir)))
                   (%pkg-exec-argv-checked! (list "ln" "-s" abs-src dst)
@@ -643,8 +1062,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
                   (%pkg-exec-argv-checked! (list "cp" "-r" src-dir dst)
                                            "install-package (copy)")
                   (%pkg-write-default-manifest! dst final-nm source-str)))
-            (when (and build (or (and (string? build) (> (string-length build) 0))
-                                 (and (list? build) (not (null? build)))))
+            (when has-build?
               (println (format "[lipip] Running build step for '~a': ~a" final-nm build))
               (%pkg-run-build-step! dst build (format "install-package build (~a)" final-nm)))
             (%pkg-db-put! (list (cons 'name final-nm)
@@ -667,7 +1085,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
                                      (not (%pkg-is-local-path? dep-str))
                                      (directory? dep-dst)))
                       (println (format "[lipip] Resolving dependency '~a' for '~a' ..." dep-str final-nm))
-                      (%pkg-install-impl dep-str dest-root #f #f #f (cons final-nm visited)))))
+                      (%pkg-install-impl dep-str dest-root #f #f #f (cons final-nm visited) sys-deps-mode yes?))))
                 deps)))
           final-nm))))
 
@@ -679,7 +1097,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
         sub)
       root-dir))
 
-(define (%pkg-install-impl spec dest-root upgrade? editable? no-deps? visited)
+(define (%pkg-install-impl spec dest-root upgrade? editable? no-deps? visited sys-deps-mode yes?)
   (let ((s (if (symbol? spec) (symbol->string spec) spec)))
     (cond
       ;; 1. Local file, archive, or directory
@@ -687,12 +1105,12 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
        (cond
          ((directory? s)
           (let ((nm (%pkg-strip-ext (%pkg-basename (canonical-path s)))))
-            (%pkg-finalize-dir! s nm s dest-root editable? upgrade? no-deps? visited)))
+            (%pkg-finalize-dir! s nm s dest-root editable? upgrade? no-deps? visited sys-deps-mode yes?)))
          ((%pkg-is-archive? s)
           (let* ((stage (%path-join (system-temp-dir) (format "lipip_stage_~a" (hash-string (format "~a_~a" s (time-ms))))))
                  (unpacked (%pkg-extract-archive! s stage))
                  (nm (%pkg-strip-ext (%pkg-basename s)))
-                 (res (%pkg-finalize-dir! unpacked nm s dest-root #f upgrade? no-deps? visited)))
+                 (res (%pkg-finalize-dir! unpacked nm s dest-root #f upgrade? no-deps? visited sys-deps-mode yes?)))
             (remove-path! stage)
             res))
          ((%path-ends-with? s ".scm")
@@ -702,7 +1120,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
             (%pkg-exec-argv-checked! (list "cp" s (%path-join stage "init.scm"))
                                      "install-package (copy .scm)")
             (%pkg-write-default-manifest! stage nm s)
-            (let ((res (%pkg-finalize-dir! stage nm s dest-root #f upgrade? no-deps? visited)))
+            (let ((res (%pkg-finalize-dir! stage nm s dest-root #f upgrade? no-deps? visited sys-deps-mode yes?)))
               (remove-path! stage)
               res)))
          (else
@@ -728,7 +1146,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
                                                 "install-package (curl)")
                        (let* ((unpacked (%pkg-extract-archive! arch (%path-join stage "out")))
                               (target   (%pkg-select-subdir unpacked subdir norm-url)))
-                         (%pkg-finalize-dir! target nm s dest-root #f upgrade? no-deps? visited))))
+                         (%pkg-finalize-dir! target nm s dest-root #f upgrade? no-deps? visited sys-deps-mode yes?))))
                     ;; Single remote `.scm` file
                     ((%path-ends-with? norm-url ".scm")
                      (let* ((nm (%pkg-strip-ext (%pkg-basename norm-url)))
@@ -738,7 +1156,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
                        (%pkg-exec-argv-checked! (list "curl" "-fSL" "--retry" "3" norm-url "-o" (%path-join pkg-s "init.scm"))
                                                 "install-package (curl)")
                        (%pkg-write-default-manifest! pkg-s nm s)
-                       (%pkg-finalize-dir! pkg-s nm s dest-root #f upgrade? no-deps? visited)))
+                       (%pkg-finalize-dir! pkg-s nm s dest-root #f upgrade? no-deps? visited sys-deps-mode yes?)))
                     ;; Git repository clone (GitHub / GitLab / file://), with optional `@ref` and `#subdir`
                     (else
                      (let* ((nm   (%pkg-strip-ext (%pkg-basename (or subdir norm-url))))
@@ -752,7 +1170,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
                                         (if subdir (format " [#~a]" subdir) "")))
                        (%pkg-exec-argv-checked! argv "install-package (git clone)")
                        (let ((target (%pkg-select-subdir repo subdir norm-url)))
-                         (%pkg-finalize-dir! target nm s dest-root #f upgrade? no-deps? visited)))))
+                         (%pkg-finalize-dir! target nm s dest-root #f upgrade? no-deps? visited sys-deps-mode yes?)))))
                   (catch err
                     (remove-path! stage)
                     (error err)))))
@@ -772,31 +1190,47 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
               (let* ((ver    (%pkg-alist-ref reg 'version "1.0.0"))
                      (so-rel (%pkg-alist-ref reg 'native-so #f))
                      (setup  (%pkg-alist-ref reg 'setup-script #f))
+                     (mk-tgt (%pkg-alist-ref reg 'make-target #f))
                      (repo   (%pkg-repo-root))
-                     (so-p   (and so-rel (%path-join repo so-rel))))
-                (cond
-                  ((and so-p (not (regular-file? so-p)) setup)
-                   (println (format "[lipip] Installing native backend for built-in package '~a' via ~a ..." s setup))
-                   (%pkg-run-build-step! repo (list "bash" setup) (format "install-package (~a)" s))
-                   (println (format "[lipip] Built-in package '~a' (~a) is ready!" s ver)))
-                  ((and upgrade? setup)
-                   (println (format "[lipip] Rebuilding built-in package '~a' via ~a ..." s setup))
-                   (%pkg-run-build-step! repo (list "bash" setup) (format "install-package (~a)" s))
-                   (println (format "[lipip] Built-in package '~a' (~a) updated!" s ver)))
-                  (else
-                   (println (format "[lipip] Built-in package '~a' (~a) is already installed and ready: (import ~s as '~a)"
-                                    s ver s (%pkg-alist-ref reg 'alias s)))))
+                     (has-so? (%pkg-native-so-exists? repo so-rel))
+                     (needs-build? (and (or setup mk-tgt)
+                                        (or (and so-rel (not has-so?)) upgrade?))))
+                (if needs-build?
+                    (begin
+                      ;; When no self-contained setup-script exists, missing system-deps are required before `make`
+                      (%pkg-ensure-sysdeps! s reg sys-deps-mode yes? (not setup))
+                      (if setup
+                          (begin
+                            (println (format "[lipip] ~a native backend for built-in package '~a' via ~a ..."
+                                             (if upgrade? "Rebuilding" "Installing") s setup))
+                            (%pkg-run-build-step! repo (list "bash" setup) (format "install-package (~a)" s)))
+                          (begin
+                            (println (format "[lipip] Building native backend for built-in package '~a' via `make ~a` ..." s mk-tgt))
+                            (%pkg-run-build-step! repo (list "make" mk-tgt) (format "install-package (~a)" s))))
+                      (println (format "[lipip] Built-in package '~a' (~a) is ready!" s ver)))
+                    (println (format "[lipip] Built-in package '~a' (~a) is already installed and ready: (import ~s as '~a)"
+                                     s ver s (%pkg-alist-ref reg 'alias s))))
                 s))
              ((eq? kind 'local)
               (let* ((repo   (%pkg-repo-root))
                      (so-rel (%pkg-alist-ref reg 'native-so #f))
                      (setup  (%pkg-alist-ref reg 'setup-script #f))
-                     (so-p   (and so-rel (%path-join repo so-rel)))
-                     (src    (%path-join repo (%pkg-alist-ref reg 'path ""))))
-                (when (and setup (or (and so-p (not (regular-file? so-p))) upgrade?))
-                  (println (format "[lipip] Running native setup for package '~a' via ~a ..." s setup))
-                  (%pkg-run-build-step! repo (list "bash" setup) (format "install-package (~a)" s)))
-                (%pkg-install-impl src dest-root upgrade? editable? no-deps? visited)))
+                     (mk-tgt (%pkg-alist-ref reg 'make-target #f))
+                     (has-so? (%pkg-native-so-exists? repo so-rel))
+                     (src    (%path-join repo (%pkg-alist-ref reg 'path "")))
+                     (needs-build? (and (or setup mk-tgt)
+                                        (or (and so-rel (not has-so?)) upgrade?))))
+                (when needs-build?
+                  (%pkg-ensure-sysdeps! s s sys-deps-mode yes? (not setup))
+                  (if setup
+                      (begin
+                        (println (format "[lipip] Running native setup for package '~a' via ~a ..." s setup))
+                        (%pkg-run-build-step! repo (list "bash" setup) (format "install-package (~a)" s)))
+                      (begin
+                        (println (format "[lipip] Building native backend for package '~a' via `make ~a` ..." s mk-tgt))
+                        (%pkg-run-build-step! repo (list "make" mk-tgt) (format "install-package (~a)" s)))))
+                (%pkg-install-impl src dest-root upgrade? editable? no-deps? visited
+                                   (if needs-build? 'skip sys-deps-mode) yes?)))
              ((or (eq? kind 'git) (eq? kind 'url))
               (let* ((base-url (%pkg-alist-ref reg 'url ""))
                      (ref      (%pkg-alist-ref reg 'ref #f))
@@ -805,28 +1239,33 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
                                  base-url
                                  (if (and ref (> (string-length ref) 0)) (string-append "@" ref) "")
                                  (if (and subdir (> (string-length subdir) 0)) (string-append "#" subdir) ""))))
-                (%pkg-install-impl spec-url dest-root upgrade? #f no-deps? visited)))
+                (%pkg-install-impl spec-url dest-root upgrade? #f no-deps? visited sys-deps-mode yes?)))
              (else
               (error "install-package: unsupported registry kind:" kind)))))))))
 
 (define (install-package spec . opts)
   "Download and install a LiTorch package into `*package-dir*` (`~/.litorch/packages`).
 `spec` may be:
-  - A package name in the registry (e.g. `\"nnlib\"`, `\"cgal\"`, `\"vecmath\"`)
+  - A package name in the registry (e.g. `\"nnlib\"`, `\"gui\"`, `\"cgal\"`, `\"vecmath\"`)
   - A GitHub shorthand (`\"gh:user/repo\"`, `\"gh:user/repo@v1.0\"`, or `\"gh:user/repo@v1.0#packages/subpkg\"`)
   - A Git URL (`\"https://github.com/user/repo.git\"`, `\"file:///path/to/repo#subdir\"`)
   - A remote or local `.tar.gz`/`.zip` archive or `.scm` file
   - A local package directory (`\"./my-pkg\"`)
-Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`."
+Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`,
+`'sys-deps 'check` (`'check`, `'install`, or `'skip`), `'yes? #f`."
   (let* ((cfg       (%pkg-parse-opts opts (list (cons 'upgrade? #f)
                                                 (cons 'editable? #f)
                                                 (cons 'dest *package-dir*)
-                                                (cons 'no-deps? #f))))
+                                                (cons 'no-deps? #f)
+                                                (cons 'sys-deps 'check)
+                                                (cons 'yes? #f))))
          (dest      (dict-ref cfg 'dest *package-dir*))
          (upgrade?  (dict-ref cfg 'upgrade? #f))
          (editable? (dict-ref cfg 'editable? #f))
-         (no-deps?  (dict-ref cfg 'no-deps? #f)))
-    (%pkg-install-impl spec dest upgrade? editable? no-deps? '())))
+         (no-deps?  (dict-ref cfg 'no-deps? #f))
+         (sys-mode  (%pkg-normalize-sysdeps-mode (dict-ref cfg 'sys-deps 'check)))
+         (yes?      (dict-ref cfg 'yes? #f)))
+    (%pkg-install-impl spec dest upgrade? editable? no-deps? '() sys-mode yes?)))
 
 (define (uninstall-package name)
   "Remove a user-installed package from `*package-dir*` (`~/.litorch/packages`)."
@@ -877,7 +1316,7 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
         (lambda (e)
           (let* ((so-rel (%pkg-alist-ref e 'native-so #f))
                  (status (if so-rel
-                             (if (regular-file? (%path-join (%pkg-repo-root) so-rel))
+                             (if (%pkg-native-so-exists? (%pkg-repo-root) so-rel)
                                  "ready" "needs setup")
                              "ready")))
             (println (format "  ~a (~a) [~a]  — ~a"
@@ -891,7 +1330,7 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
         (lambda (e)
           (let* ((so-rel (%pkg-alist-ref e 'native-so #f))
                  (status (if so-rel
-                             (if (regular-file? (%path-join (%pkg-repo-root) so-rel))
+                             (if (%pkg-native-so-exists? (%pkg-repo-root) so-rel)
                                  "ready" "needs setup")
                              "ready")))
             (println (format "  ~a (~a) [~a]  — ~a"
@@ -938,7 +1377,7 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
     hits))
 
 (define (package-info name)
-  "Display detailed metadata and entry point for an installed or registry package `name`."
+  "Display detailed metadata, native build status, and system dependencies for `name`."
   (let* ((s   (if (symbol? name) (symbol->string name) name))
          (rec (%pkg-db-find s))
          (reg (%pkg-registry-find s))
@@ -957,9 +1396,32 @@ Options: `'upgrade? #f`, `'editable? #f`, `'dest *package-dir*`, `'no-deps? #f`.
       (when (%pkg-alist-ref info 'subdir #f)
         (println (format "Subdir:      ~a" (%pkg-alist-ref info 'subdir ""))))
       (when (%pkg-alist-ref info 'path #f)
-        (println (format "Location:    ~a" (%pkg-alist-ref info 'path "")))))
+        (println (format "Location:    ~a" (%pkg-alist-ref info 'path ""))))
+      (let* ((so-rel (or (%pkg-alist-ref info 'native-so #f)
+                         (and reg (%pkg-alist-ref reg 'native-so #f))))
+             (setup  (or (%pkg-alist-ref info 'setup-script #f)
+                         (and reg (%pkg-alist-ref reg 'setup-script #f))))
+             (mk-tgt (or (%pkg-alist-ref info 'make-target #f)
+                         (and reg (%pkg-alist-ref reg 'make-target #f)))))
+        (when so-rel
+          (println (format "Native lib:  ~a (~a)"
+                           so-rel
+                           (if (%pkg-native-so-exists? (%pkg-repo-root) so-rel) "ready" "not built"))))
+        (when setup
+          (println (format "Setup:       ~a" setup)))
+        (when mk-tgt
+          (println (format "Make target: make ~a" mk-tgt)))))
     (when res
       (println (format "Entry file:  ~a" res)))
+    (let* ((rep (try (check-system-deps s 'quiet? #t) (catch _ #f)))
+           (pres (if rep (%pkg-alist-ref rep 'present '()) '()))
+           (miss (if rep (%pkg-alist-ref rep 'missing '()) '())))
+      (when (or (pair? pres) (pair? miss))
+        (println "System deps:")
+        (for-each (lambda (d) (println (format "  [ok]      ~a" (%pkg-alist-ref d 'name "")))) pres)
+        (for-each (lambda (d) (println (format "  [missing] ~a" (%pkg-alist-ref d 'name "")))) miss)
+        (when (and rep (pair? miss) (%pkg-alist-ref rep 'install-cmd #f))
+          (println (format "  Install:  ~a" (%pkg-format-argv (%pkg-alist-ref rep 'install-cmd #f)))))))
     (or info res)))
 
 (define (create-package! name . opts)

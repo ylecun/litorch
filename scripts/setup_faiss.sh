@@ -11,17 +11,19 @@ cd "$ROOT_DIR"
 
 DEST="$ROOT_DIR/.opt/faiss"
 
-if [ ! -f "$DEST/include/faiss/Index.h" ]; then
+if [ -f "$DEST/include/faiss/Index.h" ]; then
+    echo "=== FAISS already present at $DEST ==="
+elif [ -f "/usr/include/faiss/Index.h" ] || [ -f "/usr/local/include/faiss/Index.h" ] || [ -f "/opt/homebrew/include/faiss/Index.h" ]; then
+    echo "=== Using system-installed FAISS headers ==="
+else
     echo "=== Installing Meta FAISS (libfaiss CPU) into $DEST ==="
     if command -v conda >/dev/null 2>&1; then
         conda create -y -p "$DEST" -c conda-forge --override-channels "libfaiss=*=*_cpu"
     else
-        echo "Error: conda not found. Install libfaiss (e.g. libfaiss-dev) and run: make faiss FAISS_PREFIX=/usr" >&2
+        echo "Error: FAISS headers not found and conda is unavailable. Run './lipip install faiss --sys-deps' or install libfaiss-dev." >&2
         exit 1
     fi
     echo "=== Installed FAISS into $DEST ==="
-else
-    echo "=== FAISS already present at $DEST ==="
 fi
 
 if grep -q "^faiss:" Makefile 2>/dev/null; then

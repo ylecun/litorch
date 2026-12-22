@@ -207,7 +207,41 @@ At runtime, an out-of-tree package can locate its own directory and compiled `.s
 (ffi-load-extension (%path-join (package-dir "my_ext") "build/libmy_ext.so"))
 ```
 
-### 3. Planned Sibling-Repository Split Boundary
+### 3. External System Dependencies (`system-deps`)
+
+Native C/C++ packages can declare external OS library prerequisites in `package.scm` (or `packages/registry.scm`) using `(system-deps . (...))`:
+
+```scheme
+((name . "my_audio_ext")
+ (version . "0.1.0")
+ (entry . "init.scm")
+ (build . "make")
+ (system-deps . (
+   ((name . "ALSA sound headers")
+    (os . (linux))
+    (pkg-config . "alsa")
+    (header . "alsa/asoundlib.h")
+    (apt . ("libasound2-dev"))
+    (dnf . ("alsa-lib-devel"))
+    (pacman . ("alsa-lib"))))))
+```
+
+`lipip` probes each dependency using `pkg-config`, standard include directories (`header`), `PATH` (`cmd`), or file paths (`file`), filtered by optional `(os . (linux macos windows))`:
+
+```bash
+# Inspect missing system libraries and suggested install commands
+./lipip sysdeps gui
+./lipip sysdeps cgal --dry-run
+
+# Install missing OS libraries (apt/brew/dnf/pacman/conda/pip) and build the native backend
+./lipip install gui --sys-deps           # prompts [y/N] before invoking apt/brew/...
+./lipip install music --sys-deps -y      # non-interactive install + `make music`
+./lipip install gl3d --no-sys-deps       # bypass system dependency check
+```
+
+From Scheme, use `(check-system-deps "gui")`, `(install-system-deps! "gui" 'dry-run? #t)`, or `(install-package "gui" 'sys-deps 'install 'yes? #t)`.
+
+### 4. Planned Sibling-Repository Split Boundary
 
 As LiTorch matures, heavy optional domains can be moved cleanly out of the core repository into `lipip`-managed sibling repositories without changing user `import` code:
 
