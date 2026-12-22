@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-cpu:
+    name: Linux CPU (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make libffi-dev libreadline-dev
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CPU PyTorch (LibTorch) & NumPy
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install numpy
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+
+      - name: Build core, LibTorch backend, and extensions
+        run: |
+          make -j$(nproc) USE_XPU=0 USE_CUDA=0 core torch ext data os
+
+      - name: Run CPU CI test suite
+        run: |
+          make USE_XPU=0 USE_CUDA=0 test-ci
+
+      - name: Run PyTorch <-> LiTorch translator roundtrip tests
+        run: |
+          make USE_XPU=0 USE_CUDA=0 test-translate
+
+  macos-cpu:
+    name: macOS (Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew install libffi readline
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install PyTorch (LibTorch) & NumPy
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install numpy torch
+
+      - name: Build core, LibTorch backend, and extensions
+        run: |
+          make -j$(sysctl -n hw.ncpu) core torch ext data os
+
+      - name: Run CPU CI test suite
+        run: |
+          make test-ci

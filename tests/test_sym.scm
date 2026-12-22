@@ -70,5 +70,64 @@
 (chk "sym->native-autograd analytical backward matches PyTorch autograd"
      (< (((tensor-abs (- (ax 'grad) (rx 'grad))) 'max) 'item) 1e-5))
 
+;; 6. Broadcasting & unbroadcast gradient reduction (prevents OOB reads on mismatched shapes!)
+(sym->native-tensor 'sym-bcast-tensor '(+ (* x w) b) '(x w b))
+(let* ((x   (tensor '((1.0 2.0 3.0) (4.0 5.0 6.0))))  ; [2, 3]
+       (w   (tensor '(0.5 -1.0 2.0)))                ; [3]
+       (b   (tensor '((10.0) (20.0))))               ; [2, 1]
+       (out (sym-bcast-tensor x w b))
+       (ref (+ (* x w) b)))
+  (chk "sym->native-tensor broadcasts [2,3], [3], [2,1] -> [2,3]"
+       (equal? (out 'shape) '(2 3)))
+  (chk "sym->native-tensor broadcasted values match PyTorch"
+       (< (((tensor-abs (- out ref)) 'max) 'item) 1e-5)))
+
+(sym->native-autograd 'sym-bcast-ag '(* (sigmoid (+ x b)) s) '(x b s))
+(let* ((x  (tensor '((0.3 -0.7 1.1) (-0.2 0.5 0.9)) 'requires-grad #t))
+       (b  (tensor '(0.1 -0.2 0.3) 'requires-grad #t))
+       (s  (tensor '(2.5) 'requires-grad #t))
+       (y  (sym-bcast-ag x b s))
+       (rx (tensor '((0.3 -0.7 1.1) (-0.2 0.5 0.9)) 'requires-grad #t))
+       (rb (tensor '(0.1 -0.2 0.3) 'requires-grad #t))
+       (rs (tensor '(2.5) 'requires-grad #t))
+       (ry (* (nn-sigmoid (+ rx rb)) rs)))
+  ((tensor-sum (* y y)) 'backward!)
+  ((tensor-sum (* ry ry)) 'backward!)
+  (chk "sym->native-autograd broadcasted forward shape & values"
+       (and (equal? (y 'shape) '(2 3))
+            (< (((tensor-abs (- y ry)) 'max) 'item) 1e-5)))
+  (chk "sym->native-autograd grad_x matches PyTorch"
+       (< (((tensor-abs (- (x 'grad) (rx 'grad))) 'max) 'item) 1e-5))
+  (chk "sym->native-autograd unbroadcasted grad_b shape [3] & values"
+       (and (equal? ((b 'grad) 'shape) '(3))
+            (< (((tensor-abs (- (b 'grad) (rb 'grad))) 'max) 'item) 1e-5)))
+  (chk "sym->native-autograd unbroadcasted grad_s shape [1] & values"
+       (and (equal? ((s 'grad) 'shape) '(1))
+            (< (((tensor-abs (- (s 'grad) (rs 'grad))) 'max) 'item) 1e-5))))
+
+;; 7. float64 precision preservation (no silent float32 truncation!) & non-grad inputs
+(let* ((x64  (tensor '((0.25 -0.5 0.75) (1.25 -1.5 0.125)) 'dtype 'float64 'requires-grad #t))
+       (b64  (tensor '(0.1 -0.2 0.3) 'dtype 'float64)) ;; requires-grad = #f
+       (s64  (tensor '(1.5) 'dtype 'float64 'requires-grad #t))
+       (y64  (sym-bcast-ag x64 b64 s64))
+       (rx64 (tensor '((0.25 -0.5 0.75) (1.25 -1.5 0.125)) 'dtype 'float64 'requires-grad #t))
+       (rb64 (tensor '(0.1 -0.2 0.3) 'dtype 'float64))
+       (rs64 (tensor '(1.5) 'dtype 'float64 'requires-grad #t))
+       (ry64 (* (nn-sigmoid (+ rx64 rb64)) rs64)))
+  ((tensor-sum (* y64 y64)) 'backward!)
+  ((tensor-sum (* ry64 ry64)) 'backward!)
+  (chk "sym->native-autograd preserves float64 dtype"
+       (eq? (y64 'dtype) 'float64))
+  (chk "sym->native-autograd float64 forward precision (< 1e-12)"
+       (< (((tensor-abs (- y64 ry64)) 'max) 'item) 1e-12))
+  (chk "sym->native-autograd float64 backward precision (< 1e-12)"
+       (and (< (((tensor-abs (- (x64 'grad) (rx64 'grad))) 'max) 'item) 1e-12)
+            (< (((tensor-abs (- (s64 'grad) (rs64 'grad))) 'max) 'item) 1e-12))))
+
+;; 8. Incompatible shapes raise a clean error (no OOB memory corruption)
+(chk "sym->native-tensor rejects incompatible shapes cleanly"
+     (try (begin (sym-bcast-tensor (tensor '(1.0 2.0 3.0)) (tensor '(1.0 2.0)) (tensor '(0.0))) #f)
+          (catch _ #t)))
+
 (println (format "test_sym.scm: ~a passed, ~a failed" *p* *f*))
 (when (> *f* 0) (error "test_sym.scm failed"))

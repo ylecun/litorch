@@ -283,11 +283,73 @@
 (protect! '*test-const-val*)
 (assert (try (begin (set! *test-const-val* 0) #f) (catch e #t)) "re-protected symbol blocks mutation again")
 
+;; ==================== VM GlobalCache Shadowing Invalidation ====================
+(define *vm-cache-shadow-var* 'from-root)
+(let ((mod (%make-module "shadow_test" "")))
+  ;; Define a VM-compiled reader inside `mod` that initially resolves `*vm-cache-shadow-var*` from root_env
+  (eval '(define (read-shadowed) *vm-cache-shadow-var*) mod)
+  (assert-equal ((module-ref mod 'read-shadowed)) 'from-root
+                "VM global cache initially resolves binding from parent root env")
+  ;; Now define a local shadowing binding inside `mod` — must invalidate the inline cache!
+  (eval '(define *vm-cache-shadow-var* 'from-module) mod)
+  (assert-equal ((module-ref mod 'read-shadowed)) 'from-module
+                "VM global cache invalidates cleanly when child module shadows parent binding")
+  ;; Mutating the shadowed local binding stays reflected
+  (eval '(set! *vm-cache-shadow-var* 'updated-module) mod)
+  (assert-equal ((module-ref mod 'read-shadowed)) 'updated-module
+                "VM global cache reflects set! on shadowed binding")
+  (assert-equal *vm-cache-shadow-var* 'from-root
+                "root binding remains unchanged"))
+
+;; ==================== Checked int64 Overflow -> Float Promotion (No UB) ====================
+(let* ((i64-max 9223372036854775807)
+       (i64-min (- (- 9223372036854775807) 1))
+       (is-flt?      (lambda (v) (and (real? v) (not (integer? v)))))
+       ;; Compiled VM functions exercising ADD2, SUB2, MUL2, DIV2, NEG1, ADD_IMM, SUB_IMM, ADD_LOCAL_IMM, SUB_LOCAL_IMM, ADD_LOCAL_LOCAL
+       (vm-add2      (lambda (a b) (+ a b)))
+       (vm-sub2      (lambda (a b) (- a b)))
+       (vm-mul2      (lambda (a b) (* a b)))
+       (vm-div2      (lambda (a b) (/ a b)))
+       (vm-neg1      (lambda (a) (- a)))
+       (vm-add-imm   (lambda (a) (+ a 1)))
+       (vm-sub-imm   (lambda (a) (- a 1)))
+       (vm-add-ll    (lambda (a b) (let ((x a) (y b)) (+ x y)))))
+  (assert (and (is-flt? (vm-add2 i64-max 1)) (> (vm-add2 i64-max 1) 9.0e18))
+          "VM ADD2 promotes int64 overflow to positive float")
+  (assert (and (is-flt? (vm-sub2 i64-min 1)) (< (vm-sub2 i64-min 1) -9.0e18))
+          "VM SUB2 promotes int64 underflow to negative float")
+  (assert (and (is-flt? (vm-mul2 10000000000 10000000000)) (> (vm-mul2 10000000000 10000000000) 9.9e19))
+          "VM MUL2 promotes int64 overflow to float")
+  (assert (and (is-flt? (vm-div2 i64-min -1)) (> (vm-div2 i64-min -1) 9.0e18))
+          "VM DIV2 promotes INT64_MIN / -1 to positive float")
+  (assert (and (is-flt? (vm-neg1 i64-min)) (> (vm-neg1 i64-min) 9.0e18))
+          "VM NEG1 promotes -INT64_MIN to positive float")
+  (assert (and (is-flt? (vm-add-imm i64-max)) (> (vm-add-imm i64-max) 9.0e18))
+          "VM ADD_LOCAL_IMM promotes int64 overflow to float")
+  (assert (and (is-flt? (vm-sub-imm i64-min)) (< (vm-sub-imm i64-min) -9.0e18))
+          "VM SUB_LOCAL_IMM promotes int64 underflow to float")
+  (assert (and (is-flt? (vm-add-ll i64-max i64-max)) (> (vm-add-ll i64-max i64-max) 1.8e19))
+          "VM ADD_LOCAL_LOCAL promotes int64 overflow to float")
+  ;; Variadic builtin paths (applied via `apply`)
+  (assert (and (is-flt? (apply + (list i64-max 1 1))) (> (apply + (list i64-max 1 1)) 9.0e18))
+          "builtin + promotes int64 overflow to float")
+  (assert (and (is-flt? (apply * (list 10000000000 10000000000))) (> (apply * (list 10000000000 10000000000)) 9.9e19))
+          "builtin * promotes int64 overflow to float")
+  (assert (and (is-flt? (abs i64-min)) (> (abs i64-min) 9.0e18))
+          "builtin abs promotes INT64_MIN to positive float")
+  (assert (and (is-flt? (quotient i64-min -1)) (> (quotient i64-min -1) 9.0e18))
+          "builtin quotient promotes INT64_MIN / -1 to positive float")
+  (assert-equal (remainder i64-min -1) 0 "builtin remainder INT64_MIN % -1 == 0")
+  (assert-equal (modulo i64-min -1) 0 "builtin modulo INT64_MIN mod -1 == 0"))
+
 ;; Lazy PyTorch loading works seamlessly and keeps tensor protected after loading!
-(let ((t (tensor '(1.0 2.0 3.0))))
-  (assert-equal (t 'shape) '(3) "lazy PyTorch autoload replaces stub cleanly")
-  (assert (protected? 'tensor) "tensor stays protected after PyTorch loads")
-  (assert (try (begin (set! tensor 42) #f) (catch e #t)) "cannot set! tensor after PyTorch loads"))
-(assert (try (begin (eval '(define tensor 42)) #f) (catch e #t)) "cannot redefine tensor at top-level after PyTorch loads")
+(when (or (file-exists? "build/liblitorch_torch.so")
+          (file-exists? "build/liblitorch_torch.dylib")
+          (file-exists? "build/litorch_torch.dll"))
+  (let ((t (tensor '(1.0 2.0 3.0))))
+    (assert-equal (t 'shape) '(3) "lazy PyTorch autoload replaces stub cleanly")
+    (assert (protected? 'tensor) "tensor stays protected after PyTorch loads")
+    (assert (try (begin (set! tensor 42) #f) (catch e #t)) "cannot set! tensor after PyTorch loads"))
+  (assert (try (begin (eval '(define tensor 42)) #f) (catch e #t)) "cannot redefine tensor at top-level after PyTorch loads"))
 
 (println "PASS: test_scheme.scm")

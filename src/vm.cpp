@@ -1752,19 +1752,68 @@ VmState& vm_state() {
     return st;
 }
 
+inline bool checked_add_i64(int64_t a, int64_t b, int64_t& out) {
+#if defined(__GNUC__) || defined(__clang__)
+    return !__builtin_add_overflow(a, b, &out);
+#else
+    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) return false;
+    out = a + b;
+    return true;
+#endif
+}
+
+inline bool checked_sub_i64(int64_t a, int64_t b, int64_t& out) {
+#if defined(__GNUC__) || defined(__clang__)
+    return !__builtin_sub_overflow(a, b, &out);
+#else
+    if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) return false;
+    out = a - b;
+    return true;
+#endif
+}
+
+inline bool checked_mul_i64(int64_t a, int64_t b, int64_t& out) {
+#if defined(__GNUC__) || defined(__clang__)
+    return !__builtin_mul_overflow(a, b, &out);
+#else
+    if (a == 0 || b == 0) {
+        out = 0;
+        return true;
+    }
+    if (a > 0) {
+        if (b > 0) { if (a > INT64_MAX / b) return false; }
+        else       { if (b < INT64_MIN / a) return false; }
+    } else {
+        if (b > 0) { if (a < INT64_MIN / b) return false; }
+        else       { if (a < INT64_MAX / b) return false; }
+    }
+    out = a * b;
+    return true;
+#endif
+}
+
 inline Val vm_resolve_global(GlobalCache& cache, EnvObj* env) {
-    if (cache.cached_env == env && cache.slot_ptr != nullptr) {
+    const uint64_t cur_epoch = EnvObj::global_shape_epoch();
+    if (cache.cached_env == env && cache.slot_ptr != nullptr && cache.shape_epoch == cur_epoch) {
         return *cache.slot_ptr;
     }
     // Walk env chain; cache direct pointer if found cleanly without bound_self shadowing
     EnvObj* cur = env;
+    bool saw_bound_self = false;
     while (cur) {
-        if (cur->bound_self() && cur->bound_self()->has_field(cache.sym)) {
-            return cur->bound_self()->get_field(cache.sym);
+        cur->mark_cached();
+        if (cur->bound_self()) {
+            saw_bound_self = true;
+            if (cur->bound_self()->has_field(cache.sym)) {
+                return cur->bound_self()->get_field(cache.sym);
+            }
         }
         if (Val* slot = cur->find_local_slot(cache.sym)) {
-            cache.cached_env = env;
-            cache.slot_ptr = slot;
+            if (!saw_bound_self) {
+                cache.cached_env = env;
+                cache.slot_ptr = slot;
+                cache.shape_epoch = cur_epoch;
+            }
             return *slot;
         }
         cur = cur->parent();
@@ -1773,12 +1822,6 @@ inline Val vm_resolve_global(GlobalCache& cache, EnvObj* env) {
 }
 
 inline void vm_set_global(GlobalCache& cache, EnvObj* env, const Val& val) {
-    if (cache.cached_env == env && cache.slot_ptr != nullptr &&
-        (!env->parent() && env->prim_epoch() == 0)) {
-        // Keep prim tracking exact by delegating to EnvObj::set only if root tracks prims
-        env->set(cache.sym, val);
-        return;
-    }
     env->set(cache.sym, val);
 }
 
@@ -2045,7 +2088,8 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
 
             VM_CASE(GET_GLOBAL) {
                 auto& cache = proto->global_caches[decode_b(instr)];
-                if (__builtin_expect(cache.cached_env == env && cache.slot_ptr != nullptr, 1)) {
+                if (__builtin_expect(cache.cached_env == env && cache.slot_ptr != nullptr &&
+                                     cache.shape_epoch == EnvObj::global_shape_epoch(), 1)) {
                     stack[sp++] = *cache.slot_ptr;
                     VM_DISPATCH_FAST();
                 }
@@ -2063,7 +2107,8 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 InstanceObj* bself = frame->bound_self.get();
                 if (bself && bself->has_field(cache.sym)) {
                     stack[sp++] = bself->get_field(cache.sym);
-                } else if (cache.cached_env == env && cache.slot_ptr != nullptr) {
+                } else if (cache.cached_env == env && cache.slot_ptr != nullptr &&
+                           cache.shape_epoch == EnvObj::global_shape_epoch()) {
                     stack[sp++] = *cache.slot_ptr;
                 } else {
                     sync_to_vm();
@@ -2370,7 +2415,12 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 Val& b = stack[sp - 1];
                 if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
                     if (__builtin_expect(a.is_int() && b.is_int(), 1)) {
-                        a.assign_int_nonheap(a.as_int() + b.as_int());
+                        int64_t res = 0;
+                        if (__builtin_expect(checked_add_i64(a.as_int(), b.as_int(), res), 1)) {
+                            a.assign_int_nonheap(res);
+                        } else {
+                            a.assign_float_nonheap(static_cast<double>(a.as_int()) + static_cast<double>(b.as_int()));
+                        }
                         --sp;
                         VM_DISPATCH_FAST();
                     }
@@ -2394,7 +2444,12 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 Val& b = stack[sp - 1];
                 if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
                     if (__builtin_expect(a.is_int() && b.is_int(), 1)) {
-                        a.assign_int_nonheap(a.as_int() - b.as_int());
+                        int64_t res = 0;
+                        if (__builtin_expect(checked_sub_i64(a.as_int(), b.as_int(), res), 1)) {
+                            a.assign_int_nonheap(res);
+                        } else {
+                            a.assign_float_nonheap(static_cast<double>(a.as_int()) - static_cast<double>(b.as_int()));
+                        }
                         --sp;
                         VM_DISPATCH_FAST();
                     }
@@ -2418,7 +2473,12 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 Val& b = stack[sp - 1];
                 if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
                     if (__builtin_expect(a.is_int() && b.is_int(), 1)) {
-                        a.assign_int_nonheap(a.as_int() * b.as_int());
+                        int64_t res = 0;
+                        if (__builtin_expect(checked_mul_i64(a.as_int(), b.as_int(), res), 1)) {
+                            a.assign_int_nonheap(res);
+                        } else {
+                            a.assign_float_nonheap(static_cast<double>(a.as_int()) * static_cast<double>(b.as_int()));
+                        }
                         --sp;
                         VM_DISPATCH_FAST();
                     }
@@ -2442,11 +2502,15 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 Val& b = stack[sp - 1];
                 if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
                     if (a.is_int() && b.is_int()) {
-                        if (b.as_int() == 0) { sync_to_vm(); throw LispError("/: division by zero"); }
-                        if (a.as_int() % b.as_int() == 0) {
-                            a.assign_int_nonheap(a.as_int() / b.as_int());
+                        int64_t ia = a.as_int();
+                        int64_t ib = b.as_int();
+                        if (ib == 0) { sync_to_vm(); throw LispError("/: division by zero"); }
+                        if (ia == INT64_MIN && ib == -1) {
+                            a.assign_float_nonheap(-static_cast<double>(ia));
+                        } else if (ia % ib == 0) {
+                            a.assign_int_nonheap(ia / ib);
                         } else {
-                            a.assign_float_nonheap(static_cast<double>(a.as_int()) / static_cast<double>(b.as_int()));
+                            a.assign_float_nonheap(static_cast<double>(ia) / static_cast<double>(ib));
                         }
                         --sp;
                         VM_DISPATCH_FAST();
@@ -2471,7 +2535,15 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
             VM_CASE(NEG1) {
                 Val& a = stack[sp - 1];
                 if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
-                    if (a.is_int()) { a.assign_int_nonheap(-a.as_int()); VM_DISPATCH_FAST(); }
+                    if (a.is_int()) {
+                        int64_t ia = a.as_int();
+                        if (__builtin_expect(ia != INT64_MIN, 1)) {
+                            a.assign_int_nonheap(-ia);
+                        } else {
+                            a.assign_float_nonheap(-static_cast<double>(ia));
+                        }
+                        VM_DISPATCH_FAST();
+                    }
                     if (a.is_float()) { a.assign_float_nonheap(-a.as_float()); VM_DISPATCH_FAST(); }
                 }
                 Val va = std::move(a); a = Val::nil(); --sp;
@@ -2487,7 +2559,12 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 Val& a = stack[sp - 1];
                 if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
                     if (__builtin_expect(a.is_int(), 1)) {
-                        a.assign_int_nonheap(a.as_int() + imm);
+                        int64_t res = 0;
+                        if (__builtin_expect(checked_add_i64(a.as_int(), imm, res), 1)) {
+                            a.assign_int_nonheap(res);
+                        } else {
+                            a.assign_float_nonheap(static_cast<double>(a.as_int()) + static_cast<double>(imm));
+                        }
                         VM_DISPATCH_FAST();
                     }
                     if (a.is_float()) {
@@ -2508,7 +2585,12 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 Val& a = stack[sp - 1];
                 if (__builtin_expect(root_env->prim_epoch() == 0, 1)) {
                     if (__builtin_expect(a.is_int(), 1)) {
-                        a.assign_int_nonheap(a.as_int() - imm);
+                        int64_t res = 0;
+                        if (__builtin_expect(checked_sub_i64(a.as_int(), imm, res), 1)) {
+                            a.assign_int_nonheap(res);
+                        } else {
+                            a.assign_float_nonheap(static_cast<double>(a.as_int()) - static_cast<double>(imm));
+                        }
                         VM_DISPATCH_FAST();
                     }
                     if (a.is_float()) {
@@ -2602,7 +2684,12 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 const Val& a = stack[cur_fp + decode_a(instr)];
                 int16_t imm = decode_s16(instr);
                 if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_int(), 1)) {
-                    stack[sp++].assign_int_nonheap(a.as_int() + imm);
+                    int64_t res = 0;
+                    if (__builtin_expect(checked_add_i64(a.as_int(), imm, res), 1)) {
+                        stack[sp++].assign_int_nonheap(res);
+                    } else {
+                        stack[sp++].assign_float_nonheap(static_cast<double>(a.as_int()) + static_cast<double>(imm));
+                    }
                     VM_DISPATCH_FAST();
                 }
                 if (root_env->prim_epoch() == 0 && a.is_float()) {
@@ -2621,7 +2708,12 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 const Val& a = stack[cur_fp + decode_a(instr)];
                 int16_t imm = decode_s16(instr);
                 if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_int(), 1)) {
-                    stack[sp++].assign_int_nonheap(a.as_int() - imm);
+                    int64_t res = 0;
+                    if (__builtin_expect(checked_sub_i64(a.as_int(), imm, res), 1)) {
+                        stack[sp++].assign_int_nonheap(res);
+                    } else {
+                        stack[sp++].assign_float_nonheap(static_cast<double>(a.as_int()) - static_cast<double>(imm));
+                    }
                     VM_DISPATCH_FAST();
                 }
                 if (root_env->prim_epoch() == 0 && a.is_float()) {
@@ -2678,7 +2770,12 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 const Val& a = stack[cur_fp + decode_a(instr)];
                 const Val& b = stack[cur_fp + decode_b(instr)];
                 if (__builtin_expect(root_env->prim_epoch() == 0 && a.is_int() && b.is_int(), 1)) {
-                    stack[sp++].assign_int_nonheap(a.as_int() + b.as_int());
+                    int64_t res = 0;
+                    if (__builtin_expect(checked_add_i64(a.as_int(), b.as_int(), res), 1)) {
+                        stack[sp++].assign_int_nonheap(res);
+                    } else {
+                        stack[sp++].assign_float_nonheap(static_cast<double>(a.as_int()) + static_cast<double>(b.as_int()));
+                    }
                     VM_DISPATCH_FAST();
                 }
                 if (root_env->prim_epoch() == 0 && a.is_number() && b.is_number()) {

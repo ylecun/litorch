@@ -303,12 +303,18 @@ static bool is_tracked_prim(SymbolObj* sym) {
            sym == s_cons || sym == s_car || sym == s_cdr || sym == s_eqp;
 }
 
+uint64_t EnvObj::g_shape_epoch_ = 1;
+
 EnvObj::EnvObj(Rc<EnvObj> parent, Rc<InstanceObj> bound_self)
     : HeapObject(ValKind::Env),
       parent_(std::move(parent)),
       bound_self_(std::move(bound_self)) {}
 
-EnvObj::~EnvObj() = default;
+EnvObj::~EnvObj() {
+    if (observed_by_cache_) {
+        bump_global_shape_epoch();
+    }
+}
 
 bool EnvObj::is_reserved_syntax_keyword(SymbolObj* sym) {
     static const std::unordered_set<SymbolObj*> kReserved = {
@@ -421,7 +427,15 @@ void EnvObj::define_force(SymbolObj* sym, Val val) {
     if (track_prims_ && is_tracked_prim(sym)) {
         ++prim_epoch_;
     }
-    bindings_[sym] = std::move(val);
+    auto it = bindings_.find(sym);
+    if (it != bindings_.end()) {
+        it->second = std::move(val);
+    } else {
+        bindings_.emplace(sym, std::move(val));
+        if (observed_by_cache_) {
+            bump_global_shape_epoch();
+        }
+    }
 }
 
 void EnvObj::define_force(const std::string& name, Val val) {
@@ -509,6 +523,9 @@ void EnvObj::trace_children(const std::function<void(RcObject*)>& fn) const {
 }
 
 void EnvObj::clear_children() {
+    if (observed_by_cache_) {
+        bump_global_shape_epoch();
+    }
     bindings_.clear();
     bound_self_.reset();
     parent_.reset();

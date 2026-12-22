@@ -413,8 +413,18 @@
       (cons (car forms) (cdr forms))
       (cons "" forms)))
 
+(define (%str-has-substr? hay needle)
+  (let ((nh (string-length hay)) (nn (string-length needle)))
+    (if (> nn nh)
+        #f
+        (let loop ((i 0))
+          (cond ((> (+ i nn) nh) #f)
+                ((string=? (substring hay i (+ i nn)) needle) #t)
+                (else (loop (+ i 1))))))))
+
 (define (%uses-omp? form)
   (cond
+    ((string? form) (%str-has-substr? form "#pragma omp"))
     ((not (pair? form)) #f)
     ((eq? (car form) 'parallel-for) #t)
     (else (or (%uses-omp? (car form)) (%uses-omp? (cdr form))))))
@@ -440,6 +450,7 @@
          (plat        (try (os-platform) (catch _ 'linux)))
          (macos?      (eq? plat 'macos))
          (windows?    (eq? plat 'windows))
+         (cxx-std     (try (torch-cxx-std) (catch _ "c++17")))
          (omp-flags   (if omp?
                           (cond (windows? "/openmp")
                                 (macos?   "")
@@ -458,14 +469,15 @@
                                       tp (if (> (string-length torch-lib) 0) (format "\"~a\"" torch-lib) ""))
                               ""))
               (c-link     (if (> (string-length core-lib) 0) (format "\"~a\"" core-lib) "")))
-         (format "cl /nologo /std:c++17 /O2 /EHsc /MD /utf-8 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /LD ~a /I\"~a\" /I\"~a\" ~a \"~a\" /Fe:\"~a\" /link ~a ~a"
-                 omp-flags src-inc hdr-inc t-inc cpp-path so-path c-link t-link)))
+         (format "cl /nologo /std:~a /O2 /EHsc /MD /utf-8 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /LD ~a /I\"~a\" /I\"~a\" ~a \"~a\" /Fe:\"~a\" /link ~a ~a"
+                 cxx-std omp-flags src-inc hdr-inc t-inc cpp-path so-path c-link t-link)))
       (macos?
-       (format "clang++ -std=c++17 -O3 -fPIC -shared -undefined dynamic_lookup ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
-               omp-flags src-inc hdr-inc cpp-path torch-flags so-path))
+       (format "clang++ -std=~a -O3 -fPIC -shared -undefined dynamic_lookup ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
+               cxx-std omp-flags src-inc hdr-inc cpp-path torch-flags so-path))
       (else
-       (format "g++ -std=c++17 -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=1 ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
-               omp-flags src-inc hdr-inc cpp-path torch-flags so-path)))))
+       (let ((abi (try (torch-cxx11-abi) (catch _ 1))))
+         (format "g++ -std=~a -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=~a ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
+                 cxx-std abi omp-flags src-inc hdr-inc cpp-path torch-flags so-path))))))
 
 (define (%compile-native-module-impl fn-defs)
   ;; fn-defs: list of `(c-include "<hdr>" ...)` directives and `(sig . body-with-optional-doc)`
@@ -714,10 +726,12 @@
              (bwd-grad-vid (%c-var-ident bwd-arg))
              (fn-ident (%c-fn-ident fname))
              (struct-ident (string-append "LtAutograd_" fn-ident))
+             (needs-omp (or (%uses-omp? fwd-body) (%uses-omp? bwd-body)))
              (cpp-src
               (string-append
                 "#include \"litorch_ffi.hpp\"\n"
-                "#include <cmath>\n#include <cstdint>\n#include <algorithm>\n\n"
+                "#include <cmath>\n#include <cstdint>\n#include <algorithm>\n"
+                (if needs-omp "#ifdef _OPENMP\n#include <omp.h>\n#endif\n\n" "\n")
                 (format "struct ~a : public torch::autograd::Function<~a> {\n" struct-ident struct-ident)
                 (format "  static torch::autograd::variable_list lt_pack_grads(const torch::Tensor& g) {\n")
                 (format "    static const int64_t kTIdx[] = {~a};\n" (if (null? tensor-indices) "0" tidx-list-str))
@@ -776,7 +790,7 @@
                                       tp tp))
                  (src-inc (%path-join *litorch-root* "src"))
                  (hdr-inc (%path-join *litorch-root* "include"))
-                 (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path #f #t))
+                 (cmd (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path needs-omp #t))
                  (res (shell-exec cmd))
                  (code (car res))
                  (out  (cadr res)))

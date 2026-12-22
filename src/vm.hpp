@@ -123,6 +123,7 @@ struct GlobalCache {
     SymbolObj* sym = nullptr;
     EnvObj* cached_env = nullptr;
     Val* slot_ptr = nullptr;
+    uint64_t shape_epoch = 0;
 };
 
 // Compiled immutable bytecode prototype for a function, lambda, method, or thunk.

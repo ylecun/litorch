@@ -9,24 +9,35 @@ ifeq ($(UNAME_S),Darwin)
   USE_XPU := 0
 else
   CXX ?= g++
-  SYS_PREFIX ?= /home/yann/miniconda3/envs/book
+  SYS_PREFIX ?= $(if $(CONDA_PREFIX),$(CONDA_PREFIX),/usr)
+  PY_TORCH_PREFIX := $(shell python3 -c "import torch, os; print(os.path.dirname(torch.__file__))" 2>/dev/null)
+  PY_TORCH_ABI := $(shell python3 -c "import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI))" 2>/dev/null)
   # Switchable hardware acceleration options:
-  #   USE_XPU=auto (default): link libtorch_xpu.so automatically if present in TORCH_PREFIX/lib
-  #   USE_XPU=0             : force CPU-only build (for regular CPUs)
-  #   USE_XPU=1             : enable Intel Arc GPU (XPU) support (auto-uses .opt/torch-xpu if present)
-  #   NATIVE_ARCH=1         : add -march=native to core binary (default 0 for portable builds)
+  #   USE_XPU=auto  (default): link libtorch_xpu.so automatically if present in TORCH_PREFIX/lib
+  #   USE_XPU=0              : disable Intel Arc GPU (XPU) linking
+  #   USE_XPU=1              : enable Intel Arc GPU (XPU) support (auto-uses .opt/torch-xpu if present)
+  #   USE_CUDA=auto (default): link libtorch_cuda.so automatically if present in TORCH_PREFIX/lib
+  #   USE_CUDA=0             : disable NVIDIA CUDA linking
+  #   USE_CUDA=1             : force NVIDIA CUDA linking
+  #   CXX11_ABI=0|1          : override libtorch _GLIBCXX_USE_CXX11_ABI (auto-detected from Python torch, default 1)
+  #   NATIVE_ARCH=1          : add -march=native to core binary (default 0 for portable builds)
   USE_XPU ?= auto
+  USE_CUDA ?= auto
   OPT_XPU_TORCH := $(firstword $(wildcard .opt/torch-xpu/lib/python*/site-packages/torch))
+  OPT_LIBTORCH  := $(if $(wildcard .opt/libtorch/include/torch/torch.h),.opt/libtorch,)
   ifeq ($(USE_XPU),1)
-    TORCH_PREFIX ?= $(if $(OPT_XPU_TORCH),$(OPT_XPU_TORCH),$(SYS_PREFIX))
+    TORCH_PREFIX ?= $(if $(OPT_XPU_TORCH),$(OPT_XPU_TORCH),$(if $(PY_TORCH_PREFIX),$(PY_TORCH_PREFIX),$(if $(OPT_LIBTORCH),$(OPT_LIBTORCH),$(SYS_PREFIX))))
   else
-    TORCH_PREFIX ?= $(SYS_PREFIX)
+    TORCH_PREFIX ?= $(if $(PY_TORCH_PREFIX),$(PY_TORCH_PREFIX),$(if $(OPT_LIBTORCH),$(OPT_LIBTORCH),$(SYS_PREFIX)))
   endif
+  CXX11_ABI ?= $(if $(PY_TORCH_ABI),$(PY_TORCH_ABI),1)
 endif
 
 NATIVE_ARCH ?= 0
 TORCH_PREFIX_ABS := $(abspath $(TORCH_PREFIX))
 SYS_PREFIX_ABS   := $(abspath $(SYS_PREFIX))
+TORCH_NEEDS_CXX20 := $(shell grep -q -- '-std=c++20\|/std:c++20' "$(TORCH_PREFIX_ABS)/share/cmake/Torch/TorchConfig.cmake" 2>/dev/null && echo 1)
+CXX_STD ?= $(if $(TORCH_NEEDS_CXX20),c++20,c++17)
 
 ifeq ($(UNAME_S),Darwin)
   READLINE_PREFIX := $(shell brew --prefix readline 2>/dev/null || echo $(BREW_PREFIX)/opt/readline)
@@ -34,20 +45,23 @@ ifeq ($(UNAME_S),Darwin)
   QT_PREFIX       := $(shell brew --prefix qt@6 2>/dev/null || brew --prefix qt 2>/dev/null || echo $(BREW_PREFIX)/opt/qt@6)
   LIBOMP_PREFIX   := $(shell brew --prefix libomp 2>/dev/null || echo $(BREW_PREFIX)/opt/libomp)
 
-  CXXFLAGS := -std=c++17 -O3 -Wall -Wextra -Wno-unused-parameter -DLITORCH_TORCH_PREFIX=\"$(TORCH_PREFIX_ABS)\" -fPIC
+  CXXFLAGS := -std=$(CXX_STD) -O3 -Wall -Wextra -Wno-unused-parameter -DLITORCH_TORCH_PREFIX=\"$(TORCH_PREFIX_ABS)\" -fPIC
   ifeq ($(NATIVE_ARCH),1)
     CXXFLAGS += -mcpu=native
   endif
 
   SHARED_FLAGS := -shared -undefined dynamic_lookup
   EXTRA_CORE_INC := -isystem $(READLINE_PREFIX)/include -isystem $(LIBFFI_PREFIX)/include
-  INCLUDES := -Isrc -Iinclude -isystem $(TORCH_PREFIX_ABS)/include -isystem $(TORCH_PREFIX_ABS)/include/torch/csrc/api/include $(EXTRA_CORE_INC) -isystem $(SYS_PREFIX_ABS)/include
+  SYS_INC_FLAG := -isystem $(SYS_PREFIX_ABS)/include
+  SYS_CORE_INC_FLAG := -I$(SYS_PREFIX_ABS)/include
+  SYS_LIB_FLAGS := -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
+  INCLUDES := -Isrc -Iinclude -isystem $(TORCH_PREFIX_ABS)/include -isystem $(TORCH_PREFIX_ABS)/include/torch/csrc/api/include $(EXTRA_CORE_INC) $(SYS_INC_FLAG)
   CORE_LDFLAGS := -Wl,-export_dynamic \
                   -L$(READLINE_PREFIX)/lib -Wl,-rpath,$(READLINE_PREFIX)/lib \
                   -L$(LIBFFI_PREFIX)/lib -Wl,-rpath,$(LIBFFI_PREFIX)/lib \
-                  -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
+                  $(SYS_LIB_FLAGS)
   TORCH_LDFLAGS := -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib \
-                   -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
+                   $(SYS_LIB_FLAGS)
   XPU_RPATH :=
   TORCH_LIBS := -ltorch -ltorch_cpu -lc10
   CORE_LIBS  := -lffi -lreadline -ldl -pthread
@@ -98,9 +112,20 @@ ifeq ($(UNAME_S),Darwin)
 else
   OPENVINO_PREFIX ?= $(if $(wildcard .opt/openvino/include/openvino/openvino.hpp),.opt/openvino,$(if $(wildcard $(TORCH_PREFIX_ABS)/include/openvino/openvino.hpp),$(TORCH_PREFIX_ABS),/opt/intel/openvino/runtime))
 
-  CXXFLAGS := -std=c++17 -O3 -Wall -Wextra -Wno-unused-parameter -D_GLIBCXX_USE_CXX11_ABI=1 -DLITORCH_TORCH_PREFIX=\"$(TORCH_PREFIX_ABS)\" -fPIC
+  CXXFLAGS := -std=$(CXX_STD) -O3 -Wall -Wextra -Wno-unused-parameter -D_GLIBCXX_USE_CXX11_ABI=$(CXX11_ABI) -DLITORCH_TORCH_PREFIX=\"$(TORCH_PREFIX_ABS)\" -fPIC
   ifeq ($(NATIVE_ARCH),1)
     CXXFLAGS += -march=native
+  endif
+
+  # Never pass -I/usr/include or -isystem /usr/include to GCC (breaks #include_next in <cstdlib>).
+  ifeq ($(filter /usr /usr/local,$(SYS_PREFIX_ABS)),)
+    SYS_INC_FLAG := -isystem $(SYS_PREFIX_ABS)/include
+    SYS_CORE_INC_FLAG := -I$(SYS_PREFIX_ABS)/include
+    SYS_LIB_FLAGS := -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
+  else
+    SYS_INC_FLAG :=
+    SYS_CORE_INC_FLAG :=
+    SYS_LIB_FLAGS :=
   endif
 
   # Extra runtime library directory for pip-installed PyTorch XPU wheels (SYCL/oneAPI libs)
@@ -120,31 +145,46 @@ else
     endif
   endif
 
+  HAS_CUDA_SO := $(wildcard $(TORCH_PREFIX_ABS)/lib/libtorch_cuda.so)
+  HAS_C10_CUDA_SO := $(wildcard $(TORCH_PREFIX_ABS)/lib/libc10_cuda.so)
+  ifeq ($(USE_CUDA),1)
+    ENABLE_CUDA := 1
+  else ifeq ($(USE_CUDA),auto)
+    ifneq ($(HAS_CUDA_SO),)
+      ENABLE_CUDA := 1
+    endif
+  endif
+
   SHARED_FLAGS := -shared
   EXTRA_CORE_INC :=
-  INCLUDES := -Isrc -Iinclude -isystem $(TORCH_PREFIX_ABS)/include -isystem $(TORCH_PREFIX_ABS)/include/torch/csrc/api/include -isystem $(SYS_PREFIX_ABS)/include
-  CORE_LDFLAGS  := -rdynamic -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
-  TORCH_LDFLAGS := -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
+  INCLUDES := -Isrc -Iinclude -isystem $(TORCH_PREFIX_ABS)/include -isystem $(TORCH_PREFIX_ABS)/include/torch/csrc/api/include $(SYS_INC_FLAG)
+  CORE_LDFLAGS  := -rdynamic $(SYS_LIB_FLAGS)
+  TORCH_LDFLAGS := -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS)
   TORCH_LIBS := -ltorch -ltorch_cpu -lc10
   ifeq ($(ENABLE_XPU),1)
     TORCH_LIBS += -Wl,--no-as-needed -ltorch_xpu -lc10_xpu -Wl,--as-needed
     CXXFLAGS += -DLITORCH_WITH_XPU=1
   endif
+  ifeq ($(ENABLE_CUDA),1)
+    TORCH_LIBS += -Wl,--no-as-needed -ltorch_cuda $(if $(HAS_C10_CUDA_SO),-lc10_cuda,) -Wl,--as-needed
+    CXXFLAGS += -DLITORCH_WITH_CUDA=1
+  endif
   CORE_LIBS  := -lffi -lreadline -ldl -pthread
 
-  QT_INCLUDES := -isystem $(SYS_PREFIX_ABS)/include/qt6 \
-                 -isystem $(SYS_PREFIX_ABS)/include/qt6/QtCore \
-                 -isystem $(SYS_PREFIX_ABS)/include/qt6/QtGui \
-                 -isystem $(SYS_PREFIX_ABS)/include/qt6/QtWidgets
+  QT6_INC_DIR := $(firstword $(wildcard $(SYS_PREFIX_ABS)/include/qt6 /usr/include/x86_64-linux-gnu/qt6 /usr/include/aarch64-linux-gnu/qt6 /usr/include/qt6))
+  QT_INCLUDES := -isystem $(QT6_INC_DIR) \
+                 -isystem $(QT6_INC_DIR)/QtCore \
+                 -isystem $(QT6_INC_DIR)/QtGui \
+                 -isystem $(QT6_INC_DIR)/QtWidgets
   QT_LIBS     := -lQt6Widgets -lQt6Gui -lQt6Core
 
   QT_GL_INCLUDES := $(QT_INCLUDES) \
-                    -isystem $(SYS_PREFIX_ABS)/include/qt6/QtOpenGL \
-                    -isystem $(SYS_PREFIX_ABS)/include/qt6/QtOpenGLWidgets
+                    -isystem $(QT6_INC_DIR)/QtOpenGL \
+                    -isystem $(QT6_INC_DIR)/QtOpenGLWidgets
   QT_GL_LIBS     := -lQt6OpenGLWidgets -lQt6OpenGL $(QT_LIBS)
 
-  HAS_QT_GUI := $(wildcard $(SYS_PREFIX_ABS)/include/qt6/QtWidgets/QWidget)
-  HAS_QT_GL  := $(wildcard $(SYS_PREFIX_ABS)/include/qt6/QtOpenGLWidgets/QOpenGLWidget)
+  HAS_QT_GUI := $(wildcard $(QT6_INC_DIR)/QtWidgets/QWidget)
+  HAS_QT_GL  := $(wildcard $(QT6_INC_DIR)/QtOpenGLWidgets/QOpenGLWidget)
   MUSIC_SO   := build/liblitorch_music.so
   VIDEO_SO   := build/liblitorch_video.so
   HAS_MUSIC  := $(wildcard /usr/include/alsa/asoundlib.h)
@@ -155,9 +195,13 @@ else
   HAS_V4L2          := $(wildcard /usr/include/linux/videodev2.h)
   HAS_LIBJPEG       := $(or $(wildcard $(SYS_PREFIX_ABS)/include/jpeglib.h),$(wildcard /usr/include/jpeglib.h))
   VIDEO_FLAGS       := $(if $(HAS_V4L2),-DLITORCH_WITH_V4L2=1,) $(if $(HAS_LIBJPEG),-DLITORCH_WITH_LIBJPEG=1,) $(if $(HAS_FFMPEG),-DLITORCH_WITH_FFMPEG=1,)
-  VIDEO_INCLUDES    := $(if $(HAS_FFMPEG),-isystem $(FFMPEG_PREFIX_ABS)/include,)
+  VIDEO_INCLUDES    := $(if $(HAS_FFMPEG),$(if $(filter /usr /usr/local,$(FFMPEG_PREFIX_ABS)),,-isystem $(FFMPEG_PREFIX_ABS)/include),)
   ifneq ($(HAS_FFMPEG),)
-    VIDEO_LDFLAGS   := -L$(FFMPEG_PREFIX_ABS)/lib -Wl,-rpath,$(FFMPEG_PREFIX_ABS)/lib
+    ifneq ($(filter /usr /usr/local,$(FFMPEG_PREFIX_ABS)),)
+      VIDEO_LDFLAGS :=
+    else
+      VIDEO_LDFLAGS := -L$(FFMPEG_PREFIX_ABS)/lib -Wl,-rpath,$(FFMPEG_PREFIX_ABS)/lib
+    endif
   else
     VIDEO_LDFLAGS   :=
   endif
@@ -244,7 +288,7 @@ HAS_OPENCSG := $(and $(HAS_QT_GL),$(wildcard $(OPENCSG_PREFIX_ABS)/include/openc
 HAS_CGAL   := $(wildcard $(CGAL_PREFIX_ABS)/include/CGAL/version.h)
 OPTIONAL_SOS := $(if $(HAS_QT_GUI),$(GUI_SO),) $(if $(HAS_MUSIC),$(MUSIC_SO),) $(if $(HAS_QT_GL),$(GL3D_SO),) $(if $(HAS_MUJOCO),$(MUJOCO_SO),) $(if $(HAS_RAYLIB),$(RAYLIB_SO),) $(if $(HAS_FAISS),$(FAISS_SO),) $(if $(HAS_OPENCSG),$(OPENCSG_SO),) $(if $(HAS_CGAL),$(CGAL_SO),) $(if $(HAS_VIDEO),$(VIDEO_SO),)
 
-.PHONY: all core torch test test-translate ext data os gui gl3d music mujoco raylib faiss opencsg cgal video openvino clean
+.PHONY: all core torch test test-core test-ci test-translate ext data os gui gl3d music mujoco raylib faiss opencsg cgal video openvino clean
 
 all: $(TARGET) $(TORCH_SO) $(EXT_SO) $(DATA_SO) $(OS_SO) $(OPTIONAL_SOS)
 
@@ -257,7 +301,7 @@ build:
 HEADERS := src/platform.hpp src/gc.hpp src/value.hpp src/reader.hpp src/vm.hpp src/eval.hpp src/builtins.hpp src/ffi.hpp src/torch_hooks.hpp src/tensor.hpp src/remote.hpp src/debug.hpp src/trace.hpp
 
 $(CORE_OBJS): build/%.o: src/%.cpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) -Isrc -Iinclude $(EXTRA_CORE_INC) -I$(SYS_PREFIX_ABS)/include -c $< -o $@
+	$(CXX) $(CXXFLAGS) -Isrc -Iinclude $(EXTRA_CORE_INC) $(SYS_CORE_INC_FLAG) -c $< -o $@
 
 $(TORCH_OBJS): build/%.o: src/%.cpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
@@ -278,23 +322,23 @@ $(OS_SO): src/os_ext.cpp include/litorch_ffi_core.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) -Isrc -Iinclude $< -pthread -o $@
 
 $(GUI_SO): src/gui_qt.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(TORCH_LIBS) $(QT_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(TORCH_LIBS) $(QT_LIBS) -o $@
 
 $(GL3D_SO): src/gl3d_qt.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_GL_INCLUDES) $< -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(QT_GL_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_GL_INCLUDES) $< $(SYS_LIB_FLAGS) $(QT_GL_LIBS) -o $@
 
 ifeq ($(UNAME_S),Darwin)
 $(MUSIC_SO): src/music_macos.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(TORCH_LIBS) -framework AudioToolbox -framework CoreAudio -framework CoreMIDI -framework CoreFoundation -pthread -o $@
 
 $(VIDEO_SO): src/video_ext.cpp src/video_macos.mm include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) -ObjC++ -fobjc-arc src/video_macos.mm -x c++ src/video_ext.cpp -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) -ObjC++ -fobjc-arc src/video_macos.mm -x c++ src/video_ext.cpp -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(SYS_LIB_FLAGS) $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
 else
 $(MUSIC_SO): src/music_linux.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $< -lasound -pthread -o $@
 
 $(VIDEO_SO): src/video_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
 endif
 
 $(OV_SO): src/openvino_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
@@ -310,7 +354,7 @@ $(FAISS_SO): src/faiss_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(FAISS_OMP_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(FAISS_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(FAISS_LDFLAGS) $(TORCH_LIBS) $(FAISS_LIBS) -o $@
 
 $(OPENCSG_SO): src/opencsg_ext.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_GL_INCLUDES) $(OPENCSG_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib $(OPENCSG_LDFLAGS) $(TORCH_LIBS) $(QT_GL_LIBS) $(OPENCSG_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_GL_INCLUDES) $(OPENCSG_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(OPENCSG_LDFLAGS) $(TORCH_LIBS) $(QT_GL_LIBS) $(OPENCSG_LIBS) -o $@
 
 $(CGAL_SO): src/cgal_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(subst -O3,-O2,$(CXXFLAGS)) $(SHARED_FLAGS) $(INCLUDES) $(CGAL_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(CGAL_LDFLAGS) $(TORCH_LIBS) $(CGAL_LIBS) -o $@
@@ -328,6 +372,40 @@ opencsg: $(OPENCSG_SO)
 cgal: $(CGAL_SO)
 video: $(VIDEO_SO)
 openvino: $(OV_SO)
+
+# Core Scheme/VM/GC/OOP/Package tests (no LibTorch required)
+test-core: $(TARGET) $(OS_SO)
+	./$(TARGET) tests/test_scheme.scm
+	./$(TARGET) tests/test_match.scm
+	./$(TARGET) tests/test_oop.scm
+	./$(TARGET) tests/test_pkg.scm
+	./$(TARGET) tests/test_help.scm
+	./$(TARGET) tests/test_gc.scm
+	./$(TARGET) tests/test_break.scm
+	./$(TARGET) tests/test_trace.scm
+	./$(TARGET) tests/test_dwim.scm
+	./$(TARGET) tests/test_pretty.scm
+	./$(TARGET) tests/test_remote.scm
+	./$(TARGET) tests/test_os.scm
+
+# Portable CPU CI suite (Core + LibTorch + nnlib + Native Compiler + DL/Math packages)
+test-ci: $(TARGET) $(TORCH_SO) $(EXT_SO) $(DATA_SO) $(OS_SO) test-core
+	./$(TARGET) tests/test_ffi.scm
+	./$(TARGET) tests/test_tensor.scm
+	./$(TARGET) tests/test_infix.scm
+	./$(TARGET) tests/test_nnlib.scm
+	./$(TARGET) tests/test_native.scm
+	./$(TARGET) tests/test_sym.scm
+	./$(TARGET) tests/test_dl_opt.scm
+	./$(TARGET) tests/test_ad_compile.scm
+	./$(TARGET) tests/test_systems.scm
+	./$(TARGET) tests/test_data.scm
+	./$(TARGET) tests/test_translate.scm
+	./$(TARGET) tests/test_optim.scm
+	./$(TARGET) tests/test_ebm.scm
+	./$(TARGET) tests/test_jepa.scm
+	./$(TARGET) tests/test_diffusion.scm
+	./$(TARGET) tests/test_fixedpoint.scm
 
 test: all
 	./$(TARGET) tests/test_scheme.scm

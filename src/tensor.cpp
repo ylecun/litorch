@@ -802,6 +802,10 @@ static void register_tensor_impl(EnvObj* env) {
         if (args.size() != 1) throw LispError("tensor-requires-grad?: expects 1 tensor");
         return Val::make_bool(expect_tensor("tensor-requires-grad?", args[0]).requires_grad());
     });
+    def_method("tensor-is-leaf?", "is-leaf?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("tensor-is-leaf?: expects 1 tensor");
+        return Val::make_bool(expect_tensor("tensor-is-leaf?", args[0]).is_leaf());
+    });
     def_method("tensor-item", "item", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (args.size() != 1) throw LispError("tensor-item: expects 1 tensor");
         return scalar_tensor_to_val(expect_tensor("tensor-item", args[0]));

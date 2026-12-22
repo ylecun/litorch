@@ -79,6 +79,46 @@ bool any_tensor(const std::vector<Val>& args) {
     return false;
 }
 
+inline bool checked_add_i64(int64_t a, int64_t b, int64_t& out) {
+#if defined(__GNUC__) || defined(__clang__)
+    return !__builtin_add_overflow(a, b, &out);
+#else
+    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) return false;
+    out = a + b;
+    return true;
+#endif
+}
+
+inline bool checked_sub_i64(int64_t a, int64_t b, int64_t& out) {
+#if defined(__GNUC__) || defined(__clang__)
+    return !__builtin_sub_overflow(a, b, &out);
+#else
+    if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) return false;
+    out = a - b;
+    return true;
+#endif
+}
+
+inline bool checked_mul_i64(int64_t a, int64_t b, int64_t& out) {
+#if defined(__GNUC__) || defined(__clang__)
+    return !__builtin_mul_overflow(a, b, &out);
+#else
+    if (a == 0 || b == 0) {
+        out = 0;
+        return true;
+    }
+    if (a > 0) {
+        if (b > 0) { if (a > INT64_MAX / b) return false; }
+        else       { if (b < INT64_MIN / a) return false; }
+    } else {
+        if (b > 0) { if (a < INT64_MIN / b) return false; }
+        else       { if (a < INT64_MAX / b) return false; }
+    }
+    out = a * b;
+    return true;
+#endif
+}
+
 }  // namespace
 
 void register_builtins(EnvObj* env) {
@@ -99,7 +139,13 @@ void register_builtins(EnvObj* env) {
             } else if (is_f) {
                 fsum += static_cast<double>(a.as_int());
             } else {
-                isum += a.as_int();
+                int64_t next = 0;
+                if (checked_add_i64(isum, a.as_int(), next)) {
+                    isum = next;
+                } else {
+                    fsum = static_cast<double>(isum) + static_cast<double>(a.as_int());
+                    is_f = true;
+                }
             }
         }
         return is_f ? Val::make_float(fsum) : Val::make_int(isum);
@@ -121,7 +167,13 @@ void register_builtins(EnvObj* env) {
             } else if (is_f) {
                 fprod *= static_cast<double>(a.as_int());
             } else {
-                iprod *= a.as_int();
+                int64_t next = 0;
+                if (checked_mul_i64(iprod, a.as_int(), next)) {
+                    iprod = next;
+                } else {
+                    fprod = static_cast<double>(iprod) * static_cast<double>(a.as_int());
+                    is_f = true;
+                }
             }
         }
         return is_f ? Val::make_float(fprod) : Val::make_int(iprod);
@@ -134,7 +186,11 @@ void register_builtins(EnvObj* env) {
             return tensor_reduce_op(TensorBinaryOp::Sub, args, "-");
         }
         if (args.size() == 1) {
-            if (args[0].is_int()) return Val::make_int(-args[0].as_int());
+            if (args[0].is_int()) {
+                int64_t x = args[0].as_int();
+                if (x == INT64_MIN) return Val::make_float(-static_cast<double>(x));
+                return Val::make_int(-x);
+            }
             if (args[0].is_float()) return Val::make_float(-args[0].as_float());
             throw LispError("-: expected number or tensor");
         }
@@ -149,7 +205,13 @@ void register_builtins(EnvObj* env) {
             } else if (is_f) {
                 facc -= static_cast<double>(args[i].as_int());
             } else {
-                iacc -= args[i].as_int();
+                int64_t next = 0;
+                if (checked_sub_i64(iacc, args[i].as_int(), next)) {
+                    iacc = next;
+                } else {
+                    facc = static_cast<double>(iacc) - static_cast<double>(args[i].as_int());
+                    is_f = true;
+                }
             }
         }
         return is_f ? Val::make_float(facc) : Val::make_int(iacc);
@@ -173,8 +235,15 @@ void register_builtins(EnvObj* env) {
             double d = expect_num("/", args[i]);
             if (d == 0.0) throw LispError("/: division by zero");
             acc /= d;
-            if (all_int && args[i].is_int() && (iacc % args[i].as_int() == 0)) {
-                iacc /= args[i].as_int();
+            if (all_int && args[i].is_int()) {
+                int64_t di = args[i].as_int();
+                if (iacc == INT64_MIN && di == -1) {
+                    all_int = false;
+                } else if (iacc % di == 0) {
+                    iacc /= di;
+                } else {
+                    all_int = false;
+                }
             } else {
                 all_int = false;
             }
@@ -202,11 +271,16 @@ void register_builtins(EnvObj* env) {
             if (!is_f && args[i].is_int()) {
                 int64_t b = args[i].as_int();
                 if (b == 0) throw LispError("//: division by zero");
-                int64_t q = iacc / b;
-                int64_t r = iacc % b;
-                if (r != 0 && ((r < 0) != (b < 0))) --q;
-                iacc = q;
-                facc = static_cast<double>(iacc);
+                if (iacc == INT64_MIN && b == -1) {
+                    is_f = true;
+                    facc = std::floor(static_cast<double>(iacc) / static_cast<double>(b));
+                } else {
+                    int64_t q = iacc / b;
+                    int64_t r = iacc % b;
+                    if (r != 0 && ((r < 0) != (b < 0))) --q;
+                    iacc = q;
+                    facc = static_cast<double>(iacc);
+                }
             } else {
                 is_f = true;
                 double b = args[i].as_number();
@@ -227,6 +301,7 @@ void register_builtins(EnvObj* env) {
             int64_t a = args[0].as_int();
             int64_t b = args[1].as_int();
             if (b == 0) throw LispError("%: division by zero");
+            if (a == INT64_MIN && b == -1) return Val::make_int(0);
             int64_t r = a % b;
             if ((r < 0 && b > 0) || (r > 0 && b < 0)) r += b;
             return Val::make_int(r);
@@ -247,6 +322,7 @@ void register_builtins(EnvObj* env) {
         int64_t a = expect_int("quotient", args[0]);
         int64_t b = expect_int("quotient", args[1]);
         if (b == 0) throw LispError("quotient: division by zero");
+        if (a == INT64_MIN && b == -1) return Val::make_float(-static_cast<double>(a));
         return Val::make_int(a / b);
     });
 
@@ -258,6 +334,7 @@ void register_builtins(EnvObj* env) {
         int64_t a = expect_int("remainder", args[0]);
         int64_t b = expect_int("remainder", args[1]);
         if (b == 0) throw LispError("remainder: division by zero");
+        if (a == INT64_MIN && b == -1) return Val::make_int(0);
         return Val::make_int(a % b);
     });
 
@@ -269,6 +346,7 @@ void register_builtins(EnvObj* env) {
         int64_t a = expect_int("modulo", args[0]);
         int64_t b = expect_int("modulo", args[1]);
         if (b == 0) throw LispError("modulo: division by zero");
+        if (a == INT64_MIN && b == -1) return Val::make_int(0);
         int64_t r = a % b;
         if ((r < 0 && b > 0) || (r > 0 && b < 0)) r += b;
         return Val::make_int(r);
@@ -277,7 +355,11 @@ void register_builtins(EnvObj* env) {
     def_builtin(env, "abs", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("abs", args, 1);
         if (args[0].is_tensor()) return tensor_unary_op(TensorUnaryOp::Abs, args[0], "abs");
-        if (args[0].is_int()) return Val::make_int(std::llabs(args[0].as_int()));
+        if (args[0].is_int()) {
+            int64_t x = args[0].as_int();
+            if (x == INT64_MIN) return Val::make_float(-static_cast<double>(x));
+            return Val::make_int(x < 0 ? -x : x);
+        }
         return Val::make_float(std::fabs(expect_num("abs", args[0])));
     });
 
@@ -1561,10 +1643,31 @@ void register_builtins(EnvObj* env) {
 
     def_builtin(env, "torch-prefix", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("torch-prefix", args, 0);
+        if (const char* env_tp = std::getenv("TORCH_PREFIX")) {
+            if (*env_tp) return make_string(env_tp);
+        }
 #ifdef LITORCH_TORCH_PREFIX
         return make_string(LITORCH_TORCH_PREFIX);
 #else
-        return make_string("/home/yann/miniconda3/envs/book");
+        return make_string("");
+#endif
+    });
+
+    def_builtin(env, "torch-cxx11-abi", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("torch-cxx11-abi", args, 0);
+#ifdef _GLIBCXX_USE_CXX11_ABI
+        return Val::make_int(_GLIBCXX_USE_CXX11_ABI);
+#else
+        return Val::make_int(1);
+#endif
+    });
+
+    def_builtin(env, "torch-cxx-std", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("torch-cxx-std", args, 0);
+#if (defined(_MSVC_LANG) && _MSVC_LANG >= 202002L) || (__cplusplus >= 202002L)
+        return make_string("c++20");
+#else
+        return make_string("c++17");
 #endif
     });
 

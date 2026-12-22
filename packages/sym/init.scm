@@ -357,92 +357,290 @@
     (eval `(define-native ,sig (c-inline ,cex)))
     (eval name)))
 
+(define (%sym-has-var? expr)
+  (cond
+    ((symbol? expr) #t)
+    ((pair? expr) (any %sym-has-var? (cdr expr)))
+    (else #f)))
+
+(define (%sym->torch-cpp-expr expr var-map)
+  "Emit a native LibTorch C++17 `torch::Tensor` (or scalar `double`) expression string for on-device execution."
+  (if (not (%sym-has-var? expr))
+      (%sym->c-expr expr var-map)
+      (match expr
+        ((? symbol? s)
+         (let ((p (assq s var-map)))
+           (if p (cdr p) (format "v_~a" s))))
+        (('- a)        (format "(-(~a))" (%sym->torch-cpp-expr a var-map)))
+        (('+ a b)      (format "((~a) + (~a))" (%sym->torch-cpp-expr a var-map) (%sym->torch-cpp-expr b var-map)))
+        (('- a b)      (format "((~a) - (~a))" (%sym->torch-cpp-expr a var-map) (%sym->torch-cpp-expr b var-map)))
+        (('* a b)      (format "((~a) * (~a))" (%sym->torch-cpp-expr a var-map) (%sym->torch-cpp-expr b var-map)))
+        (('/ a b)      (format "((~a) / (~a))" (%sym->torch-cpp-expr a var-map) (%sym->torch-cpp-expr b var-map)))
+        (('expt a 2)   (let ((ca (%sym->torch-cpp-expr a var-map))) (format "torch::square(~a)" ca)))
+        (('expt a b)   (format "torch::pow(~a, ~a)" (%sym->torch-cpp-expr a var-map) (%sym->torch-cpp-expr b var-map)))
+        (('exp a)      (format "torch::exp(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('log a)      (format "torch::log(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('sqrt a)     (format "torch::sqrt(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('sin a)      (format "torch::sin(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('cos a)      (format "torch::cos(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('tan a)      (format "torch::tan(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('sinh a)     (format "torch::sinh(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('cosh a)     (format "torch::cosh(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('tanh a)     (format "torch::tanh(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('abs a)      (format "torch::abs(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('sigmoid a)  (format "torch::sigmoid(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('softplus a) (format "at::softplus(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('relu a)     (format "torch::relu(~a)" (%sym->torch-cpp-expr a var-map)))
+        (('step a)     (format "((~a) > 0.0).to(lt_dtype)" (%sym->torch-cpp-expr a var-map)))
+        (('sign a)     (format "torch::sign(~a)" (%sym->torch-cpp-expr a var-map)))
+        (_ (error "sym->torch-cpp-expr: unsupported symbolic form:" expr)))))
+
+(define (%sym-unbroadcast-helper-cpp indent)
+  (string-append
+    indent "auto lt_unbroadcast = [](torch::Tensor g, c10::IntArrayRef target) -> torch::Tensor {\n"
+    indent "  if (g.sizes() == target) return g;\n"
+    indent "  int64_t g_dim = g.dim();\n"
+    indent "  int64_t t_dim = static_cast<int64_t>(target.size());\n"
+    indent "  std::vector<int64_t> reduce_dims;\n"
+    indent "  for (int64_t d = 0; d < g_dim - t_dim; ++d) reduce_dims.push_back(d);\n"
+    indent "  for (int64_t d = 0; d < t_dim; ++d) {\n"
+    indent "    if (target[d] == 1 && g.size(d + (g_dim - t_dim)) != 1) {\n"
+    indent "      reduce_dims.push_back(d + (g_dim - t_dim));\n"
+    indent "    }\n"
+    indent "  }\n"
+    indent "  if (!reduce_dims.empty()) g = g.sum(reduce_dims, /*keepdim=*/true);\n"
+    indent "  return g.reshape(target);\n"
+    indent "};\n"))
+
 (define (sym->native-tensor name expr vars)
-  "Symbolically simplify `expr` and JIT-compile a fused OpenMP C++17 elementwise PyTorch Tensor kernel!
-Computes the entire formula in one parallel memory pass with zero intermediate tensor allocations."
-  (let* ((simp   (sym-simplify expr))
-         (v0     (car vars))
-         (vmap   (map (lambda (v) (cons v (format "(double)p_~a[i]" v))) vars))
-         (cex    (%sym->c-expr simp vmap))
-         (sig    (append (list name)
-                         (map (lambda (v) (list v 'tensor)) vars)
-                         (list '-> 'tensor)))
-         (prep   (string-join
-                   (map (lambda (v)
-                          (format "auto t_~a = ~a.detach().to(torch::kCPU).to(torch::kFloat32).contiguous(); const float* p_~a = t_~a.data_ptr<float>();"
-                                  v (%c-var-ident v) v v))
-                        vars)
-                   "\n  "))
+  "Symbolically simplify `expr` and JIT-compile a broadcast-safe fused OpenMP C++17 elementwise PyTorch Tensor kernel!
+Runs a single-pass fused OpenMP C++17 loop on CPU (preserving float32/float64 precision and full PyTorch broadcasting)
+and automatically executes on-device via LibTorch C++ ops without host-device transfers for GPU or fp16/bf16 tensors."
+  (let* ((simp      (sym-simplify expr))
+         (n-vars    (length vars))
+         (v-idxs    (let lp ((i 0) (vs vars) (acc '()))
+                      (if (null? vs) (reverse acc) (lp (+ i 1) (cdr vs) (cons (cons (car vs) i) acc)))))
+         (vmap-cpu  (map (lambda (v) (cons v (format "(double)p_~a[i]" v))) vars))
+         (vmap-dev  (map (lambda (vi) (cons (car vi) (format "lt_bc[~a]" (cdr vi)))) v-idxs))
+         (cex       (%sym->c-expr simp vmap-cpu))
+         (dev-ex    (if (%sym-has-var? simp)
+                        (%sym->torch-cpp-expr simp vmap-dev)
+                        (format "torch::full_like(lt_bc[0], ~a)" (%sym->c-expr simp vmap-cpu))))
+         (sig       (append (list name)
+                            (map (lambda (v) (list v 'tensor)) vars)
+                            (list '-> 'tensor)))
+         (detach-list (string-join (map (lambda (v) (format "~a.detach()" (%c-var-ident v))) vars) ", "))
+         (dtype-promo (string-join
+                        (map (lambda (v)
+                               (format "  lt_dtype = c10::promoteTypes(lt_dtype, ~a.scalar_type());" (%c-var-ident v)))
+                             (cdr vars))
+                        "\n"))
+         (all-cpu-cond (string-join
+                         (map (lambda (v) (format "~a.is_cpu()" (%c-var-ident v))) vars)
+                         " && "))
+         (prep-f32  (string-join
+                      (map (lambda (vi)
+                             (format "    auto t_~a = lt_bc[~a].to(torch::kFloat32).contiguous(); const float* p_~a = t_~a.data_ptr<float>();"
+                                     (car vi) (cdr vi) (car vi) (car vi)))
+                           v-idxs)
+                      "\n"))
+         (prep-f64  (string-join
+                      (map (lambda (vi)
+                             (format "    auto t_~a = lt_bc[~a].to(torch::kFloat64).contiguous(); const double* p_~a = t_~a.data_ptr<double>();"
+                                     (car vi) (cdr vi) (car vi) (car vi)))
+                           v-idxs)
+                      "\n"))
+         (cast-bc   (string-join
+                      (map (lambda (vi)
+                             (format "    lt_bc[~a] = lt_bc[~a].to(lt_dtype);" (cdr vi) (cdr vi)))
+                           v-idxs)
+                      "\n"))
          (cbody  (string-append
-                   "([&]() -> torch::Tensor {\n  "
-                   prep "\n"
-                   (format "  int64_t N = t_~a.numel();\n" v0)
-                   (format "  auto out = torch::empty_like(t_~a);\n" v0)
-                   "  float* po = out.data_ptr<float>();\n"
-                   "  #pragma omp parallel for schedule(static)\n"
-                   "  for (int64_t i = 0; i < N; ++i) {\n"
-                   (format "    po[i] = (float)(~a);\n" cex)
-                   "  }\n"
-                   (format "  return out.to(~a.device());\n})()" (%c-var-ident v0)))))
-    (eval `(define-native ,sig
-             (parallel-for (%_omp_hint 0 0) (c-inline "(void)0"))
-             (c-inline ,cbody)))
+                   "([&]() -> torch::Tensor {\n"
+                   (format "  auto lt_bc = torch::broadcast_tensors({~a});\n" detach-list)
+                   (format "  auto lt_dtype = ~a.scalar_type();\n" (%c-var-ident (car vars)))
+                   (if (string=? dtype-promo "") "" (string-append dtype-promo "\n"))
+                   "  if (!c10::isFloatingType(lt_dtype)) lt_dtype = torch::kFloat32;\n"
+                   (format "  if (~a && lt_dtype == torch::kFloat32) {\n" all-cpu-cond)
+                   prep-f32 "\n"
+                   (format "    int64_t N = t_~a.numel();\n" (car vars))
+                   (format "    auto out = torch::empty_like(t_~a);\n" (car vars))
+                   "    float* po = out.data_ptr<float>();\n"
+                   "    #pragma omp parallel for schedule(static) if(N >= 4096)\n"
+                   "    for (int64_t i = 0; i < N; ++i) {\n"
+                   (format "      po[i] = (float)(~a);\n" cex)
+                   "    }\n"
+                   "    return out;\n"
+                   (format "  } else if (~a && lt_dtype == torch::kFloat64) {\n" all-cpu-cond)
+                   prep-f64 "\n"
+                   (format "    int64_t N = t_~a.numel();\n" (car vars))
+                   (format "    auto out = torch::empty_like(t_~a);\n" (car vars))
+                   "    double* po = out.data_ptr<double>();\n"
+                   "    #pragma omp parallel for schedule(static) if(N >= 4096)\n"
+                   "    for (int64_t i = 0; i < N; ++i) {\n"
+                   (format "      po[i] = (double)(~a);\n" cex)
+                   "    }\n"
+                   "    return out;\n"
+                   "  } else {\n"
+                   cast-bc "\n"
+                   (format "    return (~a).to(lt_dtype);\n" dev-ex)
+                   "  }\n})()")))
+    (eval `(define-native ,sig (c-inline ,cbody)))
     (eval name)))
 
 (define (sym->native-autograd name expr vars)
   "Symbolically simplify `expr`, derive exact analytical partial derivatives via `sym-diff`,
-and JIT-compile a single fused C++17 PyTorch autograd kernel (`define-native-autograd`)!"
-  (let* ((simp  (sym-simplify expr))
-         (grads (sym-grad simp vars))
-         (v0    (car vars))
-         (vmap  (map (lambda (v) (cons v (format "(double)p_~a[i]" v))) vars))
-         (f-cex (%sym->c-expr simp vmap))
-         (sig   (append (list name)
-                        (map (lambda (v) (list v 'tensor)) vars)
-                        (list '-> 'tensor)))
-         (fwd-prep (string-join
-                     (map (lambda (v)
-                            (format "auto t_~a = ~a.detach().to(torch::kCPU).to(torch::kFloat32).contiguous(); const float* p_~a = t_~a.data_ptr<float>();"
-                                    v (%c-var-ident v) v v))
-                          vars)
-                     "\n    "))
+and JIT-compile a broadcast-safe fused C++17 PyTorch autograd kernel (`define-native-autograd`)!
+Uses OpenMP single-pass loops on CPU (float32/float64) with exact unbroadcast gradient reduction,
+and executes natively on-device via LibTorch ops without host-device transfers for GPU or fp16/bf16 tensors."
+  (let* ((simp      (sym-simplify expr))
+         (grads     (sym-grad simp vars))
+         (v-idxs    (let lp ((i 0) (vs vars) (acc '()))
+                      (if (null? vs) (reverse acc) (lp (+ i 1) (cdr vs) (cons (cons (car vs) i) acc)))))
+         (vmap-cpu  (map (lambda (v) (cons v (format "(double)p_~a[i]" v))) vars))
+         (vmap-dev  (map (lambda (vi) (cons (car vi) (format "lt_bc[~a]" (cdr vi)))) v-idxs))
+         (f-cex     (%sym->c-expr simp vmap-cpu))
+         (f-dev-ex  (if (%sym-has-var? simp)
+                        (%sym->torch-cpp-expr simp vmap-dev)
+                        (format "torch::full_like(lt_bc[0], ~a)" (%sym->c-expr simp vmap-cpu))))
+         (sig       (append (list name)
+                            (map (lambda (v) (list v 'tensor)) vars)
+                            (list '-> 'tensor)))
+         (detach-list (string-join (map (lambda (v) (format "~a.detach()" (%c-var-ident v))) vars) ", "))
+         (dtype-promo (string-join
+                        (map (lambda (v)
+                               (format "    lt_dtype = c10::promoteTypes(lt_dtype, ~a.scalar_type());" (%c-var-ident v)))
+                             (cdr vars))
+                        "\n"))
+         (all-cpu-cond (string-join
+                         (map (lambda (v) (format "~a.is_cpu()" (%c-var-ident v))) vars)
+                         " && "))
+         (prep-f32  (string-join
+                      (map (lambda (vi)
+                             (format "      auto t_~a = lt_bc[~a].to(torch::kFloat32).contiguous(); const float* p_~a = t_~a.data_ptr<float>();"
+                                     (car vi) (cdr vi) (car vi) (car vi)))
+                           v-idxs)
+                      "\n"))
+         (prep-f64  (string-join
+                      (map (lambda (vi)
+                             (format "      auto t_~a = lt_bc[~a].to(torch::kFloat64).contiguous(); const double* p_~a = t_~a.data_ptr<double>();"
+                                     (car vi) (cdr vi) (car vi) (car vi)))
+                           v-idxs)
+                      "\n"))
+         (cast-bc   (string-join
+                      (map (lambda (vi)
+                             (format "      lt_bc[~a] = lt_bc[~a].to(lt_dtype);" (cdr vi) (cdr vi)))
+                           v-idxs)
+                      "\n"))
          (fwd-c (string-append
-                  "([&]() -> torch::Tensor {\n    "
-                  fwd-prep "\n"
-                  (format "    int64_t N = t_~a.numel();\n" v0)
-                  (format "    auto out = torch::empty_like(t_~a);\n" v0)
-                  "    float* po = out.data_ptr<float>();\n"
-                  "    for (int64_t i = 0; i < N; ++i) {\n"
-                  (format "      po[i] = (float)(~a);\n" f-cex)
-                  "    }\n"
-                  (format "    return out.to(~a.device());\n  })()" (%c-var-ident v0))))
-         (bwd-prep (string-append
-                     "auto t_go = v_grad_out.detach().to(torch::kCPU).to(torch::kFloat32).contiguous(); const float* p_go = t_go.data_ptr<float>();\n    "
-                     fwd-prep "\n"
-                     (format "    int64_t N = t_~a.numel();\n" v0)))
-         (bwd-allocs (string-join
-                       (map (lambda (v)
-                              (format "auto g_~a = torch::empty_like(t_~a); float* pg_~a = g_~a.data_ptr<float>();"
-                                      v v v v))
-                            vars)
-                       "\n    "))
-         (bwd-loop-body (string-join
+                  "([&]() -> torch::Tensor {\n"
+                  (format "    auto lt_bc = torch::broadcast_tensors({~a});\n" detach-list)
+                  (format "    auto lt_dtype = ~a.scalar_type();\n" (%c-var-ident (car vars)))
+                  (if (string=? dtype-promo "") "" (string-append dtype-promo "\n"))
+                  "    if (!c10::isFloatingType(lt_dtype)) lt_dtype = torch::kFloat32;\n"
+                  (format "    if (~a && lt_dtype == torch::kFloat32) {\n" all-cpu-cond)
+                  prep-f32 "\n"
+                  (format "      int64_t N = t_~a.numel();\n" (car vars))
+                  (format "      auto out = torch::empty_like(t_~a);\n" (car vars))
+                  "      float* po = out.data_ptr<float>();\n"
+                  "      #pragma omp parallel for schedule(static) if(N >= 4096)\n"
+                  "      for (int64_t i = 0; i < N; ++i) {\n"
+                  (format "        po[i] = (float)(~a);\n" f-cex)
+                  "      }\n"
+                  "      return out;\n"
+                  (format "    } else if (~a && lt_dtype == torch::kFloat64) {\n" all-cpu-cond)
+                  prep-f64 "\n"
+                  (format "      int64_t N = t_~a.numel();\n" (car vars))
+                  (format "      auto out = torch::empty_like(t_~a);\n" (car vars))
+                  "      double* po = out.data_ptr<double>();\n"
+                  "      #pragma omp parallel for schedule(static) if(N >= 4096)\n"
+                  "      for (int64_t i = 0; i < N; ++i) {\n"
+                  (format "        po[i] = (double)(~a);\n" f-cex)
+                  "      }\n"
+                  "      return out;\n"
+                  "    } else {\n"
+                  cast-bc "\n"
+                  (format "      return (~a).to(lt_dtype);\n" f-dev-ex)
+                  "    }\n  })()"))
+         (bwd-allocs-f32 (string-join
+                           (map (lambda (v)
+                                  (format "      auto g_~a = torch::empty_like(t_~a); float* pg_~a = g_~a.data_ptr<float>();"
+                                          v v v v))
+                                vars)
+                           "\n"))
+         (bwd-allocs-f64 (string-join
+                           (map (lambda (v)
+                                  (format "      auto g_~a = torch::empty_like(t_~a); double* pg_~a = g_~a.data_ptr<double>();"
+                                          v v v v))
+                                vars)
+                           "\n"))
+         (bwd-body-f32 (string-join
+                         (map (lambda (v g)
+                                (format "        pg_~a[i] = (float)((double)p_go[i] * (~a));"
+                                        v (%sym->c-expr g vmap-cpu)))
+                              vars grads)
+                         "\n"))
+         (bwd-body-f64 (string-join
+                         (map (lambda (v g)
+                                (format "        pg_~a[i] = (double)p_go[i] * (~a);"
+                                        v (%sym->c-expr g vmap-cpu)))
+                              vars grads)
+                         "\n"))
+         (bwd-ret-cpu (string-join
+                        (map (lambda (v)
+                               (format "(~a.requires_grad() ? lt_unbroadcast(g_~a, ~a.sizes()).to(~a.scalar_type()) : torch::Tensor())"
+                                       (%c-var-ident v) v (%c-var-ident v) (%c-var-ident v)))
+                             vars)
+                        ", "))
+         (bwd-dev-stmts (string-join
                           (map (lambda (v g)
-                                 (format "      pg_~a[i] = (float)((double)p_go[i] * (~a));"
-                                         v (%sym->c-expr g vmap)))
+                                 (let ((gv (if (and (number? g) (= g 0))
+                                               (format "(~a.requires_grad() ? torch::zeros_like(~a) : torch::Tensor())"
+                                                       (%c-var-ident v) (%c-var-ident v))
+                                               (format "(~a.requires_grad() ? lt_unbroadcast(t_go * (~a), ~a.sizes()).to(~a.scalar_type()) : torch::Tensor())"
+                                                       (%c-var-ident v)
+                                                       (%sym->torch-cpp-expr g vmap-dev)
+                                                       (%c-var-ident v)
+                                                       (%c-var-ident v)))))
+                                   (format "      torch::Tensor g_~a = ~a;" v gv)))
                                vars grads)
                           "\n"))
-         (bwd-ret (string-join
-                    (map (lambda (v) (format "g_~a.to(~a.device())" v (%c-var-ident v))) vars)
-                    ", "))
+         (bwd-ret-dev (string-join (map (lambda (v) (format "g_~a" v)) vars) ", "))
          (bwd-c (string-append
-                  "([&]() -> std::vector<torch::Tensor> {\n    "
-                  bwd-prep
-                  "    " bwd-allocs "\n"
-                  "    for (int64_t i = 0; i < N; ++i) {\n"
-                  bwd-loop-body "\n"
-                  "    }\n"
-                  (format "    return {~a};\n  })()" bwd-ret))))
+                  "([&]() -> std::vector<torch::Tensor> {\n"
+                  (%sym-unbroadcast-helper-cpp "    ")
+                  (format "    auto lt_bc = torch::broadcast_tensors({~a});\n" detach-list)
+                  (format "    auto lt_dtype = ~a.scalar_type();\n" (%c-var-ident (car vars)))
+                  (if (string=? dtype-promo "") "" (string-append dtype-promo "\n"))
+                  "    if (!c10::isFloatingType(lt_dtype)) lt_dtype = torch::kFloat32;\n"
+                  (format "    if (v_grad_out.is_cpu() && ~a && lt_dtype == torch::kFloat32) {\n" all-cpu-cond)
+                  "      auto t_go = v_grad_out.detach().to(torch::kFloat32).expand(lt_bc[0].sizes()).contiguous();\n"
+                  "      const float* p_go = t_go.data_ptr<float>();\n"
+                  prep-f32 "\n"
+                  (format "      int64_t N = t_~a.numel();\n" (car vars))
+                  bwd-allocs-f32 "\n"
+                  "      #pragma omp parallel for schedule(static) if(N >= 4096)\n"
+                  "      for (int64_t i = 0; i < N; ++i) {\n"
+                  bwd-body-f32 "\n"
+                  "      }\n"
+                  (format "      return {~a};\n" bwd-ret-cpu)
+                  (format "    } else if (v_grad_out.is_cpu() && ~a && lt_dtype == torch::kFloat64) {\n" all-cpu-cond)
+                  "      auto t_go = v_grad_out.detach().to(torch::kFloat64).expand(lt_bc[0].sizes()).contiguous();\n"
+                  "      const double* p_go = t_go.data_ptr<double>();\n"
+                  prep-f64 "\n"
+                  (format "      int64_t N = t_~a.numel();\n" (car vars))
+                  bwd-allocs-f64 "\n"
+                  "      #pragma omp parallel for schedule(static) if(N >= 4096)\n"
+                  "      for (int64_t i = 0; i < N; ++i) {\n"
+                  bwd-body-f64 "\n"
+                  "      }\n"
+                  (format "      return {~a};\n" bwd-ret-cpu)
+                  "    } else {\n"
+                  "      auto t_go = v_grad_out.detach().to(lt_dtype);\n"
+                  cast-bc "\n"
+                  bwd-dev-stmts "\n"
+                  (format "      return {~a};\n" bwd-ret-dev)
+                  "    }\n  })()")))
     (eval `(define-native-autograd ,sig
              (forward (c-inline ,fwd-c))
              (backward (grad_out) (c-inline ,bwd-c))))

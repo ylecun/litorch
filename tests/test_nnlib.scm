@@ -317,4 +317,45 @@
   ((y 'sum) 'backward!)
   (assert (not (null? ((car (mx 'parameters)) 'grad))) "MLPMixer backward grad"))
 
+;; 11. Automatic Module Parameter, Buffer, and Submodule Discovery (Zero Boilerplate!)
+(define-class %AutoTestBlock (Module)
+  (fields scale tied-scale buf extra-params child-list child-vec last-act self-ref)
+  (constructor ()
+    (let ((s (tensor-ones '(4) 'requires-grad #t)))
+      (setq scale        s
+            tied-scale   s                                              ; tied weight (must deduplicate!)
+            buf          (tensor-zeros '(4))                            ; non-grad buffer (excluded from params)
+            extra-params (list (tensor-ones '(2) 'requires-grad #t))    ; list of leaf params
+            child-list   (list (Linear 4 4) (Linear 4 4))               ; list of submodules
+            child-vec    (vector (Linear 4 2))                          ; vector of submodules
+            last-act     #f
+            self-ref     self)))                                        ; cyclic self-reference (must not loop!)
+  (method (forward x)
+    (let* ((h1 ((car child-list) x))
+           (h2 ((cadr child-list) h1))
+           (h3 ((vector-ref child-vec 0) (* h2 scale))))
+      (setq last-act h3) ; non-leaf tensor with requires-grad=#t (must NOT be counted as own-parameter!)
+      h3)))
+
+(let* ((m  (%AutoTestBlock))
+       (x  (tensor-randn '(3 4)))
+       (y  (m x))
+       ;; Expected params: scale(4) + extra-params(2) + 2*Linear(4,4)(2*20=40) + Linear(4,2)(10) = 56
+       (expected-np (+ 4 2 (* 2 (+ (* 4 4) 4)) (+ (* 2 4) 2))))
+  (assert (equal? (y 'shape) '(3 2)) "AutoTestBlock forward shape")
+  (assert (not ((field m 'last-act) 'is-leaf?)) "cached activation is non-leaf")
+  (assert (= (length (m 'own-parameters)) 2) "auto own-parameters deduplicates tied weight and ignores buffers & non-leaf acts")
+  (assert (= (length (m 'submodules)) 3) "auto submodules discovers list/vector child Modules and ignores self-cycle")
+  (assert (= (m 'num-parameters) expected-np) "auto parameters counts exact unique parameter count")
+  (m 'eval!)
+  (assert (not (field (car (field m 'child-list)) 'training?)) "eval! propagates through auto-discovered submodules")
+  (assert (not (field (vector-ref (field m 'child-vec) 0) 'training?)) "eval! propagates through vector submodules")
+  (m 'train!)
+  (assert (field (vector-ref (field m 'child-vec) 0) 'training?) "train! propagates through auto-discovered submodules")
+  ;; Verify to! preserves weight tying and moves buffers without manual overrides
+  (m 'to! 'cpu)
+  (assert (eq? (field m 'scale) (field m 'tied-scale)) "auto move-own-parameters! preserves weight tying")
+  (assert ((field m 'scale) 'is-leaf?) "moved parameter remains a leaf tensor")
+  (assert (not ((field m 'buf) 'requires-grad?)) "auto move-buffers! keeps buffer non-grad"))
+
 (println "PASS: test_nnlib.scm")

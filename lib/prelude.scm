@@ -464,7 +464,7 @@ Forms:
     nn-batch-norm nn-dropout nn-embedding nn-scaled-dot-product-attention nn-pad nn-interpolate
     nn-affine-grid nn-grid-sample nn-unfold nn-mse-loss nn-l1-loss nn-smooth-l1-loss
     nn-cross-entropy nn-nll-loss nn-bce-loss nn-bce-with-logits-loss nn-kl-div-loss nn-cosine-similarity
-    tensor-requires-grad! tensor-backward! tensor-grad tensor-zero-grad! tensor-retain-grad! tensor-grad-fn?
+    tensor-requires-grad! tensor-is-leaf? tensor-backward! tensor-grad tensor-zero-grad! tensor-retain-grad! tensor-grad-fn?
     with-no-grad with-enable-grad autograd-grad autograd-save! autograd-saved autograd-function
     optim-sgd optim-adam optim-adamw optim-step! optim-zero-grad! optim-lr
     optim-set-lr! optim-set-weight-decay! optim-set-momentum! tensor-save tensor-load torch-version

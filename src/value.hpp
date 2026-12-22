@@ -490,6 +490,12 @@ public:
     void enable_prim_tracking() { track_prims_ = true; }
     uint64_t prim_epoch() const { return prim_epoch_; }
 
+    // Global environment shape epoch for sound VM inline global caching (invalidated when any
+    // cache-observed EnvObj adds a new binding key, clears its bindings, or is destroyed).
+    static uint64_t global_shape_epoch() { return g_shape_epoch_; }
+    static void bump_global_shape_epoch() { ++g_shape_epoch_; }
+    void mark_cached() { observed_by_cache_ = true; }
+
     // Tracks whether on-demand PyTorch builtins have been registered in this root environment.
     bool torch_registered() const { return torch_registered_; }
     void mark_torch_registered() { torch_registered_ = true; }
@@ -523,12 +529,15 @@ public:
     }
 
 private:
+    static uint64_t g_shape_epoch_;
+
     Rc<EnvObj> parent_;
     Rc<InstanceObj> bound_self_;
     std::unordered_map<SymbolObj*, Val> bindings_;
     std::unordered_set<SymbolObj*> protected_;
     bool track_prims_ = false;
     uint64_t prim_epoch_ = 0;
+    bool observed_by_cache_ = false;
     bool torch_registered_ = false;
     bool is_module_ = false;
     std::string module_name_;

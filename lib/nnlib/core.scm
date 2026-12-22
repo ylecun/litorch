@@ -29,15 +29,114 @@
   "Normalize integer k -> (list k k k), or keep 3-element list unchanged."
   (if (pair? val) val (list val val val)))
 
+(define (%nn-param-tensor? v)
+  "Return #t if `v` is a trainable leaf parameter tensor (`requires-grad?` and `is-leaf?`)."
+  (and (tensor? v) (v 'requires-grad?) (v 'is-leaf?)))
+
+(define (%nn-buffer-tensor? v)
+  "Return #t if `v` is a non-gradient buffer tensor."
+  (and (tensor? v) (not (v 'requires-grad?))))
+
+(define (%nn-collect-own-params-val v acc)
+  (cond
+    ((%nn-param-tensor? v)
+     (if (memq v acc) acc (cons v acc)))
+    ((list? v)
+     (fold-left (lambda (a el)
+                  (if (%nn-param-tensor? el)
+                      (if (memq el a) a (cons el a))
+                      a))
+                acc v))
+    ((vector? v)
+     (let ((n (vector-length v)))
+       (let loop ((i 0) (a acc))
+         (if (>= i n)
+             a
+             (let ((el (vector-ref v i)))
+               (loop (+ i 1)
+                     (if (and (%nn-param-tensor? el) (not (memq el a)))
+                         (cons el a)
+                         a)))))))
+    (else acc)))
+
+(define (%nn-module? v)
+  "Return #t if `v` is a `Module` instance (including across isolated `nnlib` module namespaces)."
+  (and (instance? v)
+       (or (is-a? v Module)
+           (and (has-field? v 'training?)
+                (has-field? v 'device)
+                (let ((ms (class-methods (class-of v))))
+                  (and (memq 'own-parameters ms)
+                       (memq 'submodules ms)))))))
+
+(define (%nn-collect-submodules-val v self acc)
+  (cond
+    ((and (%nn-module? v) (not (eq? v self)))
+     (if (memq v acc) acc (cons v acc)))
+    ((list? v)
+     (fold-left (lambda (a el)
+                  (if (and (%nn-module? el) (not (eq? el self)) (not (memq el a)))
+                      (cons el a)
+                      a))
+                acc v))
+    ((vector? v)
+     (let ((n (vector-length v)))
+       (let loop ((i 0) (a acc))
+         (if (>= i n)
+             a
+             (let ((el (vector-ref v i)))
+               (loop (+ i 1)
+                     (if (and (%nn-module? el) (not (eq? el self)) (not (memq el a)))
+                         (cons el a)
+                         a)))))))
+    (else acc)))
+
+(define (%nn-move-tensors-in-field! obj fname pred mover cache)
+  (let ((v (field obj fname)))
+    (define (move-one t)
+      (let ((hit (assq t (car cache))))
+        (if hit
+            (cdr hit)
+            (let ((nt (mover t)))
+              (set-car! cache (cons (cons t nt) (car cache)))
+              nt))))
+    (cond
+      ((pred v)
+       (set-field! obj fname (move-one v)))
+      ((list? v)
+       (when (any pred v)
+         (set-field! obj fname (map (lambda (el) (if (pred el) (move-one el) el)) v))))
+      ((vector? v)
+       (let ((n (vector-length v)))
+         (let loop ((i 0))
+           (when (< i n)
+             (let ((el (vector-ref v i)))
+               (when (pred el)
+                 (vector-set! v i (move-one el))))
+             (loop (+ i 1)))))))))
+
+(define (%nn-walk-modules root fn)
+  "Depth-first cycle-safe traversal over `root` and all reachable `(m 'submodules)`."
+  (let ((visited '()))
+    (define (visit m)
+      (when (and (%nn-module? m) (not (memq m visited)))
+        (set! visited (cons m visited))
+        (fn m)
+        (for-each visit (m 'submodules))))
+    (visit root)))
+
 ;; ============================================================================
 ;; Module Base Class
 ;; ============================================================================
 
 (define-class Module ()
   "Base class for all neural network modules in `lib/nnlib`.
-Subclasses override `(forward x ...)` and either:
-  - `(own-parameters)` / `(move-own-parameters! dev)` for leaf layers with weights, or
-  - `(submodules)` for composite modules containing child `Module` instances.
+Automatically discovers direct trainable leaf parameter tensors (`requires-grad?` + `is-leaf?`),
+non-gradient tensor buffers, and child `Module` instances stored in declared fields (directly or
+inside lists/vectors), with identity deduplication and cycle safety.
+Subclasses only need to override `(forward x ...)`; `(own-parameters)`, `(submodules)`,
+`(move-own-parameters! dev)`, and `(move-buffers! dev)` remain optional override hooks for
+custom behavior (e.g. excluding frozen EMA target networks).
 Supports callable syntax `(mod x ...)`, recursive `(train!)` / `(eval!)`,
 `(to! device)`, `(parameters)`, `(num-parameters)`, `(zero-grad!)`,
 `(reset-parameters!)`, `(save-weights! prefix)`, and `(load-weights! prefix)`."
@@ -52,17 +151,37 @@ Supports callable syntax `(mod x ...)`, recursive `(train!)` / `(eval!)`,
     x)
 
   (method (own-parameters)
-    "Return direct trainable parameter tensors owned by this module (excluding submodules)."
-    '())
+    "Return direct trainable leaf parameter tensors owned by this module (excluding submodules).
+Default implementation automatically inspects declared fields in declaration order."
+    (let ((fnames (class-fields (class-of self))))
+      (reverse
+        (fold-left (lambda (acc f)
+                     (if (or (eq? f 'training?) (eq? f 'device))
+                         acc
+                         (%nn-collect-own-params-val (field self f) acc)))
+                   '() fnames))))
 
   (method (submodules)
-    "Return direct child `Module` instances owned by this module."
-    '())
+    "Return direct child `Module` instances owned by this module.
+Default implementation automatically inspects declared fields in declaration order."
+    (let ((fnames (class-fields (class-of self))))
+      (reverse
+        (fold-left (lambda (acc f)
+                     (if (or (eq? f 'training?) (eq? f 'device))
+                         acc
+                         (%nn-collect-submodules-val (field self f) self acc)))
+                   '() fnames))))
 
   (method (parameters)
-    "Recursively collect all trainable parameter tensors from this module and its submodules."
-    (append (self 'own-parameters)
-            (apply append (map (lambda (m) (m 'parameters)) (self 'submodules)))))
+    "Recursively collect all unique trainable parameter tensors from this module and its submodules."
+    (let ((acc '()))
+      (%nn-walk-modules self
+        (lambda (m)
+          (for-each (lambda (p)
+                      (when (and (tensor? p) (not (memq p acc)))
+                        (set! acc (cons p acc))))
+                    (m 'own-parameters))))
+      (reverse acc)))
 
   (method (num-parameters)
     "Return total scalar count of trainable parameters across this module and all submodules."
@@ -70,30 +189,49 @@ Supports callable syntax `(mod x ...)`, recursive `(train!)` / `(eval!)`,
 
   (method (train!)
     "Set training mode (`training? = #t`) recursively on this module and all submodules."
-    (setq training? #t)
-    (for-each (lambda (m) (m 'train!)) (self 'submodules))
+    (%nn-walk-modules self
+      (lambda (m)
+        (set-field! m 'training? #t)))
     self)
 
   (method (eval!)
     "Set evaluation mode (`training? = #f`) recursively on this module and all submodules."
-    (setq training? #f)
-    (for-each (lambda (m) (m 'eval!)) (self 'submodules))
+    (%nn-walk-modules self
+      (lambda (m)
+        (set-field! m 'training? #f)))
     self)
 
   (method (move-own-parameters! dev)
-    "Hook overridden by leaf layers to move their own weight/bias tensors to `dev`."
+    "Move direct trainable leaf parameter tensors owned by this module to `dev`.
+Default implementation automatically moves discovered parameter fields while preserving weight tying."
+    (let ((cache (list '())))
+      (for-each (lambda (f)
+                  (unless (or (eq? f 'training?) (eq? f 'device))
+                    (%nn-move-tensors-in-field! self f %nn-param-tensor?
+                                                (lambda (t) (%nn-leaf-tensor t dev))
+                                                cache)))
+                (class-fields (class-of self))))
     self)
 
   (method (move-buffers! dev)
-    "Hook overridden by modules with non-parameter buffers (e.g. BatchNorm stats, pos-ids)."
+    "Move direct non-gradient buffer tensors owned by this module to `dev`.
+Default implementation automatically moves discovered non-grad tensor fields."
+    (let ((cache (list '())))
+      (for-each (lambda (f)
+                  (unless (or (eq? f 'training?) (eq? f 'device))
+                    (%nn-move-tensors-in-field! self f %nn-buffer-tensor?
+                                                (lambda (t) (t 'to dev))
+                                                cache)))
+                (class-fields (class-of self))))
     self)
 
   (method (to! dev)
-    "Move all parameters and buffers recursively to `dev` ('cpu, 'xpu, 'cuda)."
-    (setq device dev)
-    (self 'move-own-parameters! dev)
-    (self 'move-buffers! dev)
-    (for-each (lambda (m) (m 'to! dev)) (self 'submodules))
+    "Move all parameters and buffers recursively to `dev` ('cpu, 'xpu, 'cuda, 'mps)."
+    (%nn-walk-modules self
+      (lambda (m)
+        (set-field! m 'device dev)
+        (m 'move-own-parameters! dev)
+        (m 'move-buffers! dev)))
     self)
 
   (method (zero-grad!)
