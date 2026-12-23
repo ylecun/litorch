@@ -158,18 +158,19 @@ In LiTorch, **GUIs, 3D scenes, physics simulations, and audio synths never block
 
 Beyond core deep learning (`nnlib`: `ResNet`, `ConvNeXt`, `ViT`, `GPT`, modular `EBM`s, `CTPJEPA` world models), LiTorch ships with an integrated suite of differentiable, scientific, and systems packages (manageable via `./lipip`):
 
-- **Differentiable Key-Value `AssociativeMemory` × Meta FAISS**:
+- **Differentiable Key-Value `AssociativeMemory` × Meta FAISS** *(requires `./lipip install faiss --sys-deps` for FAISS ANN; falls back to pure PyTorch when `'use-faiss #f`)*:
   ```scheme
   (import "nnlib")
+  (import "faiss")   ; from litorch-math: ./lipip install faiss --sys-deps
   (define mem (AssociativeMemory 50000 64 32
                 'similarity 'cosine 'normalization 'entmax15
                 'learnable-temp #t 'top-m 32 'faiss-factory "HNSW32"))
   ;; FAISS finds top-32 candidates; PyTorch gathers & re-scores them with exact autograd!
   (define y (mem (tensor-randn '(16 64))))
   ```
-- **Second-Order & Quasi-Newton Optimization (`lib/optim.scm`)**: Strong-Wolfe CG, BFGS, L-BFGS, and matrix-free Newton-CG on arbitrary PyTorch autograd objectives or entire `Module`s:
+- **Second-Order & Quasi-Newton Optimization (`optim`, install via `./lipip install optim`)**: Strong-Wolfe CG, BFGS, L-BFGS, and matrix-free Newton-CG on arbitrary PyTorch autograd objectives or entire `Module`s:
   ```scheme
-  (import "optim")
+  (import "optim")   ; from litorch-math: ./lipip install optim
   (define (rosenbrock x)
     (let ((x0 (x 'select 0 0)) (x1 (x 'select 0 1)))
       {(1.0 - x0)**2 + 100.0 * (x1 - x0**2)**2}))
