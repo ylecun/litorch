@@ -1,0 +1,6 @@
+((name . "plot")
+ (version . "1.0.0")
+ (description . "Matplotlib-style 2D/3D plotting package (line, scatter, bar, hist, errorbar, boxplot, pie, imshow, heatmap, contour/contourf, quiver, 3D surface, log scales, subplots, legends, colorbars, Qt 6 viewer & SVG/PNG export)")
+ (author . "LiTorch")
+ (entry . "init.scm")
+ (dependencies . ("gui")))

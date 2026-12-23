@@ -154,25 +154,44 @@
 
 ;; ==================== Package & Module Resolution ====================
 
+(define (%pkg-split-env-path s)
+  (let* ((sep (if (eq? (try (os-platform) (catch _ 'linux)) 'windows) #\; #\:))
+         (n   (string-length s)))
+    (let loop ((i 0) (st 0) (acc '()))
+      (cond ((>= i n)
+             (reverse (if (> i st) (cons (substring s st i) acc) acc)))
+            ((eq? (string-ref s i) sep)
+             (loop (+ i 1) (+ i 1)
+                   (if (> i st) (cons (substring s st i) acc) acc)))
+            (else (loop (+ i 1) st acc))))))
+
 (define (%pkg-search-roots)
   (let* ((cur-file (current-load-file))
          (cur-dir  (if cur-file (%path-dirname cur-file) ""))
+         (env-pkgs (let ((e (getenv "LITORCH_PACKAGE_PATH")))
+                     (if (and e (> (string-length e) 0)) (%pkg-split-env-path e) '())))
          (local-pk ".litorch/packages")
          (exe-dir  (executable-dir))
          (exe-pkgs (if exe-dir (%path-join exe-dir "packages") #f)))
     (%dedup-strings
       (append (list ".")
               (if (> (string-length cur-dir) 0) (list cur-dir) '())
+              env-pkgs
               (if (directory? local-pk) (list local-pk) '())
               (if (directory? *package-dir*) (list *package-dir*) '())
               (if (directory? "packages") (list "packages") '())
               (if (and exe-pkgs (directory? exe-pkgs)) (list exe-pkgs) '())
               *load-path*))))
 
+(define (package-search-roots)
+  "Return the full ordered list of directories searched by `import`, `libload`, and `resolve-package-path`
+(cwd, current file dir, `LITORCH_PACKAGE_PATH`, `.litorch/packages`, `*package-dir*`, `packages/`, and `*load-path*`)."
+  (%pkg-search-roots))
+
 (define (resolve-package-path name)
   "Resolve a package or module name (`\"nnlib\"`, `\"my_pkg\"`, `\"pkg.submod\"`, or a path)
-to its entry `.scm` file. Searches cwd, current file dir, `.litorch/packages`,
-`*package-dir*` (`~/.litorch/packages`), and `*load-path*` (`lib/`, etc.).
+to its entry `.scm` file. Searches cwd, current file dir, `LITORCH_PACKAGE_PATH`, `.litorch/packages`,
+`*package-dir*` (`~/.litorch/packages`), `packages/`, and `*load-path*` (`lib/`, etc.).
 Checks `<dir>/<pkg>/package.scm` (`entry`), `<dir>/<pkg>/init.scm`,
 `<dir>/<pkg>/<base>.scm`, and `<dir>/<pkg>.scm`."
   (let* ((raw  (if (symbol? name) (symbol->string name) name))
@@ -215,13 +234,35 @@ Checks `<dir>/<pkg>/package.scm` (`entry`), `<dir>/<pkg>/init.scm`,
               (let ((hit (check-dir-entry (car roots))))
                 (if hit hit (loop (cdr roots)))))))))
 
-;; Upgrade `resolve-load-path` so legacy `(load "my_pkg")` / `(libload "my_pkg")` also
-;; automatically find user-installed packages in `~/.litorch/packages`!
+;; Upgrade `resolve-load-path` and `libload` so legacy `(load "my_pkg")` / `(libload "my_pkg")`
+;; also automatically find installed packages in `~/.litorch/packages` and report helpful registry hints!
 (define %prelude-resolve-load-path resolve-load-path)
 (define (resolve-load-path name)
   "Resolve library/package/file `name` across cwd, current file dir, installed packages, and `*load-path*`."
   (or (%prelude-resolve-load-path name)
       (resolve-package-path name)))
+
+(define (%pkg-not-found-msg ctx name)
+  (let* ((s    (if (symbol? name) (symbol->string name) name))
+         (reg  (try (%pkg-registry-find s) (catch _ #f)))
+         (hint (if reg
+                   (let ((src (or (%pkg-alist-ref reg 'url #f) (%pkg-alist-ref reg 'source #f))))
+                     (format "\n  Hint: ~s is an external package in the LiTorch registry~a.\n  Install it with: ./lipip install ~a  (or `(install-package ~s)`)"
+                             s (if (string? src) (format " (~a)" src) "") s s))
+                   "")))
+    (format "~a: cannot find ~s (searched ~s)~a" ctx s (%pkg-search-roots) hint)))
+
+(define (libload path)
+  "Lush-style load-once: resolve and load `path` across `*load-path*` and `*package-dir*` only if not already loaded."
+  (let ((resolved (resolve-load-path path)))
+    (unless resolved
+      (error (%pkg-not-found-msg "libload" path)))
+    (if (dict-has? *loaded-files* resolved)
+        #f
+        (begin
+          (dict-set! *loaded-files* resolved #t)
+          (%raw-load resolved)
+          #t))))
 
 ;; ==================== Module Namespace Runtime ====================
 
@@ -266,8 +307,7 @@ Options: `'reload? #t` forces re-evaluation in place."
          (pkg-str  (if (symbol? name) (symbol->string name) name))
          (resolved (resolve-package-path pkg-str)))
     (unless resolved
-      (error (format "import-module: cannot find package or module ~s.\n  Try `(install-package ~s)` or check `*package-dir*` (~a) and `*load-path*`."
-                     pkg-str pkg-str *package-dir*)))
+      (error (%pkg-not-found-msg "import-module" pkg-str)))
     (let* ((canon (canonical-path resolved))
            (cached (dict-ref *loaded-modules* canon #f)))
       (cond

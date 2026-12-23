@@ -12,7 +12,7 @@ LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively o
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  Interactive Surfaces:  GNU Readline REPL  │  Qt 6 IDE (litorch-ide)  │ CLI  │
+│  Interactive Surfaces:  GNU Readline REPL  │  Qt 6 IDE  │  CLI / Scripts     │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │  Language Frontend:  Scheme + Dot-OOP + Macros + {Infix} + [Slice] + Match   │
 │                      Python-style Modules (import ... as) & ./lipip packages │
@@ -24,11 +24,11 @@ LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively o
 │  Runtime Core:  libtorch (CPU/XPU/CUDA/MPS)  │  Deterministic O(1) RC + GC   │
 │                 C/C++ FFI (libffi + headers) │  C++ VM Execution Tracer      │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│  Core Libraries (lib/)         │  14 Core Packages + 5 Sibling Repos (lipip) │
-│  nnlib, optim, image, audio,   │  Core: dl_opt, shape_verify, ad_compile,    │
-│  video, data, openvino,        │  sym, z3, jepa, diffusion, fixedpoint,      │
-│  profile, remote, match, pkg   │  translate, trace, dwim, os (+ litorch-ide, │
-│                                │  -cad, -music, -sim, -math via ./lipip)     │
+│  Core Libraries (lib/)         │  18 Core Packages + 4 Sibling Repos (lipip) │
+│  nnlib, optim, image, audio,   │  Core: gui, plot, ide, remote_session,      │
+│  video, data, openvino,        │  dl_opt, shape_verify, ad_compile, sym, z3, │
+│  profile, remote, match, pkg   │  jepa, diffusion, fixedpoint, translate,    │
+│                                │  trace, dwim, os (+ -cad/-music/-sim/-math) │
 └────────────────────────────────┴─────────────────────────────────────────────┘
 ```
 
@@ -38,7 +38,7 @@ LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively o
 - **Two-Tier Compiler**: Automatic direct-threaded bytecode VM (outperforming CPython 3.13 on pure recursion/loops, with checked `int64` overflow promotion) + Lush-style inline C++17/C++20 transpiler (`define-native`, `c-inline`, `define-native-autograd`) compiled directly via `exec-argv` with `-O3 -march=native` and content-hashed caching (~65–75× faster than Python).
 - **First-Class PyTorch (`libtorch`) & Deterministic GC**: Functional (`tensor-*`, `nn-*`, `linalg-*`, `fft-*`) and OOP (`(t.matmul b)`, `(loss.backward!)`) tensor APIs, `lib/nnlib` (`Module` with automatic field-based parameter, buffer, and submodule discovery, ResNet/ConvNeXt/ViT/GPT, EBMs, CTP-JEPA, `AssociativeMemory`, native `.safetensors` Hugging Face Hub), and O(1) reference-counted memory reclamation with Bacon-Rajan cycle collection.
 - **Homoiconic DL Compiler & Neuro-Symbolic Suite**: Algebraic graph optimizer & multi-backend GPU fused kernel codegen (`nvcc` CUDA, Apple Metal/MPS, Intel XPU/SYCL with zero-copy strided broadcasting, mixed precision, and CPU OpenMP fallback in `packages/dl_opt` & `packages/sym`), Microsoft Z3 static symbolic tensor shape verifier (`packages/shape_verify`), zero-tape CPU/GPU source-to-source Reverse/Forward AD (`packages/ad_compile`), and CWM VM tracing (`packages/trace`).
-- **Modular Sibling-Repo Ecosystem via `lipip`**: Install domain suites on demand without bloating the core build — [`litorch-ide`](https://github.com/ylecun/litorch-ide) (`gui`, `plot`, `ide`, `remote_session`), [`litorch-cad`](https://github.com/ylecun/litorch-cad) (`gl3d`, `opencsg`, `cgal`), [`litorch-music`](https://github.com/ylecun/litorch-music) (`music`, `modular`, `analog_synth`, `eurorack_gui`, `neural_synth`, `jazz_*`), [`litorch-sim`](https://github.com/ylecun/litorch-sim) (`mujoco`, `raylib`, `control`, `rl`), and [`litorch-math`](https://github.com/ylecun/litorch-math) (`nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm`).
+- **Modular Sibling-Repo Ecosystem via `lipip`**: Standard Qt 6 `gui`, `plot`, `ide`, and `remote_session` ship in core `packages/`, while specialized domain suites install cleanly via `./lipip install <pkg>` — [`litorch-cad`](https://github.com/ylecun/litorch-cad) (`gl3d`, `opencsg`, `cgal`), [`litorch-music`](https://github.com/ylecun/litorch-music) (`music`, `modular`, `analog_synth`, `eurorack_gui`, `neural_synth`, `jazz_*`), [`litorch-sim`](https://github.com/ylecun/litorch-sim) (`mujoco`, `raylib`, `control`, `rl`), and [`litorch-math`](https://github.com/ylecun/litorch-math) (`nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm`).
 - **Bidirectional PyTorch Translators & DWIM**: 100% local offline PyTorch ↔ LiTorch AST & `torch.fx` translators (`packages/translate`, `scripts/torch2litorch.py`, `scripts/litorch2torch`), plus compile-time natural-language synthesis (`packages/dwim`).
 
 ---

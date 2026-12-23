@@ -1,12 +1,16 @@
 #include "reader.hpp"
 
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
+#include <limits>
 #include <sstream>
 
 namespace litorch {
 
 namespace {
+
+constexpr size_t kMaxReadDepth = 512;
 
 class Parser {
 public:
@@ -30,6 +34,15 @@ public:
     }
 
     Val parse_expr() {
+        if (depth_ >= kMaxReadDepth) {
+            error("maximum nesting depth (" + std::to_string(kMaxReadDepth) + ") exceeded");
+        }
+        struct DepthGuard {
+            size_t& d;
+            explicit DepthGuard(size_t& ref) : d(ref) { ++d; }
+            ~DepthGuard() { --d; }
+        } guard(depth_);
+
         skip_ws_and_comments();
         if (eof()) {
             error("unexpected end of input");
@@ -257,22 +270,24 @@ private:
         if (tok != "+" && tok != "-" && tok != ".") {
             if (tok.size() > 2 && tok[0] == '0' && (tok[1] == 'x' || tok[1] == 'X')) {
                 char* end = nullptr;
+                errno = 0;
                 int64_t iv = std::strtoll(tok.c_str() + 2, &end, 16);
-                if (end && *end == '\0') return Val::make_int(iv);
+                if (end && *end == '\0' && errno != ERANGE) return Val::make_int(iv);
             }
             {
                 char* end = nullptr;
+                errno = 0;
                 int64_t iv = std::strtoll(tok.c_str(), &end, 10);
-                if (end && *end == '\0') {
+                if (end && *end == '\0' && errno != ERANGE) {
                     return Val::make_int(iv);
                 }
             }
             // Try float (must start with digit, '.', '+', or '-')
             char c0 = tok[0];
             if (std::isdigit(static_cast<unsigned char>(c0)) || c0 == '+' || c0 == '-' || c0 == '.') {
-                if (tok == "+inf.0") return Val::make_float(1.0 / 0.0);
-                if (tok == "-inf.0") return Val::make_float(-1.0 / 0.0);
-                if (tok == "+nan.0" || tok == "-nan.0") return Val::make_float(0.0 / 0.0);
+                if (tok == "+inf.0") return Val::make_float(std::numeric_limits<double>::infinity());
+                if (tok == "-inf.0") return Val::make_float(-std::numeric_limits<double>::infinity());
+                if (tok == "+nan.0" || tok == "-nan.0") return Val::make_float(std::numeric_limits<double>::quiet_NaN());
                 char* end = nullptr;
                 double dv = std::strtod(tok.c_str(), &end);
                 if (end && *end == '\0') {
@@ -477,6 +492,7 @@ private:
     size_t pos_ = 0;
     size_t line_ = 1;
     size_t col_ = 1;
+    size_t depth_ = 0;
 };
 
 }  // namespace

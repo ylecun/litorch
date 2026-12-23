@@ -34,35 +34,50 @@ else
 endif
 
 NATIVE_ARCH ?= 0
+SANITIZE    ?= 0
 TORCH_PREFIX_ABS := $(abspath $(TORCH_PREFIX))
 SYS_PREFIX_ABS   := $(abspath $(SYS_PREFIX))
 TORCH_NEEDS_CXX20 := $(shell grep -q -- '-std=c++20\|/std:c++20' "$(TORCH_PREFIX_ABS)/share/cmake/Torch/TorchConfig.cmake" 2>/dev/null && echo 1)
 CXX_STD ?= $(if $(TORCH_NEEDS_CXX20),c++20,c++17)
 
+ifeq ($(SANITIZE),1)
+  SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -g
+else
+  SAN_FLAGS :=
+endif
+
 ifeq ($(UNAME_S),Darwin)
   READLINE_PREFIX := $(shell brew --prefix readline 2>/dev/null || echo $(BREW_PREFIX)/opt/readline)
   LIBFFI_PREFIX   := $(shell brew --prefix libffi 2>/dev/null || echo $(BREW_PREFIX)/opt/libffi)
+  QT_PREFIX       := $(shell brew --prefix qt@6 2>/dev/null || brew --prefix qt 2>/dev/null || echo $(BREW_PREFIX)/opt/qt@6)
 
-  CXXFLAGS := -std=$(CXX_STD) -O3 -Wall -Wextra -Wno-unused-parameter -DLITORCH_TORCH_PREFIX=\"$(TORCH_PREFIX_ABS)\" -fPIC
+  CXXFLAGS := -std=$(CXX_STD) $(if $(filter 1,$(SANITIZE)),-O1,-O3) $(SAN_FLAGS) -Wall -Wextra -Wno-unused-parameter -DLITORCH_TORCH_PREFIX=\"$(TORCH_PREFIX_ABS)\" -fPIC
   ifeq ($(NATIVE_ARCH),1)
     CXXFLAGS += -mcpu=native
   endif
 
-  SHARED_FLAGS := -shared -undefined dynamic_lookup
+  SHARED_FLAGS := -shared -undefined dynamic_lookup $(SAN_FLAGS)
   EXTRA_CORE_INC := -isystem $(READLINE_PREFIX)/include -isystem $(LIBFFI_PREFIX)/include
   SYS_INC_FLAG := -isystem $(SYS_PREFIX_ABS)/include
   SYS_CORE_INC_FLAG := -I$(SYS_PREFIX_ABS)/include
   SYS_LIB_FLAGS := -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
   INCLUDES := -Isrc -Iinclude -isystem $(TORCH_PREFIX_ABS)/include -isystem $(TORCH_PREFIX_ABS)/include/torch/csrc/api/include $(EXTRA_CORE_INC) $(SYS_INC_FLAG)
-  CORE_LDFLAGS := -Wl,-export_dynamic \
+  CORE_LDFLAGS := $(SAN_FLAGS) -Wl,-export_dynamic \
                   -L$(READLINE_PREFIX)/lib -Wl,-rpath,$(READLINE_PREFIX)/lib \
                   -L$(LIBFFI_PREFIX)/lib -Wl,-rpath,$(LIBFFI_PREFIX)/lib \
                   $(SYS_LIB_FLAGS)
-  TORCH_LDFLAGS := -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib \
+  TORCH_LDFLAGS := $(SAN_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib \
                    $(SYS_LIB_FLAGS)
   XPU_RPATH :=
   TORCH_LIBS := -ltorch -ltorch_cpu -lc10
   CORE_LIBS  := -lffi -lreadline -ldl -pthread
+
+  QT_INCLUDES := -F$(QT_PREFIX)/lib -isystem $(QT_PREFIX)/include \
+                 -isystem $(QT_PREFIX)/lib/QtCore.framework/Headers \
+                 -isystem $(QT_PREFIX)/lib/QtGui.framework/Headers \
+                 -isystem $(QT_PREFIX)/lib/QtWidgets.framework/Headers
+  QT_LIBS     := -F$(QT_PREFIX)/lib -Wl,-rpath,$(QT_PREFIX)/lib -framework QtWidgets -framework QtGui -framework QtCore
+  HAS_QT_GUI  := $(wildcard $(QT_PREFIX)/lib/QtWidgets.framework/Headers/QWidget)
 
   VIDEO_SO   := build/liblitorch_video_macos.so
   FFMPEG_PREFIX     ?= $(shell brew --prefix ffmpeg 2>/dev/null || echo $(SYS_PREFIX_ABS))
@@ -86,7 +101,7 @@ ifeq ($(UNAME_S),Darwin)
 else
   OPENVINO_PREFIX ?= $(if $(wildcard .opt/openvino/include/openvino/openvino.hpp),.opt/openvino,$(if $(wildcard $(TORCH_PREFIX_ABS)/include/openvino/openvino.hpp),$(TORCH_PREFIX_ABS),/opt/intel/openvino/runtime))
 
-  CXXFLAGS := -std=$(CXX_STD) -O3 -Wall -Wextra -Wno-unused-parameter -D_GLIBCXX_USE_CXX11_ABI=$(CXX11_ABI) -DLITORCH_TORCH_PREFIX=\"$(TORCH_PREFIX_ABS)\" -fPIC
+  CXXFLAGS := -std=$(CXX_STD) $(if $(filter 1,$(SANITIZE)),-O1,-O3) $(SAN_FLAGS) -Wall -Wextra -Wno-unused-parameter -D_GLIBCXX_USE_CXX11_ABI=$(CXX11_ABI) -DLITORCH_TORCH_PREFIX=\"$(TORCH_PREFIX_ABS)\" -fPIC
   ifeq ($(NATIVE_ARCH),1)
     CXXFLAGS += -march=native
   endif
@@ -129,11 +144,11 @@ else
     endif
   endif
 
-  SHARED_FLAGS := -shared
+  SHARED_FLAGS := -shared $(SAN_FLAGS)
   EXTRA_CORE_INC :=
   INCLUDES := -Isrc -Iinclude -isystem $(TORCH_PREFIX_ABS)/include -isystem $(TORCH_PREFIX_ABS)/include/torch/csrc/api/include $(SYS_INC_FLAG)
-  CORE_LDFLAGS  := -rdynamic $(SYS_LIB_FLAGS)
-  TORCH_LDFLAGS := -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS)
+  CORE_LDFLAGS  := $(SAN_FLAGS) -rdynamic $(SYS_LIB_FLAGS)
+  TORCH_LDFLAGS := $(SAN_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS)
   TORCH_LIBS := -ltorch -ltorch_cpu -lc10
   ifeq ($(ENABLE_XPU),1)
     TORCH_LIBS += -Wl,--no-as-needed -ltorch_xpu -lc10_xpu -Wl,--as-needed
@@ -144,6 +159,14 @@ else
     CXXFLAGS += -DLITORCH_WITH_CUDA=1
   endif
   CORE_LIBS  := -lffi -lreadline -ldl -pthread
+
+  QT6_INC_DIR := $(firstword $(wildcard $(SYS_PREFIX_ABS)/include/qt6 /usr/include/x86_64-linux-gnu/qt6 /usr/include/aarch64-linux-gnu/qt6 /usr/include/qt6))
+  QT_INCLUDES := -isystem $(QT6_INC_DIR) \
+                 -isystem $(QT6_INC_DIR)/QtCore \
+                 -isystem $(QT6_INC_DIR)/QtGui \
+                 -isystem $(QT6_INC_DIR)/QtWidgets
+  QT_LIBS     := -lQt6Widgets -lQt6Gui -lQt6Core
+  HAS_QT_GUI  := $(wildcard $(QT6_INC_DIR)/QtWidgets/QWidget)
 
   VIDEO_SO   := build/liblitorch_video.so
   FFMPEG_PREFIX     ?= $(if $(wildcard .opt/ffmpeg/include/libavformat/avformat.h),.opt/ffmpeg,/usr)
@@ -182,11 +205,12 @@ TORCH_SO := build/liblitorch_torch.so
 EXT_SO := build/libcpp_ext_sample.so
 DATA_SO := build/liblitorch_data.so
 OS_SO   := build/liblitorch_os.so
+GUI_SO  := build/liblitorch_qt.so
 OV_SO   := build/liblitorch_ov.so
 
-OPTIONAL_SOS := $(if $(HAS_VIDEO),$(VIDEO_SO),)
+OPTIONAL_SOS := $(if $(HAS_QT_GUI),$(GUI_SO),) $(if $(HAS_VIDEO),$(VIDEO_SO),)
 
-.PHONY: all core torch test test-core test-ci test-translate ext data os video openvino clean
+.PHONY: all core torch test test-core test-ci test-san test-translate ext data os gui video openvino clean
 
 all: $(TARGET) $(TORCH_SO) $(EXT_SO) $(DATA_SO) $(OS_SO) $(OPTIONAL_SOS)
 
@@ -219,6 +243,9 @@ $(DATA_SO): src/dataloader_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 $(OS_SO): src/os_ext.cpp include/litorch_ffi_core.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) -Isrc -Iinclude $< -pthread -o $@
 
+$(GUI_SO): src/gui_qt.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(TORCH_LIBS) $(QT_LIBS) -o $@
+
 ifeq ($(UNAME_S),Darwin)
 $(VIDEO_SO): src/video_ext.cpp src/video_macos.mm include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) -ObjC++ -fobjc-arc src/video_macos.mm -x c++ src/video_ext.cpp -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(SYS_LIB_FLAGS) $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
@@ -233,12 +260,14 @@ $(OV_SO): src/openvino_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 ext: $(EXT_SO)
 data: $(DATA_SO)
 os: $(OS_SO)
+gui: $(GUI_SO)
 video: $(VIDEO_SO)
 openvino: $(OV_SO)
 
-# Core Scheme/VM/GC/OOP/Package tests (no LibTorch required)
-test-core: $(TARGET) $(OS_SO)
+# Core Scheme/VM/GC/OOP/Package tests
+test-core: $(TARGET) $(TORCH_SO) $(OS_SO)
 	./$(TARGET) tests/test_scheme.scm
+	./$(TARGET) tests/test_hardening.scm
 	./$(TARGET) tests/test_match.scm
 	./$(TARGET) tests/test_oop.scm
 	./$(TARGET) tests/test_pkg.scm
@@ -270,11 +299,21 @@ test-ci: $(TARGET) $(TORCH_SO) $(EXT_SO) $(DATA_SO) $(OS_SO) test-core
 	./$(TARGET) tests/test_diffusion.scm
 	./$(TARGET) tests/test_fixedpoint.scm
 
+test-san:
+	ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 $(MAKE) USE_XPU=0 USE_CUDA=0 SANITIZE=1 test-core
+	ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./$(TARGET) tests/test_ffi.scm
+	ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./$(TARGET) tests/test_tensor.scm
+
 test: all test-ci
 	./$(TARGET) tests/test_memory.scm
 	./$(TARGET) tests/test_hub.scm
 	./$(TARGET) tests/test_audio.scm
 	@if [ -f .opt/z3/z3/lib/libz3.so ] || [ -f .opt/z3/z3/lib/libz3.dylib ]; then ./$(TARGET) tests/test_z3.scm && ./$(TARGET) tests/test_shape_verify.scm; fi
+	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_gui.scm; fi
+	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_plot.scm; fi
+	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_remote_session.scm; fi
+	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_ide.scm; fi
+	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_image.scm; fi
 	@if [ -f $(VIDEO_SO) ]; then ./$(TARGET) tests/test_video.scm; fi
 	@if [ -d "$$HOME/Data/imagenet-1k/data" ]; then ./$(TARGET) tests/test_imagenet.scm; fi
 	@if [ -f $(OV_SO) ]; then ./$(TARGET) tests/test_openvino.scm; fi

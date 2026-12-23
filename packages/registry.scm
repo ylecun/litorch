@@ -193,16 +193,13 @@
    (alias . "vm")
    (description . "Example installable LiTorch package: clean unprefixed 2D/3D vector & geometry helpers"))
 
-  ;; ==================== Official Sibling Repository: ylecun/litorch-ide ====================
-
   ((name . "gui")
    (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-ide.git")
-   (ref . "main")
-   (subdir . "packages/gui")
+   (kind . local)
+   (path . "packages/gui")
    (alias . "gui")
    (native-so . "build/liblitorch_qt.so")
+   (make-target . "gui")
    (system-deps . (
      ((name . "Qt 6 Widgets")
       (pkg-config . "Qt6Widgets")
@@ -216,11 +213,10 @@
 
   ((name . "plot")
    (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-ide.git")
-   (ref . "main")
-   (subdir . "packages/plot")
+   (kind . local)
+   (path . "packages/plot")
    (alias . "plt")
+   (dependencies . ("gui"))
    (system-deps . (
      ((name . "Qt 6 Widgets")
       (pkg-config . "Qt6Widgets")
@@ -234,11 +230,10 @@
 
   ((name . "ide")
    (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-ide.git")
-   (ref . "main")
-   (subdir . "packages/ide")
+   (kind . local)
+   (path . "packages/ide")
    (alias . "ide")
+   (dependencies . ("gui"))
    (system-deps . (
      ((name . "Qt 6 Widgets")
       (pkg-config . "Qt6Widgets")
@@ -252,11 +247,10 @@
 
   ((name . "remote_session")
    (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-ide.git")
-   (ref . "main")
-   (subdir . "packages/remote_session")
+   (kind . local)
+   (path . "packages/remote_session")
    (alias . "rs")
+   (dependencies . ("gui" "plot"))
    (system-deps . (
      ((name . "Qt 6 Widgets")
       (pkg-config . "Qt6Widgets")

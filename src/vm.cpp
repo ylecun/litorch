@@ -1734,15 +1734,24 @@ struct VmState {
         frames.resize(4096);
     }
 
+    static constexpr size_t kMaxVmStack  = 1048576;
+    static constexpr size_t kMaxVmFrames = 16384;
+
     inline void ensure_stack(size_t needed) {
         if (needed > stack.size()) {
-            stack.resize(std::max(needed, stack.size() * 2));
+            if (needed > kMaxVmStack) {
+                throw LispError("VM value stack overflow (maximum stack size exceeded)");
+            }
+            stack.resize(std::min(kMaxVmStack, std::max(needed, stack.size() * 2)));
         }
     }
 
     inline void ensure_frames(size_t needed) {
         if (needed > frames.size()) {
-            frames.resize(std::max(needed, frames.size() * 2));
+            if (needed > kMaxVmFrames) {
+                throw LispError("VM call stack overflow (maximum recursion depth exceeded; use tail recursion)");
+            }
+            frames.resize(std::min(kMaxVmFrames, std::max(needed, frames.size() * 2)));
         }
     }
 };

@@ -132,21 +132,21 @@ User packages install into **`~/.litorch/packages/`** (overridable via `$LITORCH
 
 ## 4. Core Libraries (`lib/`), Core Packages (`packages/`) & Official Sibling Repositories
 
-LiTorch keeps the **core runtime, PyTorch/autograd stack, and homoiconic compiler** lean inside `ylecun/litorch`, while domain ecosystems live in 5 official `lipip`-managed sibling repositories (indexed in `packages/registry.scm`):
+LiTorch keeps the **core runtime, PyTorch/autograd stack, Qt 6 GUI/plotting/IDE, and homoiconic compiler** inside `ylecun/litorch`, while specialized domain ecosystems live in 4 official `lipip`-managed sibling repositories (indexed in `packages/registry.scm`):
 
 - **Core Libraries (`lib/`)**: `prelude`, `docs`, `compiler`, `pretty`, `infix`, `match`, `pkg`, `nnlib`, `data`, `audio`, `image`, `video`, `openvino`, `profile`, `remote`.
-- **Core Bundled Packages (`packages/`, 14 packages)**:
+- **Core Bundled Packages (`packages/`, 18 packages)**:
+  - **GUI, Plotting, IDE & Cluster UI**: `gui`, `plot`, `ide`, `remote_session`
   - **Homoiconic DL Compiler & Symbolic/SMT**: `sym`, `z3`, `dl_opt`, `shape_verify`, `ad_compile`
   - **Deep Learning Architectures**: `jepa`, `diffusion`, `fixedpoint`
   - **Translators, Synthesis, Tracing & OS**: `translate`, `py_compat`, `trace`, `dwim`, `os`, `vecmath`
-- **Official Sibling Repositories (32 packages, installable via `./lipip install <pkg>` or `./lipip install gh:ylecun/<repo>`)**:
-  - [`ylecun/litorch-ide`](https://github.com/ylecun/litorch-ide) — `gui`, `plot`, `ide`, `remote_session`
+- **Official Sibling Repositories (28 packages, installable via `./lipip install <pkg>` or `./lipip install gh:ylecun/<repo>`)**:
   - [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad) — `gl3d`, `opencsg`, `cgal`
   - [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music) — `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`
   - [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim) — `mujoco`, `raylib`, `control`, `rl`
   - [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math) — `nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm`
 
-Core bundled packages are immediately importable (`(import "sym" as 'sym)`). Sibling-repo packages are one command away (`./lipip install nummath`, `./lipip install gui --sys-deps`, or `./lipip install gh:ylecun/litorch-music`).
+Core bundled packages are immediately importable (`(import "gui")`, `(import "plot" as 'plt)`, `(import "sym" as 'sym)`). Sibling-repo packages are installed explicitly via `lipip` (`./lipip install nummath`, `./lipip install gl3d --sys-deps`, or `./lipip install gh:ylecun/litorch-music`).
 
 ---
 
@@ -248,8 +248,7 @@ From Scheme, use `(check-system-deps "gui")`, `(install-system-deps! "gui" 'dry-
 
 | Repository | Owned Packages | Install Bundle |
 |---|---|---|
-| [`ylecun/litorch`](https://github.com/ylecun/litorch) (Core) | Runtime VM/GC/FFI/LibTorch (`src/`, `lib/`), `dl_opt`, `shape_verify`, `ad_compile`, `sym`, `z3`, `jepa`, `diffusion`, `fixedpoint`, `translate`, `py_compat`, `trace`, `dwim`, `os`, `vecmath` | *(built-in)* |
-| [`ylecun/litorch-ide`](https://github.com/ylecun/litorch-ide) | `gui`, `plot`, `ide`, `remote_session` | `./lipip install gh:ylecun/litorch-ide --sys-deps` |
+| [`ylecun/litorch`](https://github.com/ylecun/litorch) (Core) | Runtime VM/GC/FFI/LibTorch (`src/`, `lib/`), `gui`, `plot`, `ide`, `remote_session`, `dl_opt`, `shape_verify`, `ad_compile`, `sym`, `z3`, `jepa`, `diffusion`, `fixedpoint`, `translate`, `py_compat`, `trace`, `dwim`, `os`, `vecmath` | *(built-in)* |
 | [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad) | `gl3d`, `opencsg`, `cgal` | `./lipip install gh:ylecun/litorch-cad --sys-deps` |
 | [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music) | `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords` | `./lipip install gh:ylecun/litorch-music --sys-deps` |
 | [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim) | `mujoco`, `raylib`, `control`, `rl` | `./lipip install gh:ylecun/litorch-sim` |

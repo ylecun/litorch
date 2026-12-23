@@ -371,15 +371,23 @@ Waveform is a float32 tensor in [-1, 1] of shape [N] (mono) or [C, N] (multi-cha
 
 (define (audio-play sig sr)
   "Play waveform tensor at sample rate `sr` via macOS `afplay`, PulseAudio (`paplay`), or ALSA (`aplay`)."
-  (let ((tmp "/tmp/litorch_audio_play.wav"))
-    (audio-save! sig sr tmp)
-    (let* ((cmd (if (eq? (os-platform) 'macos)
-                    (format "afplay ~s" tmp)
-                    (format "(command -v paplay >/dev/null && paplay ~s) || aplay -q ~s" tmp tmp)))
-           (res (shell-exec cmd)))
-      (unless (= (car res) 0)
-        (println (format "audio-play failed (exit ~a): ~a" (car res) (cadr res))))
-      (= (car res) 0))))
+  (let ((tmp (format "~a/litorch_audio_play_~a.wav"
+                     (system-temp-dir)
+                     (inexact->exact (floor (* 1000.0 (time-ms)))))))
+    (try
+      (begin
+        (audio-save! sig sr tmp)
+        (let* ((res (if (eq? (os-platform) 'macos)
+                        (exec-argv (list "afplay" tmp))
+                        (let ((r1 (try (exec-argv (list "paplay" tmp)) (catch _ (list 127 "")))))
+                          (if (= (car r1) 0) r1 (exec-argv (list "aplay" "-q" tmp)))))))
+          (remove-path! tmp)
+          (unless (= (car res) 0)
+            (println (format "audio-play failed (exit ~a): ~a" (car res) (cadr res))))
+          (= (car res) 0)))
+      (catch err
+        (remove-path! tmp)
+        (error err)))))
 
 (define (audio-to-mono x)
   "Convert stereo/multi-channel [C, N] waveform to mono [N] by channel averaging."

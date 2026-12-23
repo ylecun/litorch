@@ -21,6 +21,8 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # ---------------- Platform & Compiler Flags ----------------
 
+option(LITORCH_SANITIZE "Enable AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+
 if(MSVC)
     add_compile_options(/EHsc /bigobj /utf-8 /W3 /wd4244 /wd4267 /wd4996 /wd4251 /wd4275)
     add_compile_definitions(
@@ -29,7 +31,12 @@ if(MSVC)
         WIN32_LEAN_AND_MEAN
     )
 else()
-    add_compile_options(-O3 -Wall -Wextra -Wno-unused-parameter -fPIC)
+    if(LITORCH_SANITIZE)
+        add_compile_options(-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wno-unused-parameter -fPIC)
+        add_link_options(-fsanitize=address,undefined)
+    else()
+        add_compile_options(-O3 -Wall -Wextra -Wno-unused-parameter -fPIC)
+    endif()
     if(UNIX AND NOT APPLE)
         add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=1)
     endif()
@@ -207,6 +214,11 @@ elseif(APPLE)
     set_target_properties(litorch PROPERTIES BUILD_RPATH "@executable_path")
 endif()
 
+if(UNIX)
+    add_library(litorch_os SHARED src/os_ext.cpp)
+    target_link_libraries(litorch_os PRIVATE litorch_core)
+endif()
+
 # ---------------- PyTorch Backend Plugin (litorch_torch) ----------------
 
 if(LITORCH_HAS_TORCH)
@@ -227,6 +239,14 @@ if(LITORCH_HAS_TORCH)
     # Sample C++ FFI extension
     add_library(cpp_ext_sample SHARED examples/core/cpp_ext_sample.cpp)
     target_link_libraries(cpp_ext_sample PRIVATE litorch_core litorch_torch)
+
+    # Optional Qt 6 GUI extension (`packages/gui`, `packages/plot`, `packages/ide`, `packages/remote_session`)
+    find_package(Qt6 COMPONENTS Widgets QUIET)
+    if(Qt6_FOUND)
+        message(STATUS "LiTorch: Found Qt 6 — enabling litorch_qt")
+        add_library(litorch_qt SHARED src/gui_qt.cpp)
+        target_link_libraries(litorch_qt PRIVATE litorch_core litorch_torch Qt6::Widgets)
+    endif()
 
     # Optional Windows FFmpeg Video extension (VideoReader / VideoWriter)
     if(WIN32)

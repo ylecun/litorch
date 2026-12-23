@@ -159,9 +159,11 @@ public:
         pos_ += n;
     }
 
+    size_t remaining() const { return size_ - pos_; }
+
 private:
     void need(size_t n) {
-        if (pos_ + n > size_) {
+        if (n > size_ - pos_) {
             throw LispError("remote: truncated binary RPC payload");
         }
     }
@@ -272,7 +274,12 @@ void encode_val(BinWriter& w, const Val& v, int depth = 0) {
     throw LispError("remote: cannot serialize value of type '" + v.type_name() + "'");
 }
 
-Val decode_val(BinReader& r, EnvObj* env = nullptr) {
+constexpr uint64_t kMaxWireFrameBytes = 512ULL * 1024ULL * 1024ULL;
+
+Val decode_val(BinReader& r, EnvObj* env = nullptr, int depth = 0) {
+    if (depth > 512) {
+        throw LispError("remote: maximum deserialization nesting depth exceeded");
+    }
     uint8_t tag = r.u8();
     switch (tag) {
         case TAG_NIL: return Val::nil();
@@ -285,17 +292,23 @@ Val decode_val(BinReader& r, EnvObj* env = nullptr) {
         case TAG_STRING: return make_string(r.str());
         case TAG_LIST: {
             uint32_t n = r.u32();
+            if (n > r.remaining()) {
+                throw LispError("remote: malformed list length exceeds remaining RPC payload");
+            }
             std::vector<Val> elems;
             elems.reserve(n);
-            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r, env));
+            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r, env, depth + 1));
             return vec_to_list(elems);
         }
         case TAG_PAIR: {
             uint32_t n = r.u32();
+            if (n > r.remaining()) {
+                throw LispError("remote: malformed pair length exceeds remaining RPC payload");
+            }
             std::vector<Val> elems;
             elems.reserve(n);
-            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r, env));
-            Val tail = decode_val(r, env);
+            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r, env, depth + 1));
+            Val tail = decode_val(r, env, depth + 1);
             for (auto it = elems.rbegin(); it != elems.rend(); ++it) {
                 tail = make_cons(std::move(*it), std::move(tail));
             }
@@ -303,18 +316,24 @@ Val decode_val(BinReader& r, EnvObj* env = nullptr) {
         }
         case TAG_VECTOR: {
             uint32_t n = r.u32();
+            if (n > r.remaining()) {
+                throw LispError("remote: malformed vector length exceeds remaining RPC payload");
+            }
             std::vector<Val> elems;
             elems.reserve(n);
-            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r, env));
+            for (uint32_t i = 0; i < n; ++i) elems.push_back(decode_val(r, env, depth + 1));
             return make_vector(std::move(elems));
         }
         case TAG_DICT: {
             uint32_t n = r.u32();
+            if (n > r.remaining()) {
+                throw LispError("remote: malformed dict length exceeds remaining RPC payload");
+            }
             Val d = make_dict();
             auto* dm = d.as_dict();
             for (uint32_t i = 0; i < n; ++i) {
                 std::string k = r.str();
-                Val v = decode_val(r, env);
+                Val v = decode_val(r, env, depth + 1);
                 dm->map()[k] = std::move(v);
             }
             return d;
@@ -325,6 +344,9 @@ Val decode_val(BinReader& r, EnvObj* env = nullptr) {
             std::vector<int64_t> shape(ndim);
             for (uint8_t i = 0; i < ndim; ++i) shape[i] = r.i64();
             uint64_t nbytes = r.u64();
+            if (nbytes > r.remaining()) {
+                throw LispError("remote: malformed tensor byte length exceeds remaining RPC payload");
+            }
             std::vector<uint8_t> raw(static_cast<size_t>(nbytes));
             if (nbytes > 0) {
                 r.read_bytes(raw.data(), static_cast<size_t>(nbytes));
@@ -458,6 +480,10 @@ bool read_frame_ch(const WireChannel& ch, MsgType& out_type, std::vector<uint8_t
     }
     out_type = static_cast<MsgType>(hr.u8());
     uint64_t len = hr.u64();
+    if (len > kMaxWireFrameBytes) {
+        throw LispError("remote: RPC frame size " + std::to_string(len) + " exceeds maximum allowed (" +
+                        std::to_string(kMaxWireFrameBytes) + " bytes)");
+    }
     out_payload.resize(static_cast<size_t>(len));
     if (len > 0 && !ch.read_exact(out_payload.data(), static_cast<size_t>(len))) {
         throw LispError("remote: truncated RPC frame payload");
@@ -537,6 +563,10 @@ bool read_frame(int fd, MsgType& out_type, std::vector<uint8_t>& out_payload) {
     }
     out_type = static_cast<MsgType>(hr.u8());
     uint64_t len = hr.u64();
+    if (len > kMaxWireFrameBytes) {
+        throw LispError("remote: RPC frame size " + std::to_string(len) + " exceeds maximum allowed (" +
+                        std::to_string(kMaxWireFrameBytes) + " bytes)");
+    }
     out_payload.resize(static_cast<size_t>(len));
     if (len > 0 && !read_exact(fd, out_payload.data(), static_cast<size_t>(len))) {
         throw LispError("remote: truncated RPC frame payload");

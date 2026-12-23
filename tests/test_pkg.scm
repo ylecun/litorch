@@ -279,8 +279,12 @@
 ;; 5i. Test `list-packages`, core bundled packages, remote sibling-repo registry & `uninstall-package`
 (define lp (list-packages 'quiet? #t))
 (assert-true (>= (length (cdr (assq 'installed lp))) 6) "list-packages tracks installed packages")
-(assert-true (>= (length (cdr (assq 'bundled lp))) 10) "list-packages lists core bundled packages")
-(assert-true (>= (length (cdr (assq 'remote lp))) 30) "list-packages lists sibling-repository remote packages")
+(assert-true (>= (length (cdr (assq 'bundled lp))) 18) "list-packages lists 18 core bundled packages")
+(assert-true (>= (length (cdr (assq 'remote lp))) 28) "list-packages lists sibling-repository remote packages")
+(assert-true (string? (resolve-package-path "gui")) "resolves core package gui")
+(assert-true (string? (resolve-package-path "plot")) "resolves core package plot")
+(assert-true (string? (resolve-package-path "ide")) "resolves core package ide")
+(assert-true (string? (resolve-package-path "remote_session")) "resolves core package remote_session")
 (assert-true (string? (resolve-package-path "sym")) "resolves core package sym")
 (assert-true (string? (resolve-package-path "dl_opt")) "resolves core package dl_opt")
 (assert-true (string? (resolve-package-path "dwim")) "resolves core package dwim")
@@ -306,6 +310,31 @@
 ;; 6. Verify legacy global `(import "nnlib")` still works 100% backwards-compatibly!
 (import "nnlib")
 (assert-true (class? Linear) "legacy `(import \"nnlib\")` still exposes Linear globally")
+
+;; 7. Verify `package-search-roots`, `LITORCH_PACKAGE_PATH`, and registry install hints
+(assert-true (list? (package-search-roots)) "package-search-roots returns a list")
+(assert-true (member "packages" (package-search-roots)) "package-search-roots includes bundled packages/")
+(let ((err-msg ""))
+  (try
+    (libload "raylib")
+    (catch e (set! err-msg (format "~a" e))))
+  (assert-true (and (%pkg-str-contains? err-msg "./lipip install raylib")
+                    (%pkg-str-contains? err-msg "litorch-sim"))
+               "libload prints actionable lipip registry hint when external package is missing"))
+
+;; Test LITORCH_PACKAGE_PATH resolution via subprocess
+(let* ((env-pkg-dir (format "~a/litorch_env_pkg_test_~a" (system-temp-dir) (inexact->exact (floor (* 1000.0 (time-ms))))))
+       (mod-dir     (%path-join env-pkg-dir "envdemo")))
+  (mkdir-p mod-dir)
+  (write-file (%path-join mod-dir "init.scm") "(define envdemo-val 12345)\n")
+  (let* ((opts (make-dict))
+         (env  (make-dict)))
+    (dict-set! env "LITORCH_PACKAGE_PATH" env-pkg-dir)
+    (dict-set! opts 'env env)
+    (let ((res (exec-argv (list "./litorch" "-e" "(begin (import \"envdemo\") envdemo-val)") opts)))
+      (remove-path! env-pkg-dir)
+      (assert-true (and (= (car res) 0) (%pkg-str-contains? (cadr res) "12345"))
+                   "LITORCH_PACKAGE_PATH resolves external package directories"))))
 
 (println "PASS: test_pkg.scm")
 

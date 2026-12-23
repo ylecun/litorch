@@ -7,12 +7,12 @@ The `examples/` directory mirrors the sections on the [main documentation front 
 - [`core/`](core/) — Core language, native C++17 compiler benchmarks, and C/C++ FFI
 - [`deep-learning/`](deep-learning/) — `lib/nnlib` neural nets, Vision, EBMs, Diffusion/Flow Matching, Implicit Fixed-Point Dynamics (RBP/DEQ/OptNet), and JEPA world models
 - [`homoiconic-ai/`](homoiconic-ai/) — Homoiconic DL compiler (`dl_opt`/`shape_verify`/`ad_compile`) and CWM VM tracing
+- [`gui-plotting/`](gui-plotting/) — Qt 6 OOP GUI widgets (`packages/gui`) and Matplotlib-style scientific plotting (`packages/plot`)
 - [`vision/`](vision/) — Tensor image processing (`lib/image.scm`) and live camera/FFmpeg video (`lib/video.scm`)
-- [`system/`](system/) — POSIX/Lisp shell (`packages/os`) and binary Tensor RPC (`lib/remote.scm`)
+- [`system/`](system/) — POSIX/Lisp shell (`packages/os`), binary Tensor RPC (`lib/remote.scm`), and `remote_session`
 
 Domain examples live in their respective sibling repositories (install packages via `./lipip install <pkg>`):
 - [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math/tree/main/examples) — Applied math (`nummath`), PDEs, symbolic regression, Nevergrad, graphs, SAT/MaxSAT, combinatorial optimization, FAISS, GOFAI, Lean 4 Proof World Models, and LLMs
-- [`ylecun/litorch-ide`](https://github.com/ylecun/litorch-ide/tree/main/examples) — Qt 6 OOP GUI widgets, Matplotlib-style scientific plotting (`plot`), IDE, and `remote_session`
 - [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad/tree/main/examples) — OpenGL 3.3 Core 3D (`gl3d`), OpenCSG parametric CAD, and CGAL exact B-Rep solid modeling
 - [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim/tree/main/examples) — MuJoCo robotics, neural control, Reinforcement Learning, raylib 5.5, and sprite-based arcade games (with `examples/assets/`)
 - [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music/tree/main/examples) — Real-time MIDI/tracker, vintage analog & physical modeling synths, differentiable Eurorack, and neural jazz

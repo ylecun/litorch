@@ -350,45 +350,66 @@
             (loop (+ i 1)
                   (string-append acc (if (eq? ch #\/) "--" (format "~a" ch)))))))))
 
+(define (%hub-safe-rel? s)
+  (and (string? s)
+       (> (string-length s) 0)
+       (not (eq? (string-ref s 0) #\/))
+       (not (eq? (string-ref s 0) #\\))
+       (let ((n (string-length s)))
+         (let loop ((i 0))
+           (cond ((>= i n) #t)
+                 ((and (< (+ i 1) n)
+                       (eq? (string-ref s i) #\.)
+                       (eq? (string-ref s (+ i 1)) #\.))
+                  #f)
+                 (else (loop (+ i 1))))))))
+
 (define (%hub-find-cached repo-id filename)
   ;; 1. Check standard HF cache (~/.cache/huggingface/hub/models--org--name/snapshots/*/<filename>)
-  (let* ((hf-dir (format "~a/.cache/huggingface/hub/models--~a/snapshots"
-                         (or (getenv "HOME") "") (%hub-replace-slash repo-id)))
-         (res    (shell-exec (format "ls -1t \"~a\"/*/\"~a\" 2>/dev/null | head -n 1" hf-dir filename)))
-         (out    (if (= (car res) 0) (%hub-split-lines (cadr res)) '())))
-    (if (and (not (null? out)) (file-exists? (car out)))
-        (car out)
+  (let* ((home   (or (getenv "HOME") (getenv "USERPROFILE") ""))
+         (hf-dir (format "~a/.cache/huggingface/hub/models--~a/snapshots"
+                         home (%hub-replace-slash repo-id)))
+         (snaps  (if (directory? hf-dir) (list-subdirs hf-dir) '()))
+         (hit    (let loop ((ds snaps))
+                   (if (null? ds)
+                       #f
+                       (let ((cand (format "~a/~a" (car ds) filename)))
+                         (if (file-exists? cand) cand (loop (cdr ds))))))))
+    (if hit
+        hit
         ;; 2. Check LiTorch fallback cache (~/.cache/litorch/hub/<repo-id>/<filename>)
-        (let ((lt-path (format "~a/.cache/litorch/hub/~a/~a"
-                               (or (getenv "HOME") "") repo-id filename)))
+        (let ((lt-path (format "~a/.cache/litorch/hub/~a/~a" home repo-id filename)))
           (if (file-exists? lt-path) lt-path #f)))))
 
 (define (hf-download repo-id . rest)
   "Download (or reuse cached) file `filename` (default \"model.safetensors\") from Hugging Face `repo-id`.
 Returns the local file path."
-  (let* ((filename (if (null? rest) "model.safetensors" (car rest)))
-         (cached   (%hub-find-cached repo-id filename)))
-    (if cached
-        cached
-        (let* ((dst-dir  (format "~a/.cache/litorch/hub/~a" (or (getenv "HOME") "") repo-id))
-               (dst-file (format "~a/~a" dst-dir filename))
-               (url      (format "https://huggingface.co/~a/resolve/main/~a" repo-id filename)))
-          (println (format "[HF Hub] Downloading ~a / ~a ..." repo-id filename))
-          ;; Try `hf download` first (uses HF token & cache), fall back to `curl`
-          (let* ((r1 (shell-exec (format "hf download \"~a\" \"~a\" 2>/dev/null | tail -n 1" repo-id filename)))
-                 (lines (if (= (car r1) 0) (%hub-split-lines (cadr r1)) '()))
-                 (p1 (if (not (null? lines)) (car lines) ""))
-                 (found (cond ((and (> (string-length p1) 0) (file-exists? p1)) p1)
-                              ((= (car r1) 0) (%hub-find-cached repo-id filename))
-                              (else #f))))
-            (if found
-                found
-                (begin
-                  (mkdir-p dst-dir)
-                  (let ((r2 (shell-exec (format "curl -fSL --retry 3 \"~a\" -o \"~a\"" url dst-file))))
-                    (unless (= (car r2) 0)
-                      (error (format "hf-download: failed to download ~a/~a: ~a" repo-id filename (cadr r2))))
-                    dst-file))))))))
+  (let* ((filename (if (null? rest) "model.safetensors" (car rest))))
+    (unless (and (%hub-safe-rel? repo-id) (%hub-safe-rel? filename))
+      (error (format "hf-download: invalid repo-id or filename (path traversal rejected): ~a / ~a" repo-id filename)))
+    (let ((cached (%hub-find-cached repo-id filename)))
+      (if cached
+          cached
+          (let* ((home     (or (getenv "HOME") (getenv "USERPROFILE") ""))
+                 (dst-dir  (format "~a/.cache/litorch/hub/~a" home repo-id))
+                 (dst-file (format "~a/~a" dst-dir filename))
+                 (url      (format "https://huggingface.co/~a/resolve/main/~a" repo-id filename)))
+            (println (format "[HF Hub] Downloading ~a / ~a ..." repo-id filename))
+            ;; Try `hf download` first (uses HF token & cache), fall back to `curl` (all shell-free)
+            (let* ((r1    (try (exec-argv (list "hf" "download" repo-id filename)) (catch _ (list 1 ""))))
+                   (lines (if (= (car r1) 0) (%hub-split-lines (cadr r1)) '()))
+                   (p1    (if (not (null? lines)) (car (reverse lines)) ""))
+                   (found (cond ((and (> (string-length p1) 0) (file-exists? p1)) p1)
+                                ((= (car r1) 0) (%hub-find-cached repo-id filename))
+                                (else #f))))
+              (if found
+                  found
+                  (begin
+                    (mkdir-p dst-dir)
+                    (let ((r2 (exec-argv (list "curl" "-fSL" "--retry" "3" url "-o" dst-file))))
+                      (unless (= (car r2) 0)
+                        (error (format "hf-download: failed to download ~a/~a: ~a" repo-id filename (cadr r2))))
+                      dst-file)))))))))
 
 ;; ==================== Internal Tensor Copy Helpers ====================
 
