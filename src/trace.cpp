@@ -180,7 +180,9 @@ std::string val_to_json_impl(const Val& v,
         for (const auto& kv : v.as_dict()->map()) {
             if (count >= cfg.max_list_len) break;
             if (count > 0) out.push_back(',');
-            out += json_escape(kv.first, cfg.max_str_len);
+            std::string kstr = kv.first.is_string() ? kv.first.as_string()->value()
+                             : (kv.first.is_symbol() ? kv.first.as_symbol()->name() : kv.first.to_repr());
+            out += json_escape(kstr, cfg.max_str_len);
             out.push_back(':');
             out += val_to_json_impl(kv.second, cfg, depth + 1, seen);
             ++count;
@@ -341,44 +343,44 @@ std::string compute_delta_json(const TraceStateSnapshot& s0, const TraceStateSna
 
 Val var_entries_to_dict(const std::vector<TraceVarEntry>& vs) {
     Val d = make_dict();
-    auto& m = d.as_dict()->map();
+    auto* dm = d.as_dict();
     for (const auto& e : vs) {
-        m[e.name] = e.raw;
+        dm->set_sym(e.name, e.raw);
     }
     return d;
 }
 
 Val state_to_sexpr(const TraceStateSnapshot& s, const TraceConfig& cfg) {
     Val d = make_dict();
-    auto& dm = d.as_dict()->map();
+    auto* dm = d.as_dict();
     Val frames_list = Val::nil();
     for (size_t i = s.frames.size(); i > 0; --i) {
         const auto& f = s.frames[i - 1];
         Val fd = make_dict();
-        auto& fm = fd.as_dict()->map();
-        fm["fn"] = make_string(f.fn_name);
-        fm["depth"] = Val::make_int(static_cast<int64_t>(f.depth));
-        fm["pc"] = Val::make_int(static_cast<int64_t>(f.pc));
-        fm["locals"] = var_entries_to_dict(f.locals);
+        auto* fm = fd.as_dict();
+        fm->set_sym("fn", make_string(f.fn_name));
+        fm->set_sym("depth", Val::make_int(static_cast<int64_t>(f.depth)));
+        fm->set_sym("pc", Val::make_int(static_cast<int64_t>(f.pc)));
+        fm->set_sym("locals", var_entries_to_dict(f.locals));
         if (cfg.include_upvalues && !f.upvalues.empty()) {
-            fm["upvalues"] = var_entries_to_dict(f.upvalues);
+            fm->set_sym("upvalues", var_entries_to_dict(f.upvalues));
         }
         if (cfg.include_self_fields && !f.self_class.empty()) {
-            fm["self-class"] = make_string(f.self_class);
-            fm["self-fields"] = var_entries_to_dict(f.self_fields);
+            fm->set_sym("self-class", make_string(f.self_class));
+            fm->set_sym("self-fields", var_entries_to_dict(f.self_fields));
         }
         frames_list = make_cons(std::move(fd), std::move(frames_list));
     }
-    dm["call-stack"] = std::move(frames_list);
+    dm->set_sym("call-stack", std::move(frames_list));
     if (cfg.include_stack && !s.operand_stack_raw.empty()) {
         Val st_list = Val::nil();
         for (size_t i = s.operand_stack_raw.size(); i > 0; --i) {
             st_list = make_cons(s.operand_stack_raw[i - 1], std::move(st_list));
         }
-        dm["operand-stack"] = std::move(st_list);
+        dm->set_sym("operand-stack", std::move(st_list));
     }
     if (s.has_return_value) {
-        dm["return-value"] = s.return_value_raw;
+        dm->set_sym("return-value", s.return_value_raw);
     }
     return d;
 }
@@ -431,19 +433,19 @@ struct TraceSession {
             }
         } else {
             Val rec = make_dict();
-            auto& rm = rec.as_dict()->map();
-            rm["t"] = Val::make_int(static_cast<int64_t>(t));
-            rm["state-t"] = state_to_sexpr(s0, cfg);
+            auto* rm = rec.as_dict();
+            rm->set_sym("t", Val::make_int(static_cast<int64_t>(t)));
+            rm->set_sym("state-t", state_to_sexpr(s0, cfg));
             Val instr = make_dict();
-            auto& im = instr.as_dict()->map();
-            im["fn"] = make_string(s0.top_fn);
-            im["pc"] = Val::make_int(static_cast<int64_t>(s0.top_pc));
-            im["source"] = make_string(s0.top_source);
-            im["op"] = make_string(s0.top_op);
-            rm["instruction"] = std::move(instr);
-            rm["state-t1"] = state_to_sexpr(s1, cfg);
+            auto* im = instr.as_dict();
+            im->set_sym("fn", make_string(s0.top_fn));
+            im->set_sym("pc", Val::make_int(static_cast<int64_t>(s0.top_pc)));
+            im->set_sym("source", make_string(s0.top_source));
+            im->set_sym("op", make_string(s0.top_op));
+            rm->set_sym("instruction", std::move(instr));
+            rm->set_sym("state-t1", state_to_sexpr(s1, cfg));
             if (cfg.emit_diff) {
-                rm["delta-json"] = make_string(compute_delta_json(s0, s1));
+                rm->set_sym("delta-json", make_string(compute_delta_json(s0, s1)));
             }
             sexpr_records.push_back(std::move(rec));
         }
@@ -641,19 +643,19 @@ void register_trace(EnvObj* env) {
 
             // Build result dict
             Val out = make_dict();
-            auto& om = out.as_dict()->map();
-            om["result"] = std::move(result);
-            om["steps"] = Val::make_int(static_cast<int64_t>(sess.step_count));
-            om["truncated?"] = Val::make_bool(sess.truncated);
+            auto* om = out.as_dict();
+            om->set_sym("result", std::move(result));
+            om->set_sym("steps", Val::make_int(static_cast<int64_t>(sess.step_count)));
+            om->set_sym("truncated?", Val::make_bool(sess.truncated));
             const char* mode_name = (cfg.mode == TraceMode::Source)
                                         ? "source"
                                         : (cfg.mode == TraceMode::Bytecode ? "bytecode" : "both");
-            om["mode"] = Val::borrow(intern_symbol(mode_name));
+            om->set_sym("mode", Val::borrow(intern_symbol(mode_name)));
             if (!cfg.output_path.empty()) {
-                om["output"] = make_string(cfg.output_path);
-                om["trace"] = Val::nil();
+                om->set_sym("output", make_string(cfg.output_path));
+                om->set_sym("trace", Val::nil());
             } else {
-                om["output"] = Val::make_bool(false);
+                om->set_sym("output", Val::make_bool(false));
                 Val lst = Val::nil();
                 if (cfg.format == TraceOutputFormat::Jsonl) {
                     for (size_t i = sess.jsonl_records.size(); i > 0; --i) {
@@ -664,7 +666,7 @@ void register_trace(EnvObj* env) {
                         lst = make_cons(sess.sexpr_records[i - 1], std::move(lst));
                     }
                 }
-                om["trace"] = std::move(lst);
+                om->set_sym("trace", std::move(lst));
             }
             return out;
         },
@@ -708,11 +710,11 @@ void register_trace(EnvObj* env) {
             out.reserve(rows.size());
             for (const auto& kv : rows) {
                 Val d = make_dict();
-                auto& m = d.as_dict()->map();
-                m["name"]     = make_string(kv.first);
-                m["calls"]    = Val::make_int(static_cast<int64_t>(kv.second.calls));
-                m["total-ms"] = Val::make_float(static_cast<double>(kv.second.total_ns) * 1e-6);
-                m["self-ms"]  = Val::make_float(static_cast<double>(kv.second.self_ns) * 1e-6);
+                auto* dm = d.as_dict();
+                dm->set_sym("name",     make_string(kv.first));
+                dm->set_sym("calls",    Val::make_int(static_cast<int64_t>(kv.second.calls)));
+                dm->set_sym("total-ms", Val::make_float(static_cast<double>(kv.second.total_ns) * 1e-6));
+                dm->set_sym("self-ms",  Val::make_float(static_cast<double>(kv.second.self_ns) * 1e-6));
                 out.push_back(std::move(d));
             }
             return vec_to_list(out);

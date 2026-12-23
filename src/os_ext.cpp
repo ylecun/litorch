@@ -153,23 +153,23 @@ const char* mode_to_type_sym(mode_t m) {
 
 Val stat_to_dict(const struct stat& st) {
     Val d = make_dict();
-    auto& m = d.as_dict()->map();
-    m["size"] = Val::make_int(static_cast<int64_t>(st.st_size));
-    m["mode"] = Val::make_int(static_cast<int64_t>(st.st_mode & 07777));
-    m["raw-mode"] = Val::make_int(static_cast<int64_t>(st.st_mode));
-    m["perms"] = make_string(mode_to_rwx(st.st_mode));
-    m["type"] = make_symbol(mode_to_type_sym(st.st_mode));
-    m["uid"] = Val::make_int(static_cast<int64_t>(st.st_uid));
-    m["gid"] = Val::make_int(static_cast<int64_t>(st.st_gid));
+    auto* dm = d.as_dict();
+    dm->set_sym("size", Val::make_int(static_cast<int64_t>(st.st_size)));
+    dm->set_sym("mode", Val::make_int(static_cast<int64_t>(st.st_mode & 07777)));
+    dm->set_sym("raw-mode", Val::make_int(static_cast<int64_t>(st.st_mode)));
+    dm->set_sym("perms", make_string(mode_to_rwx(st.st_mode)));
+    dm->set_sym("type", make_symbol(mode_to_type_sym(st.st_mode)));
+    dm->set_sym("uid", Val::make_int(static_cast<int64_t>(st.st_uid)));
+    dm->set_sym("gid", Val::make_int(static_cast<int64_t>(st.st_gid)));
     struct passwd* pw = ::getpwuid(st.st_uid);
     struct group* gr = ::getgrgid(st.st_gid);
-    m["user"] = make_string(pw ? pw->pw_name : std::to_string(st.st_uid));
-    m["group"] = make_string(gr ? gr->gr_name : std::to_string(st.st_gid));
-    m["nlink"] = Val::make_int(static_cast<int64_t>(st.st_nlink));
-    m["ino"] = Val::make_int(static_cast<int64_t>(st.st_ino));
-    m["dev"] = Val::make_int(static_cast<int64_t>(st.st_dev));
-    m["blocks"] = Val::make_int(static_cast<int64_t>(st.st_blocks));
-    m["blksize"] = Val::make_int(static_cast<int64_t>(st.st_blksize));
+    dm->set_sym("user", make_string(pw ? pw->pw_name : std::to_string(st.st_uid)));
+    dm->set_sym("group", make_string(gr ? gr->gr_name : std::to_string(st.st_gid)));
+    dm->set_sym("nlink", Val::make_int(static_cast<int64_t>(st.st_nlink)));
+    dm->set_sym("ino", Val::make_int(static_cast<int64_t>(st.st_ino)));
+    dm->set_sym("dev", Val::make_int(static_cast<int64_t>(st.st_dev)));
+    dm->set_sym("blocks", Val::make_int(static_cast<int64_t>(st.st_blocks)));
+    dm->set_sym("blksize", Val::make_int(static_cast<int64_t>(st.st_blksize)));
 #ifdef __APPLE__
     double atime = static_cast<double>(st.st_atimespec.tv_sec) + static_cast<double>(st.st_atimespec.tv_nsec) * 1e-9;
     double mtime = static_cast<double>(st.st_mtimespec.tv_sec) + static_cast<double>(st.st_mtimespec.tv_nsec) * 1e-9;
@@ -179,9 +179,9 @@ Val stat_to_dict(const struct stat& st) {
     double mtime = static_cast<double>(st.st_mtim.tv_sec) + static_cast<double>(st.st_mtim.tv_nsec) * 1e-9;
     double ctime = static_cast<double>(st.st_ctim.tv_sec) + static_cast<double>(st.st_ctim.tv_nsec) * 1e-9;
 #endif
-    m["atime"] = Val::make_float(atime);
-    m["mtime"] = Val::make_float(mtime);
-    m["ctime"] = Val::make_float(ctime);
+    dm->set_sym("atime", Val::make_float(atime));
+    dm->set_sym("mtime", Val::make_float(mtime));
+    dm->set_sym("ctime", Val::make_float(ctime));
     return d;
 }
 
@@ -364,10 +364,12 @@ std::vector<std::string> build_env_strings(const Val& env_val) {
             }
         }
         for (const auto& kv : env_val.as_dict()->map()) {
+            std::string kstr = kv.first.is_string() ? kv.first.as_string()->value()
+                             : (kv.first.is_symbol() ? kv.first.as_symbol()->name() : kv.first.to_display());
             if (kv.second.is_bool() && !kv.second.as_bool()) {
-                merged.erase(kv.first);
+                merged.erase(kstr);
             } else {
-                merged[kv.first] = kv.second.to_display();
+                merged[kstr] = kv.second.to_display();
             }
         }
     }
@@ -753,15 +755,16 @@ std::string b64_decode(const std::string& in) {
     for (int i = 0; i < 64; ++i) T[static_cast<unsigned char>(tbl[i])] = i;
     std::string out;
     out.reserve((in.size() * 3) / 4);
-    int val = 0, valb = -8;
+    uint32_t val = 0;
+    int valb = -8;
     for (unsigned char c : in) {
         if (c == '=') break;
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
         if (T[c] == -1) throw LispError("base64-decode: invalid character");
-        val = (val << 6) + T[c];
+        val = (val << 6) | static_cast<uint32_t>(T[c]);
         valb += 6;
         if (valb >= 0) {
-            out.push_back(static_cast<char>((val >> valb) & 0xFF));
+            out.push_back(static_cast<char>((val >> valb) & 0xFFu));
             valb -= 8;
         }
     }
@@ -1335,14 +1338,14 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         uint64_t avail = static_cast<uint64_t>(sv.f_bavail) * frsize;
         uint64_t used = total > free_b ? total - free_b : 0;
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["path"] = make_string(path);
-        m["total"] = Val::make_int(static_cast<int64_t>(total));
-        m["used"] = Val::make_int(static_cast<int64_t>(used));
-        m["free"] = Val::make_int(static_cast<int64_t>(free_b));
-        m["available"] = Val::make_int(static_cast<int64_t>(avail));
-        m["percent"] = Val::make_float(total > 0 ? 100.0 * static_cast<double>(used) / static_cast<double>(total) : 0.0);
-        m["bsize"] = Val::make_int(static_cast<int64_t>(frsize));
+        auto* dm = d.as_dict();
+        dm->set_sym("path", make_string(path));
+        dm->set_sym("total", Val::make_int(static_cast<int64_t>(total)));
+        dm->set_sym("used", Val::make_int(static_cast<int64_t>(used)));
+        dm->set_sym("free", Val::make_int(static_cast<int64_t>(free_b)));
+        dm->set_sym("available", Val::make_int(static_cast<int64_t>(avail)));
+        dm->set_sym("percent", Val::make_float(total > 0 ? 100.0 * static_cast<double>(used) / static_cast<double>(total) : 0.0));
+        dm->set_sym("bsize", Val::make_int(static_cast<int64_t>(frsize)));
         return d;
     });
 
@@ -1488,13 +1491,13 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
     def("posix-environ", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("posix-environ", args, 0);
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
+        auto* dm = d.as_dict();
         char** ep = get_environ_ptr();
         if (ep) {
             for (char** p = ep; *p; ++p) {
                 const char* eq = std::strchr(*p, '=');
                 if (eq) {
-                    m[std::string(*p, static_cast<size_t>(eq - *p))] = make_string(std::string(eq + 1));
+                    dm->set_str(std::string(*p, static_cast<size_t>(eq - *p)), make_string(std::string(eq + 1)));
                 }
             }
         }
@@ -1577,12 +1580,12 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         struct utsname u{};
         if (::uname(&u) < 0) throw_posix("posix-uname");
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["sysname"] = make_string(u.sysname);
-        m["nodename"] = make_string(u.nodename);
-        m["release"] = make_string(u.release);
-        m["version"] = make_string(u.version);
-        m["machine"] = make_string(u.machine);
+        auto* dm = d.as_dict();
+        dm->set_sym("sysname", make_string(u.sysname));
+        dm->set_sym("nodename", make_string(u.nodename));
+        dm->set_sym("release", make_string(u.release));
+        dm->set_sym("version", make_string(u.version));
+        dm->set_sym("machine", make_string(u.machine));
         return d;
     });
 
@@ -1622,13 +1625,13 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         else pw = ::getpwnam(expect_str("posix-user-info", args[0]).c_str());
         if (!pw) return Val::make_bool(false);
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["name"] = make_string(pw->pw_name ? pw->pw_name : "");
-        m["uid"] = Val::make_int(static_cast<int64_t>(pw->pw_uid));
-        m["gid"] = Val::make_int(static_cast<int64_t>(pw->pw_gid));
-        m["home"] = make_string(pw->pw_dir ? pw->pw_dir : "");
-        m["shell"] = make_string(pw->pw_shell ? pw->pw_shell : "");
-        m["gecos"] = make_string(pw->pw_gecos ? pw->pw_gecos : "");
+        auto* dm = d.as_dict();
+        dm->set_sym("name", make_string(pw->pw_name ? pw->pw_name : ""));
+        dm->set_sym("uid", Val::make_int(static_cast<int64_t>(pw->pw_uid)));
+        dm->set_sym("gid", Val::make_int(static_cast<int64_t>(pw->pw_gid)));
+        dm->set_sym("home", make_string(pw->pw_dir ? pw->pw_dir : ""));
+        dm->set_sym("shell", make_string(pw->pw_shell ? pw->pw_shell : ""));
+        dm->set_sym("gecos", make_string(pw->pw_gecos ? pw->pw_gecos : ""));
         return d;
     });
 
@@ -1640,14 +1643,14 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         else gr = ::getgrnam(expect_str("posix-group-info", args[0]).c_str());
         if (!gr) return Val::make_bool(false);
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["name"] = make_string(gr->gr_name ? gr->gr_name : "");
-        m["gid"] = Val::make_int(static_cast<int64_t>(gr->gr_gid));
+        auto* dm = d.as_dict();
+        dm->set_sym("name", make_string(gr->gr_name ? gr->gr_name : ""));
+        dm->set_sym("gid", Val::make_int(static_cast<int64_t>(gr->gr_gid)));
         std::vector<Val> mems;
         if (gr->gr_mem) {
             for (char** p = gr->gr_mem; *p; ++p) mems.push_back(make_string(*p));
         }
-        m["members"] = vec_to_list(mems);
+        dm->set_sym("members", vec_to_list(mems));
         return d;
     });
 
@@ -1671,7 +1674,7 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
     def("os-memory-info", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("os-memory-info", args, 0);
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
+        auto* dm = d.as_dict();
 #ifdef __APPLE__
         uint64_t total = 0;
         size_t sz = sizeof(total);
@@ -1687,12 +1690,12 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
             avail_b = static_cast<uint64_t>(vmst.free_count + vmst.inactive_count) * page_size;
         }
         uint64_t used_b = total > avail_b ? total - avail_b : 0;
-        m["total"] = Val::make_int(static_cast<int64_t>(total));
-        m["available"] = Val::make_int(static_cast<int64_t>(avail_b));
-        m["free"] = Val::make_int(static_cast<int64_t>(free_b));
-        m["used"] = Val::make_int(static_cast<int64_t>(used_b));
-        m["swap-total"] = Val::make_int(0);
-        m["swap-free"] = Val::make_int(0);
+        dm->set_sym("total", Val::make_int(static_cast<int64_t>(total)));
+        dm->set_sym("available", Val::make_int(static_cast<int64_t>(avail_b)));
+        dm->set_sym("free", Val::make_int(static_cast<int64_t>(free_b)));
+        dm->set_sym("used", Val::make_int(static_cast<int64_t>(used_b)));
+        dm->set_sym("swap-total", Val::make_int(0));
+        dm->set_sym("swap-free", Val::make_int(0));
 #else
         uint64_t total = 0, free_b = 0, avail_b = 0, buffers = 0, cached = 0, swap_total = 0, swap_free = 0;
         std::ifstream ifs("/proc/meminfo");
@@ -1713,14 +1716,14 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         }
         if (avail_b == 0) avail_b = free_b + buffers + cached;
         uint64_t used_b = total > avail_b ? total - avail_b : 0;
-        m["total"] = Val::make_int(static_cast<int64_t>(total));
-        m["available"] = Val::make_int(static_cast<int64_t>(avail_b));
-        m["free"] = Val::make_int(static_cast<int64_t>(free_b));
-        m["used"] = Val::make_int(static_cast<int64_t>(used_b));
-        m["buffers"] = Val::make_int(static_cast<int64_t>(buffers));
-        m["cached"] = Val::make_int(static_cast<int64_t>(cached));
-        m["swap-total"] = Val::make_int(static_cast<int64_t>(swap_total));
-        m["swap-free"] = Val::make_int(static_cast<int64_t>(swap_free));
+        dm->set_sym("total", Val::make_int(static_cast<int64_t>(total)));
+        dm->set_sym("available", Val::make_int(static_cast<int64_t>(avail_b)));
+        dm->set_sym("free", Val::make_int(static_cast<int64_t>(free_b)));
+        dm->set_sym("used", Val::make_int(static_cast<int64_t>(used_b)));
+        dm->set_sym("buffers", Val::make_int(static_cast<int64_t>(buffers)));
+        dm->set_sym("cached", Val::make_int(static_cast<int64_t>(cached)));
+        dm->set_sym("swap-total", Val::make_int(static_cast<int64_t>(swap_total)));
+        dm->set_sym("swap-free", Val::make_int(static_cast<int64_t>(swap_free)));
 #endif
         return d;
     });
@@ -1758,18 +1761,18 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         struct rusage ru{};
         if (::getrusage(who, &ru) < 0) throw_posix("os-rusage");
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["utime"] = Val::make_float(ru.ru_utime.tv_sec + ru.ru_utime.tv_usec * 1e-6);
-        m["stime"] = Val::make_float(ru.ru_stime.tv_sec + ru.ru_stime.tv_usec * 1e-6);
+        auto* dm = d.as_dict();
+        dm->set_sym("utime", Val::make_float(ru.ru_utime.tv_sec + ru.ru_utime.tv_usec * 1e-6));
+        dm->set_sym("stime", Val::make_float(ru.ru_stime.tv_sec + ru.ru_stime.tv_usec * 1e-6));
 #ifdef __APPLE__
-        m["maxrss-kb"] = Val::make_int(static_cast<int64_t>(ru.ru_maxrss / 1024));
+        dm->set_sym("maxrss-kb", Val::make_int(static_cast<int64_t>(ru.ru_maxrss / 1024)));
 #else
-        m["maxrss-kb"] = Val::make_int(static_cast<int64_t>(ru.ru_maxrss));
+        dm->set_sym("maxrss-kb", Val::make_int(static_cast<int64_t>(ru.ru_maxrss)));
 #endif
-        m["minflt"] = Val::make_int(static_cast<int64_t>(ru.ru_minflt));
-        m["majflt"] = Val::make_int(static_cast<int64_t>(ru.ru_majflt));
-        m["nvcsw"] = Val::make_int(static_cast<int64_t>(ru.ru_nvcsw));
-        m["nivcsw"] = Val::make_int(static_cast<int64_t>(ru.ru_nivcsw));
+        dm->set_sym("minflt", Val::make_int(static_cast<int64_t>(ru.ru_minflt)));
+        dm->set_sym("majflt", Val::make_int(static_cast<int64_t>(ru.ru_majflt)));
+        dm->set_sym("nvcsw", Val::make_int(static_cast<int64_t>(ru.ru_nvcsw)));
+        dm->set_sym("nivcsw", Val::make_int(static_cast<int64_t>(ru.ru_nivcsw)));
         return d;
     });
 
@@ -1834,15 +1837,15 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
                 if (cmdline.empty()) cmdline = "[" + pname + "]";
                 struct passwd* pw = ::getpwuid(static_cast<uid_t>(uid));
                 Val d = make_dict();
-                auto& m = d.as_dict()->map();
-                m["pid"] = Val::make_int(pid);
-                m["ppid"] = Val::make_int(ppid);
-                m["uid"] = Val::make_int(uid);
-                m["user"] = make_string(pw ? pw->pw_name : std::to_string(uid));
-                m["name"] = make_string(pname);
-                m["state"] = make_string(state);
-                m["rss-kb"] = Val::make_int(rss_kb);
-                m["cmd"] = make_string(cmdline);
+                auto* dm = d.as_dict();
+                dm->set_sym("pid", Val::make_int(pid));
+                dm->set_sym("ppid", Val::make_int(ppid));
+                dm->set_sym("uid", Val::make_int(uid));
+                dm->set_sym("user", make_string(pw ? pw->pw_name : std::to_string(uid)));
+                dm->set_sym("name", make_string(pname));
+                dm->set_sym("state", make_string(state));
+                dm->set_sym("rss-kb", Val::make_int(rss_kb));
+                dm->set_sym("cmd", make_string(cmdline));
                 procs.push_back(std::move(d));
             }
             ::closedir(dp);
@@ -1862,15 +1865,15 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
                 if (p != std::string::npos) cmd = cmd.substr(p);
                 while (!cmd.empty() && (cmd.back() == '\n' || cmd.back() == '\r')) cmd.pop_back();
                 Val d = make_dict();
-                auto& m = d.as_dict()->map();
-                m["pid"] = Val::make_int(pid);
-                m["ppid"] = Val::make_int(ppid);
-                m["uid"] = Val::make_int(uid);
-                m["user"] = make_string(user);
-                m["name"] = make_string(comm);
-                m["state"] = make_string(state);
-                m["rss-kb"] = Val::make_int(rss_kb);
-                m["cmd"] = make_string(cmd.empty() ? comm : cmd);
+                auto* dm = d.as_dict();
+                dm->set_sym("pid", Val::make_int(pid));
+                dm->set_sym("ppid", Val::make_int(ppid));
+                dm->set_sym("uid", Val::make_int(uid));
+                dm->set_sym("user", make_string(user));
+                dm->set_sym("name", make_string(comm));
+                dm->set_sym("state", make_string(state));
+                dm->set_sym("rss-kb", Val::make_int(rss_kb));
+                dm->set_sym("cmd", make_string(cmd.empty() ? comm : cmd));
                 procs.push_back(std::move(d));
             }
             ::pclose(fp);
@@ -2138,13 +2141,13 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         double timeout_ms = (args.size() >= 3 && args[2].is_number()) ? args[2].as_number() : -1.0;
         auto r = communicate_fds(p, in_ptr, timeout_ms);
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["status"] = Val::make_int(p->exit_code);
-        m["signal"] = Val::make_int(p->term_signal);
-        m["stdout"] = make_string(std::move(r.out));
-        m["stderr"] = make_string(std::move(r.err));
-        m["timed-out?"] = Val::make_bool(r.timed_out);
-        m["pid"] = Val::make_int(static_cast<int64_t>(p->pid));
+        auto* dm = d.as_dict();
+        dm->set_sym("status", Val::make_int(p->exit_code));
+        dm->set_sym("signal", Val::make_int(p->term_signal));
+        dm->set_sym("stdout", make_string(std::move(r.out)));
+        dm->set_sym("stderr", make_string(std::move(r.err)));
+        dm->set_sym("timed-out?", Val::make_bool(r.timed_out));
+        dm->set_sym("pid", Val::make_int(static_cast<int64_t>(p->pid)));
         return d;
     });
 
@@ -2257,12 +2260,12 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
         last_proc.pid = -1;  // already reaped
 
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["status"] = Val::make_int(last_proc.exit_code);
-        m["statuses"] = vec_to_list(statuses);
-        m["stdout"] = make_string(std::move(comm.out));
-        m["stderr"] = make_string(std::move(comm.err));
-        m["timed-out?"] = Val::make_bool(comm.timed_out);
+        auto* dm = d.as_dict();
+        dm->set_sym("status", Val::make_int(last_proc.exit_code));
+        dm->set_sym("statuses", vec_to_list(statuses));
+        dm->set_sym("stdout", make_string(std::move(comm.out)));
+        dm->set_sym("stderr", make_string(std::move(comm.err)));
+        dm->set_sym("timed-out?", Val::make_bool(comm.timed_out));
         return d;
     });
 
@@ -2585,18 +2588,18 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
 
     auto tm_to_dict = [](const struct tm& t) -> Val {
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["year"] = Val::make_int(t.tm_year + 1900);
-        m["month"] = Val::make_int(t.tm_mon + 1);
-        m["day"] = Val::make_int(t.tm_mday);
-        m["hour"] = Val::make_int(t.tm_hour);
-        m["min"] = Val::make_int(t.tm_min);
-        m["sec"] = Val::make_int(t.tm_sec);
-        m["wday"] = Val::make_int(t.tm_wday);
-        m["yday"] = Val::make_int(t.tm_yday + 1);
-        m["isdst"] = Val::make_bool(t.tm_isdst > 0);
-        m["utc-offset"] = Val::make_int(static_cast<int64_t>(t.tm_gmtoff));
-        m["tz"] = make_string(t.tm_zone ? t.tm_zone : "");
+        auto* dm = d.as_dict();
+        dm->set_sym("year", Val::make_int(t.tm_year + 1900));
+        dm->set_sym("month", Val::make_int(t.tm_mon + 1));
+        dm->set_sym("day", Val::make_int(t.tm_mday));
+        dm->set_sym("hour", Val::make_int(t.tm_hour));
+        dm->set_sym("min", Val::make_int(t.tm_min));
+        dm->set_sym("sec", Val::make_int(t.tm_sec));
+        dm->set_sym("wday", Val::make_int(t.tm_wday));
+        dm->set_sym("yday", Val::make_int(t.tm_yday + 1));
+        dm->set_sym("isdst", Val::make_bool(t.tm_isdst > 0));
+        dm->set_sym("utc-offset", Val::make_int(static_cast<int64_t>(t.tm_gmtoff)));
+        dm->set_sym("tz", make_string(t.tm_zone ? t.tm_zone : ""));
         return d;
     };
 
@@ -2668,11 +2671,11 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
             groups.push_back(m[i].matched ? make_string(m[i].str()) : Val::make_bool(false));
         }
         Val d = make_dict();
-        auto& dm = d.as_dict()->map();
-        dm["match"] = make_string(m[0].str());
-        dm["start"] = Val::make_int(static_cast<int64_t>(m.position(0)));
-        dm["end"] = Val::make_int(static_cast<int64_t>(m.position(0) + m.length(0)));
-        dm["groups"] = vec_to_list(groups);
+        auto* dm = d.as_dict();
+        dm->set_sym("match", make_string(m[0].str()));
+        dm->set_sym("start", Val::make_int(static_cast<int64_t>(m.position(0))));
+        dm->set_sym("end", Val::make_int(static_cast<int64_t>(m.position(0) + m.length(0))));
+        dm->set_sym("groups", vec_to_list(groups));
         return d;
     });
 

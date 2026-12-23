@@ -527,12 +527,12 @@ Val fn_v4l2_list_devices(const std::vector<Val>& args) {
                 }
                 if (!fmts.empty()) {
                     Val d = make_dict();
-                    auto& m = d.as_dict()->map();
-                    m["device"]   = make_string(path);
-                    m["card"]     = make_string(reinterpret_cast<const char*>(cap.card));
-                    m["driver"]   = make_string(reinterpret_cast<const char*>(cap.driver));
-                    m["bus-info"] = make_string(reinterpret_cast<const char*>(cap.bus_info));
-                    m["formats"]  = make_list(fmts);
+                    auto* dm = d.as_dict();
+                    dm->set_sym("device",   make_string(path));
+                    dm->set_sym("card",     make_string(reinterpret_cast<const char*>(cap.card)));
+                    dm->set_sym("driver",   make_string(reinterpret_cast<const char*>(cap.driver)));
+                    dm->set_sym("bus-info", make_string(reinterpret_cast<const char*>(cap.bus_info)));
+                    dm->set_sym("formats",  make_list(fmts));
                     out.push_back(d);
                 }
             }
@@ -573,18 +573,18 @@ Val fn_v4l2_list_formats(const std::vector<Val>& args) {
                     }
                 }
                 Val sd = make_dict();
-                auto& sm = sd.as_dict()->map();
-                sm["width"]  = Val::make_int(fsz.discrete.width);
-                sm["height"] = Val::make_int(fsz.discrete.height);
-                sm["fps"]    = make_list(fps_list);
+                auto* sm = sd.as_dict();
+                sm->set_sym("width",  Val::make_int(fsz.discrete.width));
+                sm->set_sym("height", Val::make_int(fsz.discrete.height));
+                sm->set_sym("fps",    make_list(fps_list));
                 sizes.push_back(sd);
             }
         }
         Val d = make_dict();
-        auto& dm = d.as_dict()->map();
-        dm["fourcc"]      = make_string(fourcc_to_str(fdsc.pixelformat));
-        dm["description"] = make_string(reinterpret_cast<const char*>(fdsc.description));
-        dm["sizes"]       = make_list(sizes);
+        auto* dm = d.as_dict();
+        dm->set_sym("fourcc",      make_string(fourcc_to_str(fdsc.pixelformat)));
+        dm->set_sym("description", make_string(reinterpret_cast<const char*>(fdsc.description)));
+        dm->set_sym("sizes",       make_list(sizes));
         out.push_back(d);
     }
     ::close(fd);
@@ -773,15 +773,15 @@ Val fn_v4l2_info(const std::vector<Val>& args) {
     V4L2Camera* cam = unwrap_cam(args[0], "v4l2-info");
     std::lock_guard<std::mutex> lk(cam->mtx);
     Val d = make_dict();
-    auto& m = d.as_dict()->map();
-    m["device"]          = make_string(cam->device);
-    m["card"]            = make_string(cam->card);
-    m["width"]           = Val::make_int(cam->width);
-    m["height"]          = Val::make_int(cam->height);
-    m["fps"]             = Val::make_float(cam->fps);
-    m["pixel-format"]    = make_string(cam->fourcc);
-    m["frames-captured"] = Val::make_int(static_cast<int64_t>(cam->frame_seq));
-    m["open?"]           = Val::make_bool(cam->fd >= 0);
+    auto* dm = d.as_dict();
+    dm->set_sym("device",          make_string(cam->device));
+    dm->set_sym("card",            make_string(cam->card));
+    dm->set_sym("width",           Val::make_int(cam->width));
+    dm->set_sym("height",          Val::make_int(cam->height));
+    dm->set_sym("fps",             Val::make_float(cam->fps));
+    dm->set_sym("pixel-format",    make_string(cam->fourcc));
+    dm->set_sym("frames-captured", Val::make_int(static_cast<int64_t>(cam->frame_seq)));
+    dm->set_sym("open?",           Val::make_bool(cam->fd >= 0));
     return d;
 }
 
@@ -799,14 +799,14 @@ Val fn_v4l2_controls(const std::vector<Val>& args) {
             int cur_val = qc.default_value;
             if (xioctl(cam->fd, VIDIOC_G_CTRL, &ctrl) == 0) cur_val = ctrl.value;
             Val d = make_dict();
-            auto& m = d.as_dict()->map();
-            m["id"]      = Val::make_int(static_cast<int64_t>(qc.id));
-            m["name"]    = make_string(reinterpret_cast<const char*>(qc.name));
-            m["min"]     = Val::make_int(qc.minimum);
-            m["max"]     = Val::make_int(qc.maximum);
-            m["step"]    = Val::make_int(qc.step);
-            m["default"] = Val::make_int(qc.default_value);
-            m["value"]   = Val::make_int(cur_val);
+            auto* dm = d.as_dict();
+            dm->set_sym("id",      Val::make_int(static_cast<int64_t>(qc.id)));
+            dm->set_sym("name",    make_string(reinterpret_cast<const char*>(qc.name)));
+            dm->set_sym("min",     Val::make_int(qc.minimum));
+            dm->set_sym("max",     Val::make_int(qc.maximum));
+            dm->set_sym("step",    Val::make_int(qc.step));
+            dm->set_sym("default", Val::make_int(qc.default_value));
+            dm->set_sym("value",   Val::make_int(cur_val));
             out.push_back(d);
         }
         qc.id |= V4L2_CTRL_FLAG_NEXT_CTRL;
@@ -1069,19 +1069,19 @@ Val fn_ffmpeg_info(const std::vector<Val>& args) {
     if (args.size() != 1) throw LispError("ffmpeg-info: expects (reader)");
     FFmpegReader* r = unwrap_reader(args[0], "ffmpeg-info");
     Val d = make_dict();
-    auto& m = d.as_dict()->map();
-    m["path"]         = make_string(r->path);
-    m["codec"]        = make_string((r->dec_ctx && r->dec_ctx->codec) ? r->dec_ctx->codec->name : "closed");
-    m["width"]        = Val::make_int(r->out_w);
-    m["height"]       = Val::make_int(r->out_h);
-    m["src-width"]    = Val::make_int(r->src_w);
-    m["src-height"]   = Val::make_int(r->src_h);
-    m["fps"]          = Val::make_float(r->fps);
-    m["duration"]     = Val::make_float(r->duration);
-    m["frame-count"]  = Val::make_int(r->frame_count);
-    m["frames-read"]  = Val::make_int(r->frames_read);
-    m["position"]     = Val::make_float(r->last_pts_sec);
-    m["open?"]        = Val::make_bool(r->fmt_ctx != nullptr);
+    auto* dm = d.as_dict();
+    dm->set_sym("path",         make_string(r->path));
+    dm->set_sym("codec",        make_string((r->dec_ctx && r->dec_ctx->codec) ? r->dec_ctx->codec->name : "closed"));
+    dm->set_sym("width",        Val::make_int(r->out_w));
+    dm->set_sym("height",       Val::make_int(r->out_h));
+    dm->set_sym("src-width",    Val::make_int(r->src_w));
+    dm->set_sym("src-height",   Val::make_int(r->src_h));
+    dm->set_sym("fps",          Val::make_float(r->fps));
+    dm->set_sym("duration",     Val::make_float(r->duration));
+    dm->set_sym("frame-count",  Val::make_int(r->frame_count));
+    dm->set_sym("frames-read",  Val::make_int(r->frames_read));
+    dm->set_sym("position",     Val::make_float(r->last_pts_sec));
+    dm->set_sym("open?",        Val::make_bool(r->fmt_ctx != nullptr));
     return d;
 }
 
@@ -1375,26 +1375,26 @@ Val fn_ffmpeg_writer_close(const std::vector<Val>& args) {
 Val fn_video_capabilities(const std::vector<Val>& args) {
     if (!args.empty()) throw LispError("video-capabilities: takes 0 arguments");
     Val d = make_dict();
-    auto& m = d.as_dict()->map();
+    auto* dm = d.as_dict();
 #ifdef LITORCH_WITH_V4L2
-    m["v4l2"] = Val::make_bool(true);
+    dm->set_sym("v4l2", Val::make_bool(true));
 #else
-    m["v4l2"] = Val::make_bool(false);
+    dm->set_sym("v4l2", Val::make_bool(false));
 #endif
 #ifdef LITORCH_WITH_AVFOUNDATION
-    m["avfoundation"] = Val::make_bool(true);
+    dm->set_sym("avfoundation", Val::make_bool(true));
 #else
-    m["avfoundation"] = Val::make_bool(false);
+    dm->set_sym("avfoundation", Val::make_bool(false));
 #endif
 #ifdef LITORCH_WITH_LIBJPEG
-    m["mjpeg"] = Val::make_bool(true);
+    dm->set_sym("mjpeg", Val::make_bool(true));
 #else
-    m["mjpeg"] = Val::make_bool(false);
+    dm->set_sym("mjpeg", Val::make_bool(false));
 #endif
 #ifdef LITORCH_WITH_FFMPEG
-    m["ffmpeg"] = Val::make_bool(true);
+    dm->set_sym("ffmpeg", Val::make_bool(true));
 #else
-    m["ffmpeg"] = Val::make_bool(false);
+    dm->set_sym("ffmpeg", Val::make_bool(false));
 #endif
     return d;
 }

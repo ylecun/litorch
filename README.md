@@ -81,6 +81,7 @@ Complete manual and build guide: **[docs/README.md](docs/README.md)**.
 - **[Homoiconic Deep Learning Compiler Suite](docs/dl_compiler.md)** — Algebraic graph fusion (`dl_opt`), Z3 static shape proofs (`shape_verify`), and zero-tape OpenMP AD (`ad_compile`)
 - **[Overview, Building (Linux, macOS & Windows) & CLI/REPL Guide](docs/README.md)** — Prerequisites, build flags, WSL2/MSVC setup, REPL shortcuts, debugger, and repository map
 - **[Examples Catalog](examples/README.md)** — 35+ runnable demos organized by domain
+- **[Installable Package Catalog](docs/package_catalog.md)** — Complete directory of all 55 built-in, bundled, and `./lipip`-installable packages with descriptions & install commands
 
 ### Core Language, Runtime & Standard Library (`lib/`)
 
@@ -103,102 +104,72 @@ Built-in language runtime and lean core libraries shipping in `lib/`:
   - [Audio & Speech DSP (`lib/audio.scm`)](docs/audio.md) — WAV, STFT/Mel/MFCC, Time-Domain CQT, LPC, Cepstrum, YIN, TD-PSOLA
   - [Remote Interpreters & Parallel RPC (`lib/remote.scm`)](docs/remote.md) — `RemoteLiTorch` & `WorkerPool` over local pipes, SSH, and TCP
 
-### Bundled Packages (`packages/`, managed via `./lipip`)
+### Bundled Core Packages (`packages/`, managed via `./lipip`)
 
-Self-contained optional domain packages in `packages/` (immediately importable with `(import "<name>")` and listed in [`packages/registry.scm`](packages/registry.scm)):
+Self-contained core packages bundled in `packages/` (immediately importable with `(import "<name>")` and listed in [`packages/registry.scm`](packages/registry.scm)):
 
 - **Deep Learning**
   - [JEPA, CTP-JEPA & Hierarchical JEPA (`packages/jepa`)](docs/jepa.md) — Standard `JEPA`, `MaskedJEPA` (I-JEPA), `CTPJEPA`, `ActionConditionedJEPA` (GD-MPC & exp-weighted CEM), Multi-Timescale `HierarchicalJEPA` (top-down conditioning & coarse-to-fine planning), **SVReg**, **Slow-SVReg** & **`GatedResidualPredictor`** (arXiv:2611.35007), VICReg, SIGReg & Content–Geometry diagnostics
   - [Diffusion, Score-Based, Flow Matching, Consistency & DAE (`packages/diffusion`)](docs/diffusion.md) — Unified `VectorFieldEBM < EBM` hierarchy bridging scalar EBMs (`EnergyGradientEBM`, DSM & Sliced Score Matching) with direct vector-field models: `DenoisingAutoencoder` (Tweedie score & manifold energy), `ScoreModel` (NCSN + Annealed Langevin), `DDPM`/`DDIM` (`eps`/`x0`/`v`-pred + CFG), `EDMDiffusion` (Karras Heun), `FlowMatching` (Rectified Flow, OT-CFM, Trig/VP, Reflow & continuous `log-prob`), `ConsistencyModel` (1-step & multistep), `EMAWeights`, `TimeCondMLP` & `TimeCondUNet2d`
   - [Implicit Fixed-Point Dynamics, RBP, DEQ & OptNet (`packages/fixedpoint`)](docs/fixedpoint.md) — Constant $O(1)$-memory implicit differentiation (Almeida 1987, Pineda 1987, LeCun 1988, Bai et al. 2019, Amos OptNet) without BPTT or energy/vector-field constraints: Picard/Anderson/Broyden/ODE solvers, matrix-free RBP/Anderson/GMRES/BiCGSTAB/Exact/JFB/Phantom adjoints, `AlmeidaPinedaRNN`, `DEQLayer`, `MonotoneDEQ`, non-conservative `AttractorMemory`, differentiable box/simplex/QP `ImplicitOptLayer` & `EnergyFixedPoint` bilevel EBM bridge
-  - [Native Hugging Face Open-Weights LLM Runtime (`packages/llm`)](docs/llm.md) — Qwen3, Llama 3, Ministral 3 / Mistral: RoPE, GQA, KV-cache, sharded `.safetensors`, C++17 BPE tokenizer & streaming generation
-  - [Reinforcement Learning Suite (`packages/rl`)](docs/rl.md) — Gymnasium-style envs, Replay/PER/GAE buffers, Value/Policy Iteration, Bandits (UCB1/Thompson), Tabular RL (Q-Learning, SARSA, Double-Q, TD($\lambda$), Dyna-Q), Deep Discrete RL (Double/Dueling DQN, REINFORCE, A2C, PPO), Continuous Control (DDPG, TD3, SAC) & MCTS
 - **Homoiconic DL Compiler, Symbolic AI, Reasoning & World Models**
   - [Homoiconic Deep Learning Compiler Suite (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`)](docs/dl_compiler.md) — Graph fusion, Z3 static shape proofs & zero-tape OpenMP AD
-  - [Symbolic Codegen, Control/MPC, PPL & Z3 SMT (`packages/sym`, `packages/control`, `packages/prob`, `packages/z3`)](docs/advanced_libraries.md)
-  - [Lean 4 Bridge & Proof World Model (`packages/lean`, `packages/proof_world_model`)](docs/lean.md) — Persistent tactic server & JEPA proof search
+  - [Zero-Python AOT Triton GPU Kernels (`packages/triton`)](docs/triton.md) — Homoiconic S-expression Triton DSL, SPIR-V (Intel Arc XPU) & CUBIN/PTX (CUDA) AOT launcher, autograd & auto-fused forward+backward GPU ops
+  - [Symbolic Codegen & Z3 SMT (`packages/sym`, `packages/z3`)](docs/advanced_libraries.md) — Symbolic algebra, differentiation, fused C++17/GPU autograd kernels & Microsoft Z3 SMT FFI bridge
   - [Execution Tracing for Code World Models (`packages/trace`)](docs/tracing.md) — C++ VM state-transition JSONL traces
   - [DWIM Code Synthesis & Bidirectional PyTorch ↔ LiTorch Translators (`packages/dwim`, `packages/translate`, `packages/py_compat`)](docs/translators.md)
-- **Applied Mathematics & PDEs**
-  - [Applied Mathematics & Numerical Methods (`packages/nummath`)](docs/nummath.md) — ODEs/Neural ODEs, quadrature, roots, splines, special functions, matrix functions, iterative linalg, wavelets/DCT, stats/Kalman, Sinkhorn OT, PDEs, LP/QP/ADMM
-  - [Numerical Optimization Submodule (`packages/nummath/optim.scm`)](docs/optim.md) — Strong-Wolfe CG, BFGS, L-BFGS, Newton-CG, Nelder-Mead
-  - [Multi-Paradigm PDE Solving Suite (`packages/pde`)](docs/pde.md) — Spectral/Multigrid elliptic, ADI heat, MUSCL-TVD FVM & HLL Compressible Euler, Navier-Stokes, Split-Step Schrödinger, 1D/2D P1 FEM & eigenmodes, PINNs & Inverse PDEs
-  - [Symbolic Regression Suite (`packages/symreg`)](docs/symreg.md) — Homoiconic PySR-style Evolutionary GP + PyTorch Autograd constant optimization, SINDy sparse equation & ODE discovery (STLSQ), Differentiable Equation Learner (EQL), Pareto frontier & LaTeX/PyTorch export
-  - [Zeroth-Order Optimization Suite (`packages/nevergrad`)](docs/nevergrad.md) — Facebook Nevergrad-inspired gradient-free ask-and-tell optimization (`CMA`, `DiagonalCMA`, `TwoPointsDE`, `PSO`, `SPSA`, `TBPSA`, `BayesOpt`, `NGOpt` wizard, mixed `Instrumentation`, constrained & parallel search)
-- **Algorithms**
-  - [Graph Theory & Algorithms (`packages/graph`)](docs/graph.md) — NetworkX-style `Graph`/`DiGraph`, BFS/DFS, Tarjan SCC/bridges/articulation points, Dijkstra/A\*/Bellman-Ford/Floyd-Warshall, Kruskal/Prim MST, Edmonds–Karp max-flow/min-cut, bipartite matching, DSATUR coloring, Bron–Kerbosch cliques, PageRank, Brandes betweenness, spectral clustering & PyTorch/GNN bridges
-  - [CDCL SAT, MaxSAT & Constraint Encoding Suite (`packages/sat`)](docs/sat.md) — 2-watched literals, 1-UIP conflict learning w/ minimization, VSIDS heap, phase saving, Luby restarts, incremental `push!`/`pop!`, assumptions & UNSAT cores, Tseitin S-expr compiler, Sinz cardinality & BDD Pseudo-Boolean constraints, DIMACS CNF/WCNF I/O, WalkSAT/ProbSAT/PyTorch batched MaxSAT, Core-Guided WPM1 MaxSAT, N-Queens, Sudoku & Graph Coloring
-  - [Combinatorial Optimization Suite (`packages/combopt`)](docs/combopt.md) — Two-Phase Simplex LP & Branch-and-Cut MILP (`MILPModel`), QUBO/Ising PyTorch Parallel SA, Parallel Tempering, Tabu, Autograd Relaxation & Goemans–Williamson SDP Max-Cut, Hungarian `O(n^3)`, Knapsack, Bin Packing, TSP (Held-Karp/B&B/2-Opt/Or-Opt/ILS/SA/ACO), CVRP, Knuth Algorithm X Exact Cover, Set Cover, Max-Clique/MVC/MIS/Coloring, Job-Shop/Makespan Scheduling & SA/Tabu/GA/LNS metaheuristics
-  - [Meta FAISS Vector Similarity Search & Clustering (`packages/faiss`)](docs/faiss.md)
-  - [GOFAI Symbolic & Neuro-Symbolic Inference Engine (`packages/gofai`)](docs/gofai.md) — Unification, Prolog, MYCIN, differentiable soft-logic, CSP, STRIPS, Frames
 - **IDE, GUI & Plotting**
   - [Matplotlib-Style Plotting Package (`packages/plot`)](docs/plot.md) — Familiar `pyplot` & OOP `Figure`/`Axes` API (2D/3D charts, contours, heatmaps, themes, Qt 6 viewer & PNG/SVG export)
   - [LiTorch IDE (`packages/ide`)](docs/ide.md) — Self-hosted Qt 6 Editor (Emacs/Standard/Vim), live REPL, Inspector & Translator (`./scripts/litorch-ide`)
   - [Qt 6 OOP GUI Toolkit & Live REPL (`packages/gui`)](docs/gui.md)
-- **3D Graphics & CAD**
-  - [3D Graphics — Qt 6 + OpenGL 3.3 Core (`packages/gl3d`)](docs/gl3d.md)
-  - [OpenCSG Programmatic 3D Solid Modeling (`packages/opencsg`)](docs/opencsg.md)
-  - [CGAL Exact Computational Geometry & B-Rep CAD (`packages/cgal`)](docs/cgal.md)
-- **Simulation, Robotics, and Game Engines**
-  - [MuJoCo Physics & Robotics Interface (`packages/mujoco`)](docs/mujoco.md)
-  - [raylib 5.5 Game Engine & PyTorch Tensor Bridge (`packages/raylib`)](docs/raylib.md)
-- **Real-Time Music, Synthesizers & Neural Music**
-  - [Real-Time Music Systems Interface (`packages/music`)](docs/music.md) — PipeWire/ALSA (Linux) & CoreAudio/CoreMIDI (macOS)
-  - [Differentiable Eurorack Modular Synthesizer (`packages/modular`, `packages/eurorack_gui`, `packages/analog_synth`)](docs/modular.md)
-  - [Neural Music Systems (`packages/neural_synth`, `packages/jazz_composer`, `packages/jazz_chords`)](docs/neural_music.md)
 - **System**
   - [System, POSIX & Lisp Shell Library (`packages/os`)](docs/os.md) — Native C++17 POSIX interface (`build/liblitorch_os.so`: FDs, pipes, `poll`, `flock`, `stat`, signals, users/groups, CPU/RAM/disk/process stats), Pythonic `Path` OOP class, recursive `**` globbing & `shutil`/tempfiles, safe `argv` `Process`/`run` & real kernel `sh-pipe` pipelines, Lisp versions of common shell commands (`ls`, `ll`, `cd`, `pwd`, `find`, `grep`, `sed`, `tr`, `cut`, `wc`, `head`, `tail`, `sort-lines`, `uniq`, `diff-lines`, `tree`, `ps`, `df`, `du`, `free-mem`, `tar`/`gzip`/`zip`, `|>`), TCP/UDP sockets & HTTP client, time/dates, regex, SHA-256/MD5/CRC-32/Base64 & JSON/CSV/INI/TOML I/O
   - [Remote Interactive Sessions & Cluster Monitor (`packages/remote_session`)](docs/remote_session.md) — Launch & control remote SSH / Slurm GPU cluster / TCP LiTorch sessions from a local Live REPL with local interactive Qt 6 metric plots, tensor frame streaming & live parameter sliders
+
+### Official Sibling Repositories (install via `./lipip install <pkg>`)
+
+Specialized domain packages live in 4 official sibling repositories registered in [`packages/registry.scm`](packages/registry.scm) — see the **[Installable Package Catalog](docs/package_catalog.md)** for full descriptions and install commands (or run `./lipip list`):
+
+- **[`ylecun/litorch-math`](https://github.com/ylecun/litorch-math)** — `nummath` (+ `optim`), `pde`, `symreg`, `nevergrad`, `graph`, `sat`, `combopt`, `faiss`, `gofai`, `prob`, `lean`, `proof_world_model`, `llm` (e.g. `./lipip install nummath`, `./lipip install llm`)
+- **[`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad)** — `gl3d` (Qt 6 + OpenGL 3.3 Core), `opencsg` (OpenCSG 1.8.2 solid modeling), `cgal` (CGAL 6.x exact B-Rep CAD) (e.g. `./lipip install cgal --sys-deps`)
+- **[`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim)** — `mujoco` (Google DeepMind MuJoCo robotics), `raylib` (raylib 5.5 2D/3D engine), `control` (CEM/MPPI/iLQR/MPC), `rl` (Bandits, DQN, PPO, TD3, SAC, MCTS) & arcade game demos
+- **[`ylecun/litorch-music`](https://github.com/ylecun/litorch-music)** — `music` (PipeWire/ALSA & CoreAudio/CoreMIDI), `midi_tracker`, `analog_synth`, `modular` & `eurorack_gui` (differentiable Eurorack), `neural_synth`, `jazz_composer`, `jazz_chords`
 
 ---
 
 ## Selected Examples
 
-Browse all 65+ runnable examples in **[examples/README.md](examples/README.md)** (organized by the same sections as above):
+Browse all 35+ core runnable examples in **[examples/README.md](examples/README.md)** (and domain examples in the sibling repositories above):
 
 ```bash
 # Core Language & Compiler
 ./litorch examples/core/teaser.scm                                  # 5-second live feature tour
 ./litorch examples/core/bench_fib.scm                               # Bytecode VM vs define-native C++17 benchmark
+./litorch examples/core/ffi_demo.scm                                # C libffi callbacks + C++ Tensor extension
 
-# Deep Learning (nnlib, JEPA, Diffusion, LLM, RL)
+# Deep Learning (nnlib, EBM, JEPA, Diffusion, Fixed-Point)
 ./litorch examples/deep-learning/lenet_mnist_gui.scm --run          # LeNet-5 CNN + live Qt 6 hyperparameter dashboard
 ./litorch examples/deep-learning/jepa_world_model_demo.scm          # JEPA Hierarchy & Slow-SVReg showcase
 ./litorch examples/deep-learning/diffusion_demo.scm                 # Unified EBM, DAE, DDPM/DDIM, EDM, OT-CFM & Consistency demo
 ./litorch examples/deep-learning/diffusion_gui_demo.scm             # Interactive Qt 6 Drawing Pad & Live Diffusion/Flow Studio
 ./litorch examples/deep-learning/fixedpoint_gui_demo.scm            # Interactive Qt 6 Fixed-Point Attractor & RBP/DEQ Studio
-./litorch examples/deep-learning/llm_chatbot_demo.scm               # Local streaming Qwen3-0.6B chatbot
-./litorch examples/deep-learning/rl_gui_demo.scm                    # Interactive Qt 6 Reinforcement Learning Studio
+./litorch examples/deep-learning/gpt2_text.scm                      # Mini GPT-2 causal Transformer trained on text
 
-# Homoiconic DL Compiler, Reasoning & Tracing
+# Homoiconic DL Compiler & Execution Tracing
 ./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm    # Graph Fusion + Z3 Shape Proofs + Zero-Tape AD
-./litorch examples/homoiconic-ai/proof_world_model_demo.scm         # Lean 4 Kernel + JEPA Proof World Model
+./litorch examples/homoiconic-ai/triton_gpu_demo.scm                # Zero-Python AOT Triton SPIR-V/CUBIN GPU kernels & 7x fusion benchmark
 ./litorch examples/homoiconic-ai/cwm_trace_demo.scm                 # C++ VM execution traces for Code World Models
 
-# Applied Mathematics & PDEs
-./litorch examples/applied-math/nummath_demo.scm                    # Special functions, RK45, Riccati & Sinkhorn OT
-./litorch examples/applied-math/pde_gui_demo.scm                    # Interactive Qt 6 Multi-Paradigm PDE Studio
-./litorch examples/applied-math/optim_gui_demo.scm                  # Interactive Qt 6 Optimizer Race (CG/BFGS/L-BFGS)
-./litorch examples/applied-math/symreg_demo.scm                     # Symbolic regression (SINDy, GP+Autograd, EQL)
-
-# Algorithms (Graph, SAT, CombOpt, FAISS, GOFAI)
-./litorch examples/algorithms/graph_demo.scm                        # Spectral communities, PageRank, MST & coloring
-./litorch examples/algorithms/sat_demo.scm                          # CDCL SAT, MaxSAT & constraint encodings
-./litorch examples/algorithms/combopt_demo.scm                      # MILP, QUBO/Ising SA, Max-Cut, TSP & scheduling
-./litorch examples/algorithms/gofai_demo.scm                        # Prolog, MYCIN, Soft-Logic, CSP, STRIPS & Frames
-
-# GUI/Plotting, 3D/CAD, Robotics/Games, Music & System
+# GUI, Plotting, Vision & System
 ./litorch examples/gui-plotting/plot_interactive_demo.scm           # Interactive Matplotlib-style Qt 6 Plot Studio
-./litorch examples/3d-cad/cgal_demo.scm                             # CGAL 6.x Exact B-Rep CAD Studio
-./litorch examples/simulation-games/mujoco_demo.scm                 # MuJoCo 3D Robotics & PyTorch DARE-LQR Studio
-./litorch examples/simulation-games/lunar_lander.scm                # Lunar Lander arcade game (with PD Autopilot)
-./litorch examples/music-audio/eurorack_studio.scm                  # Interactive 26-Module Differentiable Eurorack Studio
+./litorch examples/gui-plotting/gui_tensor_demo.scm                 # Live animated PyTorch Tensor visualizer in Qt 6
+./litorch examples/vision/image_demo.scm                            # Tensor image processing studio
+./litorch examples/system/os_shell_demo.scm                         # POSIX & Lisp shell pipelines
 ./litorch examples/system/remote_session_demo.scm                   # Remote GPU training + live local Qt 6 monitor
 ```
 
 Or load any GUI example interactively inside `./litorch` without blocking the prompt:
 
 ```scheme
-litorch> (load "examples/simulation-games/lunar_lander.scm")
-litorch> (game.set-autopilot! #t)
+litorch> (load "examples/gui-plotting/gui_tensor_demo.scm")
 ```

@@ -2049,7 +2049,7 @@ static void register_tensor_impl(EnvObj* env) {
             (void)expect_tensor("autograd-save!", args[i]);
             ts.push_back(args[i]);
         }
-        args[0].as_dict()->map()["saved-tensors"] = vec_to_list(ts);
+        args[0].as_dict()->set_sym("saved-tensors", vec_to_list(ts));
         return Val::make_void();
     });
 
@@ -2058,7 +2058,7 @@ static void register_tensor_impl(EnvObj* env) {
             throw LispError("autograd-saved: expects (ctx)");
         }
         const auto& m = args[0].as_dict()->map();
-        auto it = m.find("saved-tensors");
+        auto it = m.find(make_symbol("saved-tensors"));
         if (it != m.end()) return it->second;
         return Val::nil();
     });
@@ -2110,7 +2110,7 @@ static void register_tensor_impl(EnvObj* env) {
 
                 // Transfer any 'saved-tensors list into PyTorch's AutogradContext for version checks
                 auto& dmap = payload->ctx_dict.as_dict()->map();
-                auto sit = dmap.find("saved-tensors");
+                auto sit = dmap.find(make_symbol("saved-tensors"));
                 if (sit != dmap.end()) {
                     auto items = list_to_vec(sit->second, "autograd-function saved-tensors");
                     torch::autograd::variable_list to_save;
@@ -2160,7 +2160,7 @@ static void register_tensor_impl(EnvObj* env) {
                     for (auto& v : saved_vars) {
                         sv.push_back(v.defined() ? make_tensor(std::move(v)) : Val::make_bool(false));
                     }
-                    payload->ctx_dict.as_dict()->map()["saved-tensors"] = vec_to_list(sv);
+                    payload->ctx_dict.as_dict()->set_sym("saved-tensors", vec_to_list(sv));
                 }
 
                 std::vector<Val> bwd_args;

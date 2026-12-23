@@ -130,6 +130,9 @@ int main(int argc, char** argv) {
     } catch (const litorch::BreakAbortError& e) {
         std::cerr << e.what() << ".\n";
         return 130;
+    } catch (const litorch::LispError& e) {
+        std::cerr << "Fatal error: " << e.format_with_trace() << "\n";
+        return 1;
     } catch (const std::exception& e) {
         std::cerr << "Fatal error: " << e.what() << "\n";
         return 1;

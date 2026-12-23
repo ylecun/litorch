@@ -281,14 +281,15 @@ extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
         ov::AnyMap props;
         if (args.size() == 3 && args[2].is_dict()) {
             for (const auto& kv : args[2].as_dict()->map()) {
+                std::string k = sym_or_str(kv.first, "ov-compile-model");
                 if (kv.second.is_string()) {
-                    props[kv.first] = kv.second.as_string()->value();
+                    props[k] = kv.second.as_string()->value();
                 } else if (kv.second.is_symbol()) {
-                    props[kv.first] = kv.second.as_symbol()->name();
+                    props[k] = kv.second.as_symbol()->name();
                 } else if (kv.second.is_int()) {
-                    props[kv.first] = kv.second.as_int();
+                    props[k] = kv.second.as_int();
                 } else if (kv.second.is_bool()) {
-                    props[kv.first] = kv.second.as_bool();
+                    props[k] = kv.second.as_bool();
                 }
             }
         }

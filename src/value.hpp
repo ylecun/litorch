@@ -41,8 +41,9 @@ enum class ValKind : uint8_t {
     Vector,
     Dict,
     Env,
-    Closure,
-    Macro,
+    // Slot 12 formerly ValKind::Closure (retired when eval.cpp collapsed into the VM);
+    // keep subsequent discriminants stable for ABI compatibility with native plugins.
+    Macro = Env + 2,
     Builtin,
     Tensor,
     Optimizer,
@@ -65,7 +66,6 @@ class ConsObj;
 class VectorObj;
 class DictObj;
 class EnvObj;
-class ClosureObj;
 class MacroObj;
 class BuiltinObj;
 class TensorObj;
@@ -83,9 +83,57 @@ class VmClosureObj;
 
 class Val;
 
+struct ErrorFrame {
+    std::string fn_name;
+    std::string source_file;
+    uint32_t line = 0;
+    std::string source_expr;
+};
+
 class LispError : public std::runtime_error {
 public:
     explicit LispError(const std::string& msg) : std::runtime_error(msg) {}
+
+    bool has_trace() const { return trace_captured_; }
+    const std::vector<ErrorFrame>& trace() const { return trace_; }
+    void set_trace(std::vector<ErrorFrame> frames) {
+        trace_ = std::move(frames);
+        trace_captured_ = true;
+    }
+
+    std::string format_with_trace() const {
+        std::string out = what();
+        if (!trace_.empty()) {
+            out += "\nStack trace (most recent call first):";
+            size_t n = trace_.size();
+            for (size_t rev = 0; rev < n; ++rev) {
+                const auto& f = trace_[n - 1 - rev];
+                out += "\n  #" + std::to_string(rev) + "  " +
+                       (f.fn_name.empty() ? "<top-level>" : f.fn_name);
+                if (!f.source_file.empty()) {
+                    out += "  at " + f.source_file;
+                    if (f.line > 0) {
+                        out += ":" + std::to_string(f.line);
+                    }
+                } else if (f.line > 0) {
+                    out += "  at line " + std::to_string(f.line);
+                }
+                if (!f.source_expr.empty()) {
+                    std::string ex = f.source_expr;
+                    if (ex.size() > 80) {
+                        ex.resize(77);
+                        ex += "...";
+                    }
+                    out += "  in " + ex;
+                }
+            }
+        }
+        return out;
+    }
+
+private:
+    std::vector<ErrorFrame> trace_;
+    bool trace_captured_ = false;
 };
 
 class HeapObject : public RcObject {
@@ -241,7 +289,6 @@ public:
     inline bool is_vector() const { return kind_ == ValKind::Vector; }
     inline bool is_dict() const { return kind_ == ValKind::Dict; }
     inline bool is_env() const { return kind_ == ValKind::Env; }
-    inline bool is_closure() const { return kind_ == ValKind::Closure; }
     inline bool is_macro() const { return kind_ == ValKind::Macro; }
     inline bool is_builtin() const { return kind_ == ValKind::Builtin; }
     inline bool is_tensor() const { return kind_ == ValKind::Tensor; }
@@ -258,7 +305,7 @@ public:
     inline bool is_vm_closure() const { return kind_ == ValKind::VmClosure; }
 
     inline bool is_procedure() const {
-        return is_closure() || is_vm_closure() || is_builtin() || is_ffi_func() || is_class() || is_super();
+        return is_vm_closure() || is_builtin() || is_ffi_func() || is_class() || is_super();
     }
 
     // Scheme truthiness: ONLY #f is false; everything else (including '() and 0) is true!
@@ -283,7 +330,6 @@ public:
     VectorObj* as_vector() const;
     DictObj* as_dict() const;
     EnvObj* as_env() const;
-    ClosureObj* as_closure() const;
     MacroObj* as_macro() const;
     BuiltinObj* as_builtin() const;
     TensorObj* as_tensor() const;
@@ -367,6 +413,9 @@ public:
     const Val& cdr() const { return cdr_; }
     void set_car(Val v) { car_ = std::move(v); }
     void set_cdr(Val v) { cdr_ = std::move(v); }
+    uint32_t line() const { return line_; }
+    uint32_t col() const { return col_; }
+    void set_loc(uint32_t line, uint32_t col) { line_ = line; col_ = col; }
 
     bool is_cyclic_container() const override { return true; }
     void trace_children(const std::function<void(RcObject*)>& fn) const override {
@@ -386,6 +435,8 @@ public:
 private:
     Val car_;
     Val cdr_;
+    uint32_t line_ = 0;
+    uint32_t col_ = 0;
 };
 
 inline Val make_cons(Val car, Val cdr) {
@@ -422,16 +473,32 @@ inline Val make_vector(std::vector<Val> elems) {
     return Val::adopt(new VectorObj(std::move(elems)));
 }
 
+struct ValKeyHash {
+    size_t operator()(const Val& v) const noexcept;
+};
+
+struct ValKeyEq {
+    bool operator()(const Val& a, const Val& b) const noexcept;
+};
+
 class DictObj : public HeapObject {
 public:
+    using MapType = std::unordered_map<Val, Val, ValKeyHash, ValKeyEq>;
+
     DictObj() : HeapObject(ValKind::Dict) {}
 
-    std::unordered_map<std::string, Val>& map() { return map_; }
-    const std::unordered_map<std::string, Val>& map() const { return map_; }
+    MapType& map() { return map_; }
+    const MapType& map() const { return map_; }
+
+    void set(const Val& key, Val val) { map_[key] = std::move(val); }
+    void set_sym(const char* name, Val val) { map_[make_symbol(name)] = std::move(val); }
+    void set_sym(const std::string& name, Val val) { map_[make_symbol(name)] = std::move(val); }
+    void set_str(const std::string& s, Val val) { map_[make_string(s)] = std::move(val); }
 
     bool is_cyclic_container() const override { return true; }
     void trace_children(const std::function<void(RcObject*)>& fn) const override {
         for (const auto& kv : map_) {
+            if (kv.first.is_heap()) fn(kv.first.as_heap());
             if (kv.second.is_heap()) fn(kv.second.as_heap());
         }
     }
@@ -444,7 +511,7 @@ public:
     bool equal_to(const HeapObject* other) const override;
 
 private:
-    std::unordered_map<std::string, Val> map_;
+    MapType map_;
 };
 
 inline Val make_dict() {
@@ -568,62 +635,6 @@ private:
     Val val_;
 };
 
-class ClosureObj : public HeapObject {
-public:
-    ClosureObj(std::vector<SymbolObj*> params,
-               SymbolObj* rest_param,
-               Val body,
-               Rc<EnvObj> env,
-               std::string name = "",
-               std::string doc = "",
-               std::string source_file = "")
-        : HeapObject(ValKind::Closure),
-          params_(std::move(params)),
-          rest_param_(rest_param),
-          body_(std::move(body)),
-          env_(std::move(env)),
-          name_(std::move(name)),
-          doc_(std::move(doc)),
-          source_file_(std::move(source_file)) {}
-
-    const std::vector<SymbolObj*>& params() const { return params_; }
-    SymbolObj* rest_param() const { return rest_param_; }
-    const Val& body() const { return body_; }
-    const Rc<EnvObj>& env() const { return env_; }
-    const std::string& name() const { return name_; }
-    void set_name(std::string n) { name_ = std::move(n); }
-    const std::string& doc() const { return doc_; }
-    void set_doc(std::string d) { doc_ = std::move(d); }
-    const std::string& source_file() const { return source_file_; }
-    void set_source_file(std::string f) { source_file_ = std::move(f); }
-    std::string format_signature(size_t skip_params = 0) const;
-
-    bool is_cyclic_container() const override { return true; }
-    void trace_children(const std::function<void(RcObject*)>& fn) const override {
-        if (body_.is_heap()) fn(body_.as_heap());
-        if (env_) fn(env_.get());
-    }
-    void clear_children() override {
-        body_ = Val::nil();
-        env_.reset();
-    }
-
-    std::string type_name() const override { return "procedure"; }
-    std::string to_repr() const override {
-        if (name_.empty()) return "#<procedure>";
-        return "#<procedure:" + name_ + ">";
-    }
-
-private:
-    std::vector<SymbolObj*> params_;
-    SymbolObj* rest_param_;
-    Val body_;
-    Rc<EnvObj> env_;
-    std::string name_;
-    std::string doc_;
-    std::string source_file_;
-};
-
 class MacroObj : public HeapObject {
 public:
     MacroObj(std::vector<SymbolObj*> params,
@@ -646,6 +657,8 @@ public:
     SymbolObj* rest_param() const { return rest_param_; }
     const Val& body() const { return body_; }
     const Rc<EnvObj>& env() const { return env_; }
+    const Val& expander() const { return expander_; }
+    void set_expander(Val v) { expander_ = std::move(v); }
     const std::string& name() const { return name_; }
     const std::string& doc() const { return doc_; }
     void set_doc(std::string d) { doc_ = std::move(d); }
@@ -657,10 +670,12 @@ public:
     void trace_children(const std::function<void(RcObject*)>& fn) const override {
         if (body_.is_heap()) fn(body_.as_heap());
         if (env_) fn(env_.get());
+        if (expander_.is_heap()) fn(expander_.as_heap());
     }
     void clear_children() override {
         body_ = Val::nil();
         env_.reset();
+        expander_ = Val::nil();
     }
 
     std::string type_name() const override { return "macro"; }
@@ -674,6 +689,7 @@ private:
     SymbolObj* rest_param_;
     Val body_;
     Rc<EnvObj> env_;
+    Val expander_;
     std::string name_;
     std::string doc_;
     std::string source_file_;
@@ -747,7 +763,7 @@ private:
 
 struct FieldSpec {
     SymbolObj* name;
-    Val default_thunk;  // 0-arg ClosureObj to evaluate default per instance, or nil
+    Val default_thunk;  // 0-arg VmClosureObj to evaluate default per instance, or nil
 };
 
 struct MethodEntry {

@@ -201,6 +201,11 @@ else
   endif
   VIDEO_LIBS        := $(if $(HAS_LIBJPEG),-ljpeg,) $(if $(HAS_FFMPEG),-lavformat -lavcodec -lavutil -lswscale,) -lpthread
   HAS_VIDEO         := $(or $(HAS_V4L2),$(HAS_FFMPEG))
+
+  SYCL_INC_DIR      := $(firstword $(wildcard $(XPU_EXTRA_LIBDIR)/../include /opt/intel/oneapi/compiler/latest/include))
+  TRITON_INCLUDES   := $(if $(and $(ENABLE_XPU),$(SYCL_INC_DIR)),-isystem $(SYCL_INC_DIR) -isystem $(SYCL_INC_DIR)/sycl,)
+  TRITON_EXTRA_LIBS := $(if $(ENABLE_XPU),-lsycl,)
+  HAS_TRITON_GPU    := $(or $(and $(ENABLE_XPU),$(SYCL_INC_DIR)),$(ENABLE_CUDA))
 endif
 
 OV_LIBDIR   := $(abspath $(if $(wildcard $(OPENVINO_PREFIX)/lib/libopenvino.so),$(OPENVINO_PREFIX)/lib,$(OPENVINO_PREFIX)/lib/intel64))
@@ -219,12 +224,13 @@ TORCH_SO := build/liblitorch_torch.so
 EXT_SO := build/libcpp_ext_sample.so
 DATA_SO := build/liblitorch_data.so
 OS_SO   := build/liblitorch_os.so
-GUI_SO  := build/liblitorch_qt.so
-OV_SO   := build/liblitorch_ov.so
+GUI_SO    := build/liblitorch_qt.so
+OV_SO     := build/liblitorch_ov.so
+TRITON_SO := build/liblitorch_triton.so
 
-OPTIONAL_SOS := $(if $(HAS_QT_GUI),$(GUI_SO),) $(if $(HAS_VIDEO),$(VIDEO_SO),)
+OPTIONAL_SOS := $(if $(HAS_QT_GUI),$(GUI_SO),) $(if $(HAS_VIDEO),$(VIDEO_SO),) $(if $(HAS_TRITON_GPU),$(TRITON_SO),)
 
-.PHONY: all core torch test test-core test-ci test-san test-translate ext data os gui video openvino clean
+.PHONY: all core torch test test-core test-ci test-san test-translate ext data os gui video openvino triton clean
 
 all: $(TARGET) $(TORCH_SO) $(EXT_SO) $(DATA_SO) $(OS_SO) $(OPTIONAL_SOS)
 
@@ -271,12 +277,16 @@ endif
 $(OV_SO): src/openvino_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(OV_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(OV_LDFLAGS) $(TORCH_LIBS) $(OV_LIBS) -o $@
 
+$(TRITON_SO): src/triton_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(TRITON_INCLUDES) $< $(TORCH_LDFLAGS) $(TORCH_LIBS) $(TRITON_EXTRA_LIBS) -ldl -o $@
+
 ext: $(EXT_SO)
 data: $(DATA_SO)
 os: $(OS_SO)
 gui: $(GUI_SO)
 video: $(VIDEO_SO)
 openvino: $(OV_SO)
+triton: $(TRITON_SO)
 
 # Core Scheme/VM/GC/OOP/Package tests
 test-core: $(TARGET) $(TORCH_SO) $(OS_SO)
@@ -331,6 +341,7 @@ test: all test-ci
 	@if [ -f $(VIDEO_SO) ]; then ./$(TARGET) tests/test_video.scm; fi
 	@if [ -d "$$HOME/Data/imagenet-1k/data" ]; then ./$(TARGET) tests/test_imagenet.scm; fi
 	@if [ -f $(OV_SO) ]; then ./$(TARGET) tests/test_openvino.scm; fi
+	@if [ -f $(TRITON_SO) ]; then ./$(TARGET) tests/test_triton.scm; fi
 
 test-translate: $(TARGET)
 	./$(TARGET) tests/test_translate.scm

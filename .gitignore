@@ -4,9 +4,10 @@ build/
 *.o
 *.so
 
-# Optional local runtimes & downloaded datasets
+# Optional local runtimes, locally-installed packages & downloaded datasets
 .venv/
 .opt/
+local/
 data/
 checkpoints/
 .litorch_dwim_cache/

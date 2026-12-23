@@ -354,7 +354,7 @@ Add or override a method on an existing class with implicit self, super, and dir
 (set-doc! 'fold-left "(fold-left proc init lst) — Left fold: (proc (proc init x1) x2 ...). Aliases: foldl, reduce.")
 (set-doc! 'reduce "(reduce proc init lst) — Alias for fold-left: (proc (proc init x1) x2 ...).")
 (set-doc! 'fold-right "(fold-right proc init lst) — Right fold: (proc x1 (proc x2 ... init)).")
-(set-doc! 'make-dict "(make-dict k1 v1 ...) — Create a mutable hash map keyed by strings or symbols.")
+(set-doc! 'make-dict "(make-dict k1 v1 ...) — Create a mutable hash map keyed by typed values (symbols, strings, numbers, booleans, chars, or objects).")
 (set-doc! 'dict-ref "(dict-ref d key [default]) — Look up key in dictionary d.")
 (set-doc! 'dict-set! "(dict-set! d key val) — Set key to val in dictionary d.")
 (set-doc! 'format "(format fmt args...) — Format string (~a display, ~s repr, ~% newline, ~~ literal ~).")
@@ -987,3 +987,13 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   `ps`, `pgrep`, `df`, `du`, `free-mem`, `tar-*`, `gzip-*`, `zip-*`, `|>`), TCP/UDP sockets & HTTP,
   time/dates, regex, SHA-256/MD5/CRC32/Base64, and JSON/CSV/INI/TOML config I/O.
   See docs/os.md and examples/system/os_shell_demo.scm.")
+
+(set-doc! 'triton
+  "Zero-Python-at-Runtime AOT Triton GPU Kernels (packages/triton, native build/liblitorch_triton.so):
+  Load via `(import \"triton\")` (build with `make USE_XPU=1 triton` for Intel Arc XPU or `make USE_CUDA=1 triton` for CUDA).
+  Compiles Triton kernels AOT to native SPIR-V (XPU) or CUBIN/PTX (CUDA) once per content hash into `build/triton_cache/`,
+  then launches directly on PyTorch's active SYCL/CUDA stream with zero Python overhead at runtime.
+  Macros & functions: define-triton, define-triton-py, define-triton-autograd, define-triton-fused,
+  triton-cdiv, triton-available?, triton-backend, triton-sync!, triton-source, triton-fused-source,
+  triton-clear-cache!, triton-stats.
+  See docs/triton.md and examples/homoiconic-ai/triton_gpu_demo.scm.")

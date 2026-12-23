@@ -294,6 +294,37 @@ void scan_var_usage(const Val& expr, SymbolObj* target, bool in_lambda,
             }
             return;
         }
+        if (h == S.define && rest.is_cons()) {
+            Val target_spec = rest.as_cons()->car();
+            Val val_rest = rest.as_cons()->cdr();
+            if (target_spec.is_cons()) {
+                Val fn_head = target_spec.as_cons()->car();
+                Val formals = target_spec.as_cons()->cdr();
+                bool shadowed = formals_contain(formals, target);
+                while (fn_head.is_cons()) {
+                    if (formals_contain(fn_head.as_cons()->cdr(), target)) shadowed = true;
+                    fn_head = fn_head.as_cons()->car();
+                }
+                if (!shadowed) {
+                    Val cur = val_rest;
+                    while (cur.is_cons()) {
+                        scan_var_usage(cur.as_cons()->car(), target, true, env, macro_as_lambda, u);
+                        cur = cur.as_cons()->cdr();
+                    }
+                }
+            } else if (val_rest.is_cons()) {
+                scan_var_usage(val_rest.as_cons()->car(), target, in_lambda, env, macro_as_lambda, u);
+            }
+            return;
+        }
+        if (h == S.define_class || h == S.define_method) {
+            Val cur = rest;
+            while (cur.is_cons()) {
+                scan_var_usage(cur.as_cons()->car(), target, true, env, macro_as_lambda, u);
+                cur = cur.as_cons()->cdr();
+            }
+            return;
+        }
         // Macro calls may expand into lambdas/closures (e.g. `no-grad`, `for`, `while`).
         if (macro_as_lambda && env) {
             Val maybe_mac;
@@ -487,27 +518,6 @@ bool check_tail_only_loop(const Val& expr, SymbolObj* loop_sym, size_t arity, bo
     return check_tail_only_seq(expr, loop_sym, arity, false);
 }
 
-// Check if expression tree contains forms that directly mutate/inspect runtime EnvObj.
-bool expr_has_uncompilable_form(const Val& expr, EnvObj* env) {
-    const auto& S = syms();
-    if (!expr.is_cons()) return false;
-    Val head = expr.as_cons()->car();
-    if (head.is_symbol()) {
-        SymbolObj* h = head.as_symbol();
-        if (h == S.quote) return false;
-        if (h == S.define_class || h == S.define_method || h == S.define_macro ||
-            h == S.help || h == S.doc || h == S.eval_s || h == S.load_s || h == S.define) {
-            return true;
-        }
-    }
-    Val cur = expr;
-    while (cur.is_cons()) {
-        if (expr_has_uncompilable_form(cur.as_cons()->car(), env)) return true;
-        cur = cur.as_cons()->cdr();
-    }
-    return false;
-}
-
 // ==================== Bytecode Compiler ====================
 
 struct LocalSlot {
@@ -526,10 +536,11 @@ struct LoopTarget {
 
 class Compiler {
 public:
-    Compiler(Compiler* parent, EnvObj* compile_env, bool is_method)
+    Compiler(Compiler* parent, EnvObj* compile_env, bool is_method, bool is_top_level = false)
         : parent_(parent),
           compile_env_(compile_env),
-          proto_(make_rc<ProtoObj>()) {
+          proto_(make_rc<ProtoObj>()),
+          is_top_level_(is_top_level) {
         proto_->is_method = is_method;
     }
 
@@ -542,6 +553,10 @@ public:
         proto_->name = name;
         proto_->doc = doc;
         proto_->source_file = source_file;
+        if (body.is_cons() && body.as_cons()->line() > 0) {
+            proto_->source_line = body.as_cons()->line();
+            current_line_ = proto_->source_line;
+        }
         proto_->param_names = params;
         proto_->rest_name = rest_param;
         proto_->source_body = body;
@@ -568,6 +583,11 @@ public:
     }
 
     Rc<ProtoObj> compile_single_expr(const Val& expr) {
+        proto_->source_file = current_source_file();
+        if (expr.is_cons() && expr.as_cons()->line() > 0) {
+            proto_->source_line = expr.as_cons()->line();
+            current_line_ = proto_->source_line;
+        }
         compile_expr(expr, true);
         emit(Op::RETURN);
         pop_locals(0);
@@ -658,12 +678,14 @@ private:
     size_t emit(Op op, uint16_t b = 0, uint8_t a = 0) {
         proto_->code.push_back(encode_op(op, b, a));
         proto_->pc_to_source.push_back(current_source_id_);
+        proto_->pc_to_line.push_back(current_line_);
         return proto_->code.size() - 1;
     }
 
     size_t emit_s16(Op op, int16_t b, uint8_t a = 0) {
         proto_->code.push_back(encode_op_s16(op, b, a));
         proto_->pc_to_source.push_back(current_source_id_);
+        proto_->pc_to_line.push_back(current_line_);
         return proto_->code.size() - 1;
     }
 
@@ -680,11 +702,19 @@ private:
 
     struct SourceScope {
         Compiler& comp;
-        int32_t prev;
-        SourceScope(Compiler& c, const Val& expr) : comp(c), prev(c.current_source_id_) {
+        int32_t prev_id;
+        uint32_t prev_line;
+        SourceScope(Compiler& c, const Val& expr)
+            : comp(c), prev_id(c.current_source_id_), prev_line(c.current_line_) {
             comp.current_source_id_ = comp.record_source_expr(expr);
+            if (expr.is_cons() && expr.as_cons()->line() > 0) {
+                comp.current_line_ = expr.as_cons()->line();
+            }
         }
-        ~SourceScope() { comp.current_source_id_ = prev; }
+        ~SourceScope() {
+            comp.current_source_id_ = prev_id;
+            comp.current_line_ = prev_line;
+        }
     };
 
     void patch_jump(size_t jump_idx) {
@@ -745,18 +775,348 @@ private:
         if (pop_after) emit(Op::POP);
     }
 
+    bool is_local_scope() const {
+        return !is_top_level_ || parent_ != nullptr || local_scope_depth_ > 0;
+    }
+
+    bool is_unshadowed_syntax(SymbolObj* sym) {
+        if (find_local(sym) >= 0) return false;
+        bool dummy = false;
+        if (resolve_upvalue(sym, dummy) >= 0) return false;
+        return true;
+    }
+
+    struct ScopeDepthGuard {
+        int& depth;
+        explicit ScopeDepthGuard(int& d) : depth(d) { ++depth; }
+        ~ScopeDepthGuard() { --depth; }
+    };
+
+    bool try_expand_macro(const Val& expr, Val& out_expanded) {
+        if (!expr.is_cons() || !expr.as_cons()->car().is_symbol()) return false;
+        SymbolObj* h = expr.as_cons()->car().as_symbol();
+        if (!compile_env_ || !is_unshadowed_syntax(h)) return false;
+
+        Val maybe_mac;
+        if (!compile_env_->lookup(h, maybe_mac) || !maybe_mac.is_macro()) return false;
+
+        MacroObj* m = maybe_mac.as_macro();
+        Val ctx_val = Val::make_bool(false);
+        if (is_local_scope() || !locals_.empty() || !pending_define_names_.empty()) {
+            ctx_val = make_dict();
+            auto* cm = ctx_val.as_dict();
+            cm->set_sym("fn-name", make_string(proto_->name));
+            cm->set_sym("is-method", Val::make_bool(proto_->is_method));
+            std::vector<Val> pvals;
+            size_t skip = proto_->is_method ? 2 : 0;  // skip implicit self/super
+            for (size_t pi = skip; pi < proto_->param_names.size(); ++pi) {
+                pvals.push_back(Val::borrow(proto_->param_names[pi]));
+            }
+            cm->set_sym("params", vec_to_list(pvals));
+            cm->set_sym("rest-param", proto_->rest_name ? Val::borrow(proto_->rest_name) : Val::make_bool(false));
+            std::vector<Val> lvals;
+            std::unordered_set<SymbolObj*> seen_l;
+            for (SymbolObj* pn : pending_define_names_) {
+                if (pn && seen_l.insert(pn).second) {
+                    lvals.push_back(Val::borrow(pn));
+                }
+            }
+            for (const Compiler* cc = this; cc != nullptr; cc = cc->parent_) {
+                for (const auto& ls : cc->locals_) {
+                    if (ls.name && seen_l.insert(ls.name).second) {
+                        lvals.push_back(Val::borrow(ls.name));
+                    }
+                }
+            }
+            cm->set_sym("locals", vec_to_list(lvals));
+        }
+
+        Val prev_ctx = g_compile_macro_context;
+        struct CtxGuard {
+            Val prev;
+            ~CtxGuard() { g_compile_macro_context = std::move(prev); }
+        } ctx_guard{std::move(prev_ctx)};
+        g_compile_macro_context = std::move(ctx_val);
+
+        out_expanded = expand_macro(m, expr.as_cons()->cdr());
+        return true;
+    }
+
+    struct InternalDef {
+        bool is_class = false;
+        bool is_fn = false;
+        SymbolObj* name = nullptr;
+        Val raw_form;
+        Val rhs_expr;
+        Val formals;
+        Val fn_body;
+        std::string fn_doc;
+        uint16_t slot = 0;
+    };
+
+    bool parse_internal_def_form(const Val& form, InternalDef& out) {
+        const auto& S = syms();
+        if (!form.is_cons() || !form.as_cons()->car().is_symbol()) return false;
+        SymbolObj* h = form.as_cons()->car().as_symbol();
+        Val rest = form.as_cons()->cdr();
+
+        if (h == S.define && is_unshadowed_syntax(h)) {
+            if (!rest.is_cons()) throw LispError("define: missing target");
+            Val target = rest.as_cons()->car();
+            Val val_rest = rest.as_cons()->cdr();
+            out = InternalDef{};
+            out.raw_form = form;
+            if (target.is_symbol()) {
+                auto items = list_to_vec(val_rest, "define");
+                if (items.size() != 1 && items.size() != 2) {
+                    throw LispError("define: expects (define symbol expr [\"docstring\"])");
+                }
+                if (items.size() == 2 && !items[1].is_string()) {
+                    throw LispError("define: 3rd argument must be a docstring");
+                }
+                out.is_fn = false;
+                out.name = target.as_symbol();
+                out.rhs_expr = items[0];
+                return true;
+            }
+            if (target.is_cons()) {
+                Val fn_head = target.as_cons()->car();
+                Val formals = target.as_cons()->cdr();
+                Val body = val_rest;
+                if (!body.is_cons()) throw LispError("define: empty function body");
+                std::string fdoc = extract_doc_vm(body);
+                while (fn_head.is_cons()) {
+                    body = make_cons(make_cons(Val::borrow(S.lambda), make_cons(formals, body)), Val::nil());
+                    formals = fn_head.as_cons()->cdr();
+                    fn_head = fn_head.as_cons()->car();
+                }
+                if (!fn_head.is_symbol()) {
+                    throw LispError("define: function name must be a symbol");
+                }
+                out.is_fn = true;
+                out.name = fn_head.as_symbol();
+                out.formals = formals;
+                out.fn_body = body;
+                out.fn_doc = std::move(fdoc);
+                return true;
+            }
+            throw LispError("define: invalid target");
+        }
+
+        if (h == S.define_class && is_unshadowed_syntax(h)) {
+            if (!rest.is_cons() || !rest.as_cons()->car().is_symbol()) {
+                throw LispError("define-class: class name must be a symbol");
+            }
+            out = InternalDef{};
+            out.is_class = true;
+            out.name = rest.as_cons()->car().as_symbol();
+            out.raw_form = form;
+            return true;
+        }
+        return false;
+    }
+
+    void emit_internal_def_init(const InternalDef& d) {
+        SourceScope src_scope(*this, d.raw_form);
+        if (d.is_class) {
+            // a = 3: bit 0 = return defined ClassObj, bit 1 = build frame env for lexical captures
+            emit(Op::EXEC_SPECIAL, add_const(d.raw_form), 3);
+            emit(Op::SET_LOCAL_BOX_POP, d.slot);
+        } else if (d.is_fn) {
+            std::vector<SymbolObj*> params;
+            SymbolObj* rest_param = nullptr;
+            parse_formals_vm(d.formals, params, rest_param, "define");
+            Compiler sub(this, compile_env_, false, false);
+            Rc<ProtoObj> sub_proto = sub.compile_body_fn(
+                params, rest_param, d.fn_body, d.name->name(), d.fn_doc, current_source_file());
+            uint16_t cidx = add_const(Val::from_rc(std::move(sub_proto)));
+            emit(Op::CLOSURE, cidx);
+            emit(Op::SET_LOCAL_BOX_POP, d.slot);
+        } else {
+            compile_expr(d.rhs_expr, false);
+            emit(Op::SET_LOCAL_BOX_POP, d.slot);
+        }
+    }
+
+    void compile_define_form(const Val& rest) {
+        const auto& S = syms();
+        if (!rest.is_cons()) throw LispError("define: missing target");
+        Val target = rest.as_cons()->car();
+        Val val_rest = rest.as_cons()->cdr();
+
+        if (target.is_symbol()) {
+            auto items = list_to_vec(val_rest, "define");
+            if (items.size() != 1 && items.size() != 2) {
+                throw LispError("define: expects (define symbol expr [\"docstring\"])");
+            }
+            Val doc_val = Val::make_bool(false);
+            if (items.size() == 2) {
+                if (!items[1].is_string()) {
+                    throw LispError("define: 3rd argument must be a docstring");
+                }
+                doc_val = items[1];
+            }
+            compile_expr(items[0], false);
+            uint16_t cidx = add_const(make_cons(target, doc_val));
+            emit(Op::DEFINE_GLOBAL, cidx);
+            return;
+        }
+
+        if (target.is_cons()) {
+            Val fn_head = target.as_cons()->car();
+            Val formals = target.as_cons()->cdr();
+            Val body = val_rest;
+            if (!body.is_cons()) throw LispError("define: empty function body");
+            std::string fdoc = extract_doc_vm(body);
+            while (fn_head.is_cons()) {
+                body = make_cons(make_cons(Val::borrow(S.lambda), make_cons(formals, body)), Val::nil());
+                formals = fn_head.as_cons()->cdr();
+                fn_head = fn_head.as_cons()->car();
+            }
+            if (!fn_head.is_symbol()) {
+                throw LispError("define: function name must be a symbol");
+            }
+            SymbolObj* fn_sym = fn_head.as_symbol();
+            std::vector<SymbolObj*> params;
+            SymbolObj* rest_param = nullptr;
+            parse_formals_vm(formals, params, rest_param, "define");
+            Compiler sub(this, compile_env_, false, false);
+            Rc<ProtoObj> sub_proto = sub.compile_body_fn(
+                params, rest_param, body, fn_sym->name(), fdoc, current_source_file());
+            uint16_t pidx = add_const(Val::from_rc(std::move(sub_proto)));
+            emit(Op::CLOSURE, pidx);
+            uint16_t sidx = add_const(make_cons(Val::borrow(fn_sym), Val::make_bool(false)));
+            emit(Op::DEFINE_GLOBAL, sidx);
+            return;
+        }
+
+        throw LispError("define: invalid target");
+    }
+
     void compile_seq(const Val& seq, bool in_tail) {
         if (seq.is_nil()) {
             emit(Op::VOID);
             return;
         }
-        Val cur = seq;
-        while (cur.is_cons()) {
-            bool is_last = cur.as_cons()->cdr().is_nil();
-            compile_expr(cur.as_cons()->car(), in_tail && is_last);
-            if (!is_last) emit(Op::POP);
-            cur = cur.as_cons()->cdr();
+        if (!is_local_scope()) {
+            Val cur = seq;
+            while (cur.is_cons()) {
+                bool is_last = cur.as_cons()->cdr().is_nil();
+                compile_expr(cur.as_cons()->car(), in_tail && is_last);
+                if (!is_last) emit(Op::POP);
+                cur = cur.as_cons()->cdr();
+            }
+            if (!cur.is_nil()) throw LispError("sequence: improper list");
+            return;
         }
+
+        // In local scopes, support R5RS/R7RS internal `define` (including mutually recursive
+        // leading definitions and mid-body definitions) and local `define-class`.
+        const auto& S = syms();
+        std::vector<Val> queue;
+        {
+            Val cur = seq;
+            while (cur.is_cons()) {
+                queue.push_back(cur.as_cons()->car());
+                cur = cur.as_cons()->cdr();
+            }
+            if (!cur.is_nil()) throw LispError("sequence: improper list");
+        }
+
+        std::vector<InternalDef> leading_defs;
+        std::vector<Val> body_forms;
+        size_t prev_pending_sz = pending_define_names_.size();
+        struct PendingGuard {
+            std::vector<SymbolObj*>& v;
+            size_t prev_sz;
+            ~PendingGuard() { v.resize(prev_sz); }
+        } pending_guard{pending_define_names_, prev_pending_sz};
+
+        size_t qi = 0;
+        while (qi < queue.size()) {
+            Val f = queue[qi++];
+            // Expand leading unshadowed macros once to detect macro-generated defines
+            Val expanded;
+            while (try_expand_macro(f, expanded)) {
+                f = std::move(expanded);
+            }
+            // Splice leading unshadowed `(begin ...)` forms
+            if (f.is_cons() && f.as_cons()->car().is_symbol() &&
+                f.as_cons()->car().as_symbol() == S.begin &&
+                is_unshadowed_syntax(S.begin)) {
+                auto inner = list_to_vec(f.as_cons()->cdr(), "begin");
+                queue.insert(queue.begin() + static_cast<ptrdiff_t>(qi), inner.begin(), inner.end());
+                continue;
+            }
+            InternalDef d;
+            if (parse_internal_def_form(f, d)) {
+                pending_define_names_.push_back(d.name);
+                leading_defs.push_back(std::move(d));
+                continue;
+            }
+            // First non-definition expression ends the leading definition prefix;
+            // keep `f` (already macro-expanded once) followed by remaining untouched forms.
+            body_forms.push_back(std::move(f));
+            while (qi < queue.size()) {
+                body_forms.push_back(std::move(queue[qi++]));
+            }
+            break;
+        }
+        pending_define_names_.resize(prev_pending_sz);
+
+        size_t prev_loc_sz = locals_.size();
+        uint16_t prev_slot = next_slot_;
+        std::unordered_map<SymbolObj*, uint16_t> seq_def_slots;
+
+        auto alloc_seq_def_slot = [&](SymbolObj* sym) -> uint16_t {
+            auto it = seq_def_slots.find(sym);
+            if (it != seq_def_slots.end()) return it->second;
+            uint16_t s = add_local(sym, true);
+            emit(Op::VOID);
+            emit(Op::SET_LOCAL_POP, s);
+            emit(Op::BOX_LOCAL, s);
+            seq_def_slots[sym] = s;
+            return s;
+        };
+
+        // 1. Pre-allocate boxed slots for all leading internal definitions (mutual recursion)
+        for (auto& d : leading_defs) {
+            d.slot = alloc_seq_def_slot(d.name);
+        }
+        // 2. Initialize each leading internal definition in order
+        for (const auto& d : leading_defs) {
+            emit_internal_def_init(d);
+        }
+
+        // 3. Compile remaining body forms (also allowing mid-sequence internal defines)
+        if (body_forms.empty()) {
+            emit(Op::VOID);
+        } else {
+            for (size_t i = 0; i < body_forms.size(); ++i) {
+                bool is_last = (i + 1 == body_forms.size());
+                Val f = body_forms[i];
+                // Expand macros before checking mid-sequence internal define
+                Val expanded;
+                while (try_expand_macro(f, expanded)) {
+                    f = std::move(expanded);
+                }
+                InternalDef mid;
+                if (parse_internal_def_form(f, mid)) {
+                    mid.slot = alloc_seq_def_slot(mid.name);
+                    emit_internal_def_init(mid);
+                    if (is_last) emit(Op::VOID);
+                } else {
+                    compile_expr(f, in_tail && is_last);
+                    if (!is_last) emit(Op::POP);
+                }
+            }
+        }
+
+        if (!in_tail && next_slot_ > prev_slot) {
+            emit_clear_scope(prev_slot, next_slot_);
+        }
+        pop_locals(prev_loc_sz);
+        next_slot_ = prev_slot;
     }
 
     void compile_quasiquote(const Val& form, int depth) {
@@ -879,69 +1239,24 @@ private:
             SymbolObj* h = head.as_symbol();
 
             // Check compile-time macro expansion if not locally shadowed!
-            if (find_local(h) < 0 && compile_env_) {
-                bool dummy = false;
-                if (resolve_upvalue(h, dummy) < 0) {
-                    Val maybe_mac;
-                    if (compile_env_->lookup(h, maybe_mac) && maybe_mac.is_macro()) {
-                        MacroObj* m = maybe_mac.as_macro();
-                        auto raw_args = list_to_vec(rest, m->name().c_str());
-                        Rc<EnvObj> m_env = make_rc<EnvObj>(m->env());
-                        const auto& mp = m->params();
-                        if (m->rest_param() == nullptr && raw_args.size() != mp.size()) {
-                            throw LispError("macro " + m->name() + ": arity mismatch");
-                        }
-                        if (m->rest_param() != nullptr && raw_args.size() < mp.size()) {
-                            throw LispError("macro " + m->name() + ": arity mismatch");
-                        }
-                        for (size_t i = 0; i < mp.size(); ++i) m_env->define(mp[i], raw_args[i]);
-                        if (m->rest_param()) {
-                            Val rl = Val::nil();
-                            for (size_t i = raw_args.size(); i > mp.size(); --i) {
-                                rl = make_cons(raw_args[i - 1], std::move(rl));
-                            }
-                            m_env->define(m->rest_param(), std::move(rl));
-                        }
-                        // Expose enclosing function signature & visible locals to the macro (e.g. `dwim`)
-                        Val ctx_dict = make_dict();
-                        auto& cm = ctx_dict.as_dict()->map();
-                        cm["fn-name"] = make_string(proto_->name);
-                        cm["is-method"] = Val::make_bool(proto_->is_method);
-                        std::vector<Val> pvals;
-                        size_t skip = proto_->is_method ? 2 : 0;  // skip implicit self/super
-                        for (size_t pi = skip; pi < proto_->param_names.size(); ++pi) {
-                            pvals.push_back(Val::borrow(proto_->param_names[pi]));
-                        }
-                        cm["params"] = vec_to_list(pvals);
-                        cm["rest-param"] = proto_->rest_name ? Val::borrow(proto_->rest_name) : Val::make_bool(false);
-                        std::vector<Val> lvals;
-                        std::unordered_set<SymbolObj*> seen_l;
-                        for (const Compiler* cc = this; cc != nullptr; cc = cc->parent_) {
-                            for (const auto& ls : cc->locals_) {
-                                if (ls.name && seen_l.insert(ls.name).second) {
-                                    lvals.push_back(Val::borrow(ls.name));
-                                }
-                            }
-                        }
-                        cm["locals"] = vec_to_list(lvals);
-
-                        Val prev_ctx = g_compile_macro_context;
-                        struct CtxGuard {
-                            Val prev;
-                            ~CtxGuard() { g_compile_macro_context = std::move(prev); }
-                        } ctx_guard{std::move(prev_ctx)};
-                        g_compile_macro_context = std::move(ctx_dict);
-
-                        Val cur = m->body();
-                        Val expanded = Val::nil();
-                        while (cur.is_cons()) {
-                            expanded = eval(cur.as_cons()->car(), m_env);
-                            cur = cur.as_cons()->cdr();
-                        }
-                        compile_expr(expanded, in_tail);
-                        return;
-                    }
+            {
+                Val expanded;
+                if (try_expand_macro(expr, expanded)) {
+                    compile_expr(expanded, in_tail);
+                    return;
                 }
+            }
+
+            if (h == S.define && is_unshadowed_syntax(h)) {
+                compile_define_form(rest);
+                return;
+            }
+
+            if ((h == S.define_class || h == S.define_method || h == S.define_macro ||
+                 h == S.help || h == S.doc) && is_unshadowed_syntax(h)) {
+                uint8_t flags = (is_local_scope() || !locals_.empty() || is_in_method_scope()) ? 2 : 0;
+                emit(Op::EXEC_SPECIAL, add_const(expr), flags);
+                return;
             }
 
             if (h == S.quote) {
@@ -1364,7 +1679,10 @@ private:
 
                 size_t start_ip = proto_->code.size();
                 loops_.push_back(LoopTarget{loop_name, first_slot, static_cast<uint16_t>(names.size()), start_ip});
-                compile_seq(body, in_tail);
+                {
+                    ScopeDepthGuard sg(local_scope_depth_);
+                    compile_seq(body, in_tail);
+                }
                 loops_.pop_back();
 
                 if (!in_tail && next_slot_ > prev_slot) {
@@ -1413,7 +1731,10 @@ private:
             emit(Op::SET_LOCAL_POP, slots[i]);
             if (boxed[i]) emit(Op::BOX_LOCAL, slots[i]);
         }
-        compile_seq(body, in_tail);
+        {
+            ScopeDepthGuard sg(local_scope_depth_);
+            compile_seq(body, in_tail);
+        }
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
@@ -1449,7 +1770,10 @@ private:
             if (b) emit(Op::BOX_LOCAL, s);
         }
 
-        compile_seq(body, in_tail);
+        {
+            ScopeDepthGuard sg(local_scope_depth_);
+            compile_seq(body, in_tail);
+        }
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
@@ -1488,7 +1812,10 @@ private:
             emit(Op::SET_LOCAL_BOX_POP, slots[i]);
         }
 
-        compile_seq(body, in_tail);
+        {
+            ScopeDepthGuard sg(local_scope_depth_);
+            compile_seq(body, in_tail);
+        }
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
@@ -1630,26 +1957,29 @@ private:
         }
 
         size_t loop_top = proto_->code.size();
-        compile_expr(test_expr, false);
-        size_t j_body = emit_s16(Op::JUMP_IF_FALSE, 0);
-        compile_seq(res_exprs, in_tail);
-        size_t j_exit = emit_s16(Op::JUMP, 0);
+        {
+            ScopeDepthGuard sg(local_scope_depth_);
+            compile_expr(test_expr, false);
+            size_t j_body = emit_s16(Op::JUMP_IF_FALSE, 0);
+            compile_seq(res_exprs, in_tail);
+            size_t j_exit = emit_s16(Op::JUMP, 0);
 
-        patch_jump(j_body);
-        if (!body.is_nil()) {
-            compile_seq(body, false);
-            emit(Op::POP);
-        }
-        for (size_t i = 0; i < names.size(); ++i) {
-            if (has_step[i]) compile_expr(steps[i], false);
-        }
-        for (int i = static_cast<int>(names.size()) - 1; i >= 0; --i) {
-            if (has_step[i]) emit(Op::SET_LOCAL_POP, slots[i]);
-        }
-        int32_t back = static_cast<int32_t>(loop_top) - static_cast<int32_t>(proto_->code.size() + 1);
-        emit_s16(Op::JUMP, static_cast<int16_t>(back));
+            patch_jump(j_body);
+            if (!body.is_nil()) {
+                compile_seq(body, false);
+                emit(Op::POP);
+            }
+            for (size_t i = 0; i < names.size(); ++i) {
+                if (has_step[i]) compile_expr(steps[i], false);
+            }
+            for (int i = static_cast<int>(names.size()) - 1; i >= 0; --i) {
+                if (has_step[i]) emit(Op::SET_LOCAL_POP, slots[i]);
+            }
+            int32_t back = static_cast<int32_t>(loop_top) - static_cast<int32_t>(proto_->code.size() + 1);
+            emit_s16(Op::JUMP, static_cast<int16_t>(back));
 
-        patch_jump(j_exit);
+            patch_jump(j_exit);
+        }
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
@@ -1685,7 +2015,10 @@ private:
         uint16_t eslot = add_local(err_sym, b);
         emit(Op::SET_LOCAL_POP, eslot);
         if (b) emit(Op::BOX_LOCAL, eslot);
-        compile_seq(handler_body, in_tail);
+        {
+            ScopeDepthGuard sg(local_scope_depth_);
+            compile_seq(handler_body, in_tail);
+        }
         if (!in_tail && next_slot_ > prev_slot) {
             emit_clear_scope(prev_slot, next_slot_);
         }
@@ -1697,11 +2030,15 @@ private:
     Compiler* parent_;
     EnvObj* compile_env_;
     Rc<ProtoObj> proto_;
+    bool is_top_level_ = false;
+    int local_scope_depth_ = 0;
+    std::vector<SymbolObj*> pending_define_names_;
     std::vector<LocalSlot> locals_;
     std::vector<LoopTarget> loops_;
     uint16_t next_slot_ = 0;
     uint16_t max_locals_ = 0;
     int32_t current_source_id_ = -1;
+    uint32_t current_line_ = 0;
 };
 
 // ==================== Stack VM Execution Engine ====================
@@ -1843,10 +2180,6 @@ inline Val vm_call_fallback_prim(EnvObj* env, SymbolObj* sym, const std::vector<
 
 // ==================== Public Compiler & VM Entry Points ====================
 
-bool can_compile_expr(const Val& expr, EnvObj* env) {
-    return !expr_has_uncompilable_form(expr, env);
-}
-
 Val compile_function(const std::vector<SymbolObj*>& params,
                      SymbolObj* rest_param,
                      const Val& body,
@@ -1855,16 +2188,31 @@ Val compile_function(const std::vector<SymbolObj*>& params,
                      const std::string& doc,
                      const std::string& source_file,
                      bool is_method) {
-    Compiler comp(nullptr, env.get(), is_method);
+    Compiler comp(nullptr, env.get(), is_method, false);
     Rc<ProtoObj> proto = comp.compile_body_fn(params, rest_param, body, name, doc, source_file);
     return Val::adopt(new VmClosureObj(std::move(proto), env));
 }
 
 Val compile_and_eval(const Val& expr, const Rc<EnvObj>& env) {
-    Compiler comp(nullptr, env.get(), false);
+    Compiler comp(nullptr, env.get(), false, true);
     Rc<ProtoObj> proto = comp.compile_single_expr(expr);
     Rc<VmClosureObj> thunk = make_rc<VmClosureObj>(std::move(proto), env);
     return vm_call(thunk.get(), {}, nullptr);
+}
+
+static std::vector<ErrorFrame> capture_error_trace() {
+    auto bt = vm_backtrace();
+    std::vector<ErrorFrame> out;
+    out.reserve(bt.size());
+    for (auto& f : bt) {
+        out.push_back(ErrorFrame{
+            std::move(f.name),
+            std::move(f.source_file),
+            f.line,
+            std::move(f.source_expr)
+        });
+    }
+    return out;
 }
 
 Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* bound_self) {
@@ -1895,14 +2243,18 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
     ProtoObj* entry_proto = entry_cl->proto();
     if (!entry_proto->has_rest) {
         if (args.size() != entry_proto->num_params) {
-            throw LispError("arity error" + (entry_proto->name.empty() ? "" : " in " + entry_proto->name) +
-                            ": expected " + std::to_string(entry_proto->num_params) +
-                            " argument(s), got " + std::to_string(args.size()));
+            LispError err("arity error" + (entry_proto->name.empty() ? "" : " in " + entry_proto->name) +
+                          ": expected " + std::to_string(entry_proto->num_params) +
+                          " argument(s), got " + std::to_string(args.size()));
+            if (vm.frame_sp > 0) err.set_trace(capture_error_trace());
+            throw err;
         }
     } else if (args.size() < entry_proto->num_params) {
-        throw LispError("arity error" + (entry_proto->name.empty() ? "" : " in " + entry_proto->name) +
-                        ": expected at least " + std::to_string(entry_proto->num_params) +
-                        " argument(s), got " + std::to_string(args.size()));
+        LispError err("arity error" + (entry_proto->name.empty() ? "" : " in " + entry_proto->name) +
+                      ": expected at least " + std::to_string(entry_proto->num_params) +
+                      " argument(s), got " + std::to_string(args.size()));
+        if (vm.frame_sp > 0) err.set_trace(capture_error_trace());
+        throw err;
     }
 
     vm.ensure_stack(base_sp + 1 + args.size() + entry_proto->num_locals + 64);
@@ -1975,6 +2327,7 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 &&L_NOT1, &&L_ZERO_P1, &&L_NULL_P1, &&L_CONS2, &&L_CAR1, &&L_CDR1, &&L_EQ_P2,
                 &&L_PUSH_HANDLER, &&L_POP_HANDLER,
                 &&L_BUILD_LIST, &&L_LIST_APPEND, &&L_LIST_TO_VEC,
+                &&L_DEFINE_GLOBAL, &&L_EXEC_SPECIAL,
             };
             uint32_t instr;
             #define VM_TRACE_CHECK() \
@@ -2273,7 +2626,7 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                     sp = nfp + np->num_locals;
                     VM_DISPATCH();
                 } else {
-                    // External call (builtin, FFI, tensor, class, instance, super, interpreter closure)
+                    // External call (builtin, FFI, tensor, class, instance, super)
                     std::vector<Val> call_args;
                     call_args.reserve(argc);
                     for (uint16_t i = 0; i < argc; ++i) {
@@ -2936,13 +3289,62 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 VM_DISPATCH();
             }
 
+            VM_CASE(DEFINE_GLOBAL) {
+                Val val = std::move(stack[--sp]); stack[sp] = Val::nil();
+                ConsObj* spec = proto->constants[decode_b(instr)].as_cons();
+                SymbolObj* sym = spec->car().as_symbol();
+                const Val& doc_val = spec->cdr();
+                if (val.is_vm_closure() && val.as_vm_closure()->name().empty()) {
+                    val.as_vm_closure()->set_name(sym->name());
+                }
+                if (env->is_protected_local(sym) ||
+                    (!env->parent() && EnvObj::is_reserved_syntax_keyword(sym))) {
+                    sync_to_vm();
+                    env->define(sym, val);  // throws protection error before setting docs
+                }
+                if (doc_val.is_string()) {
+                    const std::string& d = doc_val.as_string()->value();
+                    if (val.is_vm_closure() && val.as_vm_closure()->doc().empty()) {
+                        val.as_vm_closure()->set_doc(d);
+                    }
+                    set_symbol_doc(sym, d, current_source_file());
+                }
+                sync_to_vm();
+                env->define(sym, std::move(val));
+                stack[sp++] = Val::make_void();
+                VM_DISPATCH();
+            }
+
+            VM_CASE(EXEC_SPECIAL) {
+                uint8_t flags = decode_a(instr);
+                bool ret_val = (flags & 1) != 0;
+                bool use_frame_env = (flags & 2) != 0;
+                Val form = proto->constants[decode_b(instr)];
+                sync_to_vm();
+                Val res;
+                if (!use_frame_env) {
+                    res = exec_special_form(form, cl->env_rc(), ret_val);
+                } else {
+                    auto dbg = vm_build_frame_env(vm.frame_sp - 1);
+                    res = exec_special_form(form, dbg.env, ret_val);
+                    vm_sync_frame_env(dbg);
+                }
+                reload_from_vm();
+                stack[sp++] = std::move(res);
+                VM_DISPATCH();
+            }
+
 #if !defined(__GNUC__)
                 }  // switch
             }  // inner while
 #endif
         } catch (const BreakAbortError&) {
             throw;
-        } catch (const std::exception& e) {
+        } catch (LispError& e) {
+            if (vm.frame_sp > base_frame_depth) {
+                frame->ip = ip;
+                vm.sp = sp;
+            }
             if (vm.handlers.size() > base_handler_depth) {
                 ExceptionHandler h = vm.handlers.back();
                 vm.handlers.pop_back();
@@ -2959,7 +3361,34 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 stack[sp++] = make_string(e.what());
                 continue;
             }
+            if (!e.has_trace()) {
+                e.set_trace(capture_error_trace());
+            }
             throw;
+        } catch (const std::exception& e) {
+            if (vm.frame_sp > base_frame_depth) {
+                frame->ip = ip;
+                vm.sp = sp;
+            }
+            if (vm.handlers.size() > base_handler_depth) {
+                ExceptionHandler h = vm.handlers.back();
+                vm.handlers.pop_back();
+                for (size_t i = h.stack_sp; i < vm.sp; ++i) {
+                    if (vm.stack[i].is_heap()) vm.stack[i] = Val::nil();
+                }
+                for (size_t i = h.frame_depth; i < vm.frame_sp; ++i) {
+                    vm.frames[i].bound_self.reset();
+                }
+                vm.frame_sp = h.frame_depth;
+                vm.sp = h.stack_sp;
+                reload_from_vm();
+                ip = h.catch_ip;
+                stack[sp++] = make_string(e.what());
+                continue;
+            }
+            LispError wrapped(e.what());
+            wrapped.set_trace(capture_error_trace());
+            throw wrapped;
         }
     }
 }
@@ -2979,6 +3408,7 @@ std::string disassemble_instruction(const ProtoObj* p, size_t i) {
         "NOT1", "ZERO_P1", "NULL_P1", "CONS2", "CAR1", "CDR1", "EQ_P2",
         "PUSH_HANDLER", "POP_HANDLER",
         "BUILD_LIST", "LIST_APPEND", "LIST_TO_VEC",
+        "DEFINE_GLOBAL", "EXEC_SPECIAL",
     };
     if (!p || i >= p->code.size()) return "";
     uint32_t ins = p->code[i];
@@ -2990,7 +3420,11 @@ std::string disassemble_instruction(const ProtoObj* p, size_t i) {
     switch (op) {
         case Op::CONST:
         case Op::CLOSURE:
+        case Op::EXEC_SPECIAL:
             out += " #" + std::to_string(b) + " (" + p->constants[b].to_repr() + ")";
+            break;
+        case Op::DEFINE_GLOBAL:
+            out += " " + p->constants[b].as_cons()->car().as_symbol()->name();
             break;
         case Op::GET_GLOBAL:
         case Op::SET_GLOBAL:
@@ -3075,15 +3509,36 @@ std::vector<VmFrameSummary> vm_backtrace() {
     for (size_t i = 0; i < vm.frame_sp; ++i) {
         const CallFrame& f = vm.frames[i];
         uint32_t pc = 0;
+        uint32_t line = 0;
+        std::string sexpr;
         if (f.proto && f.ip && !f.proto->code.empty()) {
             const uint32_t* base = f.proto->code.data();
             if (f.ip >= base) pc = static_cast<uint32_t>(f.ip - base);
+            uint32_t instr_pc = (pc > 0) ? (pc - 1) : 0;
+            if (instr_pc >= f.proto->code.size()) {
+                instr_pc = static_cast<uint32_t>(f.proto->code.size() - 1);
+            }
+            if (instr_pc < f.proto->pc_to_line.size() && f.proto->pc_to_line[instr_pc] > 0) {
+                line = f.proto->pc_to_line[instr_pc];
+            } else {
+                line = f.proto->source_line;
+            }
+            if (instr_pc < f.proto->pc_to_source.size()) {
+                int32_t sid = f.proto->pc_to_source[instr_pc];
+                if (sid >= 0 && static_cast<size_t>(sid) < f.proto->source_exprs.size()) {
+                    sexpr = f.proto->source_exprs[static_cast<size_t>(sid)];
+                }
+            }
+        } else if (f.proto) {
+            line = f.proto->source_line;
         }
         out.push_back(VmFrameSummary{
             i,
             f.proto ? f.proto->name : "",
             f.proto ? f.proto->source_file : "",
-            pc
+            pc,
+            line,
+            std::move(sexpr)
         });
     }
     return out;

@@ -58,7 +58,13 @@
 (assert-true (string? (pretty-string nn)) "pretty-string formats module cleanly")
 
 ;; 5. Package Manager (`install-package`, `uninstall-package`, `list-packages`, `search-packages`, `create-package!`)
-;; Use an isolated temporary package home so tests never modify user's ~/.litorch!
+;; Verify default install root points to `<repo>/local` when running from the repository checkout
+(assert-true (%path-ends-with? *package-root* "/local")
+             "default *package-root* uses local/ directory in repo checkout")
+(assert-true (%path-ends-with? *package-dir* "/local/packages")
+             "default *package-dir* uses local/packages")
+
+;; Use an isolated temporary package home so tests never modify repo's local/ or user's ~/.litorch!
 (define tmp-root "/tmp/litorch_pkg_test_home")
 (shell-exec (format "rm -rf ~a" tmp-root))
 (set! *package-root* tmp-root)
@@ -136,6 +142,17 @@
 (mkdir-p (%path-join mono-repo "packages/alpha"))
 (mkdir-p (%path-join mono-repo "packages/beta"))
 (mkdir-p (%path-join mono-repo "packages/natpkg"))
+(mkdir-p (%path-join mono-repo "examples/demos"))
+(mkdir-p (%path-join mono-repo "examples/assets"))
+(mkdir-p (%path-join mono-repo "docs"))
+
+(write-file (%path-join mono-repo "examples/demos/alpha_demo.scm")
+  "(import \"alpha\" as 'al)\n;; references assets/icon.txt\n(println \"alpha demo:\" (al.alpha-val))\n")
+(write-file (%path-join mono-repo "examples/demos/beta_demo.scm")
+  "(import \"beta\" as 'bt)\n(println \"beta demo:\" (bt.beta-val))\n")
+(write-file (%path-join mono-repo "examples/assets/icon.txt") "sprite-data\n")
+(write-file (%path-join mono-repo "docs/alpha.md") "# Alpha Docs\n")
+(write-file (%path-join mono-repo "docs/shared.md") "# Shared Docs\n")
 
 (write-file (%path-join mono-repo "package.scm")
   "((name . \"test-bundle\")\n (version . \"0.1.0\")\n (description . \"Multi-package bundle\")\n (packages . (\"packages/alpha\" \"packages/beta\")))\n")
@@ -168,19 +185,30 @@
 (exec-argv (list "git" "add" ".") (let ((d (make-dict))) (dict-set! d 'cwd mono-repo) d))
 (exec-argv (list "git" "commit" "-q" "-m" "init") (let ((d (make-dict))) (dict-set! d 'cwd mono-repo) d))
 
-;; Install single subpackage via `#subdir`
+;; Install single subpackage via `#subdir` (auto-discovers examples/demos/alpha_demo.scm, assets/, and docs/alpha.md!)
 (assert-true (equal? (install-package (string-append "file://" mono-repo "#packages/alpha")) "alpha")
              "install-package with #subdir installs alpha")
 (assert-true (directory? (%path-join *package-dir* "alpha")) "alpha installed from #subdir")
+(assert-true (regular-file? (%path-join tmp-root "examples/alpha/alpha_demo.scm"))
+             "install-package copies matching sibling example into <root>/examples/alpha/")
+(assert-true (regular-file? (%path-join tmp-root "examples/assets/icon.txt"))
+             "install-package copies shared examples/assets/ when example references assets/")
+(assert-true (regular-file? (%path-join tmp-root "docs/alpha.md"))
+             "install-package copies matching sibling doc into <root>/docs/")
+(let ((exs (package-examples "alpha" 'quiet? #t)))
+  (assert-true (and (= (length exs) 1)
+                    (equal? (caar exs) "alpha")
+                    (= (length (cdar exs)) 1))
+               "(package-examples \"alpha\") reports installed demo script"))
 (assert-true (equal? (canonical-path (package-dir "alpha"))
                      (canonical-path (%path-join *package-dir* "alpha")))
              "(package-dir \"alpha\") resolves installed package directory")
 
-;; Install via remote registry entry with `subdir` and verify `list-packages` `'remote`
+;; Install via remote registry entry with `subdir`, explicit `examples`, and `docs`
 (define saved-registries *package-registries*)
 (define custom-reg-file (%path-join (system-temp-dir) "litorch_pkg_test_registry.scm"))
 (write-file custom-reg-file
-  (format "(((name . \"beta\")\n  (kind . git)\n  (url . ~s)\n  (subdir . \"packages/beta\")\n  (version . \"0.1.0\")\n  (description . \"Remote git registry test package\")))\n"
+  (format "(((name . \"beta\")\n  (kind . git)\n  (url . ~s)\n  (subdir . \"packages/beta\")\n  (examples . (\"examples/demos/beta_demo.scm\"))\n  (docs . (\"docs/shared.md\"))\n  (version . \"0.1.0\")\n  (description . \"Remote git registry test package\")))\n"
           (string-append "file://" mono-repo)))
 (try
   (begin
@@ -191,6 +219,10 @@
                    "list-packages reports remote git registry entries under 'remote"))
     (assert-true (equal? (install-package "beta") "beta")
                  "install-package installs remote registry entry with subdir")
+    (assert-true (regular-file? (%path-join tmp-root "examples/beta/beta_demo.scm"))
+                 "registry explicit examples installed into <root>/examples/beta/")
+    (assert-true (regular-file? (%path-join tmp-root "docs/shared.md"))
+                 "registry explicit docs installed into <root>/docs/")
     (import "beta" as 'bt)
     (assert-true (= (bt.beta-val) 42) "remote subdir package beta imports alpha and computes 42")
 
@@ -295,7 +327,13 @@
 (assert-true (equal? (S.sym-diff '(+ (* x x) (* 3 x)) 'x) '(+ (* 2 x) 3)) "namespaced import of migrated package sym works")
 (uninstall-package "natpkg")
 (uninstall-package "beta")
+(assert-true (not (directory? (%path-join tmp-root "examples/beta")))
+             "uninstall-package removes installed examples/beta/")
+(assert-true (not (regular-file? (%path-join tmp-root "docs/shared.md")))
+             "uninstall-package removes unshared installed doc docs/shared.md")
 (uninstall-package "alpha")
+(assert-true (not (directory? (%path-join tmp-root "examples/alpha")))
+             "uninstall-package removes installed examples/alpha/")
 (uninstall-package "geomkit")
 (uninstall-package "vecmath")
 (uninstall-package "greeter")

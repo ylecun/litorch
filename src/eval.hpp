@@ -11,6 +11,10 @@ namespace litorch {
 Val eval(Val expr, Rc<EnvObj> env);
 Val apply_proc(const Val& proc, const std::vector<Val>& args, EnvObj* call_env);
 
+// Macro expansion & meta-form execution helpers invoked by the bytecode VM.
+Val expand_macro(MacroObj* m, const Val& rest);
+Val exec_special_form(const Val& form, Rc<EnvObj> env, bool return_defined_val = false);
+
 // Load and evaluate a Scheme source file in the given environment.
 Val eval_string(const std::string& code, Rc<EnvObj> env, const std::string& filename = "<eval>");
 Val load_file(const std::string& path, Rc<EnvObj> env);

@@ -799,9 +799,11 @@ Returns `(list obj-path extra-link-flags)`."
             "\nextern \"C\" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {\n"
             (string-join regs "\n")
             "\n}\n"))
-         (hash-input (if gpu-spec
-                         (string-append cpp-src "\n/*GPU:" (symbol->string gpu-backend) "*/\n" gpu-src)
-                         cpp-src))
+         (hash-input (string-append
+                       (if gpu-spec
+                           (string-append cpp-src "\n/*GPU:" (symbol->string gpu-backend) "*/\n" gpu-src)
+                           cpp-src)
+                       "\n/*LITORCH_ABI:2*/"))
          (h (hash-string hash-input))
          (cpp-path (format "~a/lt_nat_~a.cpp" *native-cache-dir* h))
          (so-path  (format "~a/lt_nat_~a~a"   *native-cache-dir* h (%native-shared-ext))))
@@ -1027,9 +1029,11 @@ Returns `(list obj-path extra-link-flags)`."
                 (format "  litorch::ffi::register_fn(env, ~a, ~a);\n"
                         (%c-escape-string (symbol->string fname)) fn-ident)
                 "}\n"))
-             (hash-input (if gpu-spec
-                             (string-append cpp-src "\n/*GPU:" (symbol->string gpu-backend) "*/\n" gpu-src)
-                             cpp-src))
+             (hash-input (string-append
+                           (if gpu-spec
+                               (string-append cpp-src "\n/*GPU:" (symbol->string gpu-backend) "*/\n" gpu-src)
+                               cpp-src)
+                           "\n/*LITORCH_ABI:2*/"))
              (h        (hash-string hash-input))
              (cpp-path (format "~a/lt_ag_~a.cpp" *native-cache-dir* h))
              (so-path  (format "~a/lt_ag_~a~a"   *native-cache-dir* h (%native-shared-ext))))

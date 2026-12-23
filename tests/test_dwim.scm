@@ -74,11 +74,11 @@
 (assert-equal (dwim "first 5 primes") '(2 3 5 7 11) "standalone top-level (dwim ...) evaluates expression")
 
 ;; 5. Auto-retry on syntax error in first response
-(let ((prev-calls *mock-calls*))
-  (set-mock-responses! (list "(+ 1 2" "(+ a b)"))
-  (define (safe-add a b) (dwim "add a and b"))
-  (assert-equal (safe-add 19 23) 42 "auto-retry recovers from syntax error")
-  (assert-equal (- *mock-calls* prev-calls) 2 "exactly 1 retry was made"))
+(define *prev-calls-5* *mock-calls*)
+(set-mock-responses! (list "(+ 1 2" "(+ a b)"))
+(define (safe-add a b) (dwim "add a and b"))
+(assert-equal (safe-add 19 23) 42 "auto-retry recovers from syntax error")
+(assert-equal (- *mock-calls* *prev-calls-5*) 2 "exactly 1 retry was made")
 
 ;; 6. define-dwim shorthand attaches docstring and passes options cleanly
 (set-mock-responses! (list "(* x 2)"))

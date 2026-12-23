@@ -82,12 +82,24 @@ Nested `(load "subfile.scm")` calls inside a package automatically evaluate into
 
 ## 3. Installing & Managing Packages (Inside LiTorch & via `./lipip`)
 
-User packages install into **`~/.litorch/packages/`** (overridable via `$LITORCH_PACKAGES` or `'dest`), with metadata recorded in `~/.litorch/installed.scm`. Installed packages are immediately importable via `(import "<name>" as 'alias)`.
+By default, `lipip` / `(install-package ...)` installs packages into a visible, gitignored **`local/`** directory at the LiTorch root (mirroring the core repository layout, similar to Lush's `local/` convention):
+
+```text
+local/
+├── packages/<pkg>/          # installed package code (+ compiled .so if native)
+├── examples/<pkg>/          # runnable demos: ./litorch local/examples/<pkg>/<demo>.scm
+├── examples/assets/         # shared demo assets (sprites, etc.) when needed by demos
+├── docs/                    # installed package documentation (.md)
+└── installed.scm            # S-expression database of locally-installed packages
+```
+
+If LiTorch is installed in a read-only system path (e.g. `/usr/...`), or if you pass `--user` (or set `$LITORCH_HOME` / `$LITORCH_PACKAGES` / `--target`), packages install into **`~/.litorch/`** instead. Installed packages are immediately importable via `(import "<name>" as 'alias)`.
 
 ### Inside LiTorch (REPL or Scripts)
 ```scheme
-;; Install from registry (including built-in & optional native SDK packages!)
+;; Install from registry (including sibling-repo packages, their examples & docs!)
 (install-package "nnlib")
+(install-package "llm")                               ; installs local/packages/llm + local/examples/llm/ + local/docs/llm.md
 (install-package "vecmath")
 (install-package "cgal")                              ; runs native SDK setup if not yet built
 
@@ -99,34 +111,42 @@ User packages install into **`~/.litorch/packages/`** (overridable via `$LITORCH
 (install-package "./my-local-pkg" 'editable? #t)      ; editable symlink install (dev mode)
 (install-package "vecmath" 'upgrade? #t)              ; reinstall / upgrade
 
-;; Inspect, search, scaffold, and uninstall:
+;; Inspect, find examples, search, scaffold, and uninstall:
 (list-packages)
+(package-examples)                                    ; list all locally-installed demos
+(package-examples "llm")                              ; list demos for a specific package
 (search-packages "vision")
-(package-info "nnlib")
+(package-info "llm")                                  ; shows location, examples, docs & system deps
 (create-package! "my-new-pkg")                        ; scaffold package.scm + init.scm
-(uninstall-package "vecmath")
+(uninstall-package "llm")                             ; removes package, examples & unshared docs
 ```
 
 ### Standalone `lipip` CLI (Like Python's `pip`)
 ```bash
-./lipip list                                          # list installed & built-in packages
+./lipip list                                          # list locally-installed, bundled & remote packages
 ./lipip search vector                                 # search package registry
-./lipip show nnlib                                    # show package metadata & entry file
-./lipip install vecmath                               # install from registry
+./lipip show llm                                      # show package metadata, examples, docs & entry file
+./lipip examples                                      # list all runnable demos in local/examples/
+./lipip examples llm                                  # list runnable demos for a specific package
+./lipip install llm                                   # install into local/ (packages + examples + docs)
+./lipip install llm --user                            # install into user-global ~/.litorch/ instead
 ./lipip install gh:owner/repo@v1.0                    # install from GitHub
 ./lipip install -e ./my-local-pkg                     # editable dev install (symlink)
-./lipip install --upgrade vecmath                     # upgrade / reinstall
-./lipip uninstall vecmath                             # remove user-installed package
+./lipip install --upgrade llm                         # upgrade / reinstall
+./lipip uninstall llm                                 # remove package + its local/examples/llm/
 ./lipip init my-pkg                                   # scaffold a new package directory
 ```
 
 ### Package Search Order (`resolve-package-path`)
 1. Current working directory (`.`)
 2. Directory of the file currently being loaded
-3. Project-local `.litorch/packages/` (if present)
-4. User package directory `*package-dir*` (`~/.litorch/packages/` or `$LITORCH_PACKAGES`)
-5. `*load-path*` (`lib/`, `lib/nnlib/`, `$LITORCH_PATH`, etc.)
-6. Bundled repository packages (`packages/` / `<litorch-root>/packages/`)
+3. `$LITORCH_PACKAGE_PATH` directories
+4. Local install directory (`local/packages/` and `<litorch-root>/local/packages/`)
+5. Project-local `.litorch/packages/` (if present)
+6. Active `*package-dir*` (`$LITORCH_PACKAGES` if set)
+7. User-global `~/.litorch/packages/` (if present, e.g. from `--user`)
+8. Bundled repository packages (`packages/` / `<litorch-root>/packages/`)
+9. `*load-path*` (`lib/`, `lib/nnlib/`, `$LITORCH_PATH`, etc.)
 
 ---
 
@@ -246,9 +266,11 @@ From Scheme, use `(check-system-deps "gui")`, `(install-system-deps! "gui" 'dry-
 
 ### 4. Official Sibling-Repository Map
 
+For full descriptions, aliases, system dependencies, and install commands for every registered package, see the **[Installable Package Catalog](package_catalog.md)**.
+
 | Repository | Owned Packages | Install Bundle |
 |---|---|---|
-| [`ylecun/litorch`](https://github.com/ylecun/litorch) (Core) | Runtime VM/GC/FFI/LibTorch (`src/`, `lib/`), `gui`, `plot`, `ide`, `remote_session`, `dl_opt`, `shape_verify`, `ad_compile`, `sym`, `z3`, `jepa`, `diffusion`, `fixedpoint`, `translate`, `py_compat`, `trace`, `dwim`, `os`, `vecmath` | *(built-in)* |
+| [`ylecun/litorch`](https://github.com/ylecun/litorch) (Core) | Runtime VM/GC/FFI/LibTorch (`src/`, `lib/`), `gui`, `plot`, `ide`, `remote_session`, `dl_opt`, `shape_verify`, `ad_compile`, `triton`, `sym`, `z3`, `jepa`, `diffusion`, `fixedpoint`, `translate`, `py_compat`, `trace`, `dwim`, `os`, `vecmath` | *(built-in)* |
 | [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad) | `gl3d`, `opencsg`, `cgal` | `./lipip install gh:ylecun/litorch-cad --sys-deps` |
 | [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music) | `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords` | `./lipip install gh:ylecun/litorch-music --sys-deps` |
 | [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim) | `mujoco`, `raylib`, `control`, `rl` | `./lipip install gh:ylecun/litorch-sim` |

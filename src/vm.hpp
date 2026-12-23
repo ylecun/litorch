@@ -88,6 +88,10 @@ enum class Op : uint8_t {
     BUILD_LIST,         // B: count -> pop B items into list
     LIST_APPEND,        // pop tail, pop list -> push append(list, tail)
     LIST_TO_VEC,        // pop list -> push vector
+
+    // Top-level definition & meta-programming special forms
+    DEFINE_GLOBAL,      // B: const idx of (sym . doc-or-#f) -> pop val, define in env, push #<void>
+    EXEC_SPECIAL,       // A: return_val flag (0/1), B: const idx of form -> exec special form in env
 };
 
 inline uint32_t encode_op(Op op, uint16_t b = 0, uint8_t a = 0) {
@@ -139,6 +143,7 @@ public:
     std::vector<GlobalCache> global_caches;
     std::vector<std::string> source_exprs;  // Deduplicated source S-expr strings for execution tracing
     std::vector<int32_t> pc_to_source;      // Parallel to `code`: index into `source_exprs` (or -1)
+    std::vector<uint32_t> pc_to_line;       // Parallel to `code`: 1-based source line (or 0 if unknown)
 
     uint16_t num_params = 0;
     uint16_t num_locals = 0;
@@ -148,6 +153,7 @@ public:
     std::string name;
     std::string doc;
     std::string source_file;
+    uint32_t source_line = 0;
     std::vector<SymbolObj*> param_names;
     SymbolObj* rest_name = nullptr;
     Val source_body;  // Original Scheme body list retained for `:p` / `pretty` introspection
@@ -241,11 +247,6 @@ private:
     Rc<InstanceObj> bound_self_;
 };
 
-// Check whether an expression can be compiled cleanly to bytecode (returns false for
-// meta-programming forms like define-class / define-macro / help / doc / load / eval
-// that directly manipulate the runtime EnvObj).
-bool can_compile_expr(const Val& expr, EnvObj* env);
-
 // Compile a function/lambda/method body into a VmClosureObj.
 Val compile_function(const std::vector<SymbolObj*>& params,
                      SymbolObj* rest_param,
@@ -279,6 +280,8 @@ struct VmFrameSummary {
     std::string name;
     std::string source_file;
     uint32_t pc = 0;
+    uint32_t line = 0;
+    std::string source_expr;
 };
 
 struct VmDebugContext {

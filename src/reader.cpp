@@ -61,20 +61,31 @@ public:
             error(std::string("unexpected closing delimiter '") + c + "'");
         }
         if (c == '\'') {
+            uint32_t sl = static_cast<uint32_t>(line_), sc = static_cast<uint32_t>(col_);
             advance();
-            return make_cons(make_symbol("quote"), make_cons(parse_expr(), Val::nil()));
+            Val res = make_cons(make_symbol("quote"), make_cons(parse_expr(), Val::nil()));
+            res.as_cons()->set_loc(sl, sc);
+            return res;
         }
         if (c == '`') {
+            uint32_t sl = static_cast<uint32_t>(line_), sc = static_cast<uint32_t>(col_);
             advance();
-            return make_cons(make_symbol("quasiquote"), make_cons(parse_expr(), Val::nil()));
+            Val res = make_cons(make_symbol("quasiquote"), make_cons(parse_expr(), Val::nil()));
+            res.as_cons()->set_loc(sl, sc);
+            return res;
         }
         if (c == ',') {
+            uint32_t sl = static_cast<uint32_t>(line_), sc = static_cast<uint32_t>(col_);
             advance();
             if (!eof() && peek() == '@') {
                 advance();
-                return make_cons(make_symbol("unquote-splicing"), make_cons(parse_expr(), Val::nil()));
+                Val res = make_cons(make_symbol("unquote-splicing"), make_cons(parse_expr(), Val::nil()));
+                res.as_cons()->set_loc(sl, sc);
+                return res;
             }
-            return make_cons(make_symbol("unquote"), make_cons(parse_expr(), Val::nil()));
+            Val res = make_cons(make_symbol("unquote"), make_cons(parse_expr(), Val::nil()));
+            res.as_cons()->set_loc(sl, sc);
+            return res;
         }
         if (c == '"') {
             return parse_string();
@@ -144,6 +155,8 @@ private:
     }
 
     Val parse_list(char close_delim) {
+        uint32_t start_line = static_cast<uint32_t>(line_);
+        uint32_t start_col = static_cast<uint32_t>(col_);
         advance();  // consume '(' or '['
         skip_ws_and_comments();
         if (!eof() && peek() == close_delim) {
@@ -151,6 +164,7 @@ private:
             return Val::nil();
         }
         std::vector<Val> elems;
+        std::vector<std::pair<uint32_t, uint32_t>> elem_locs;
         Val tail = Val::nil();
         bool has_dot = false;
         while (!eof()) {
@@ -179,11 +193,16 @@ private:
                 advance();
                 break;
             }
+            elem_locs.emplace_back(static_cast<uint32_t>(line_), static_cast<uint32_t>(col_));
             elems.push_back(parse_expr());
         }
         Val res = has_dot ? tail : Val::nil();
-        for (auto it = elems.rbegin(); it != elems.rend(); ++it) {
-            res = make_cons(*it, std::move(res));
+        for (size_t i = elems.size(); i > 0; --i) {
+            res = make_cons(elems[i - 1], std::move(res));
+            res.as_cons()->set_loc(elem_locs[i - 1].first, elem_locs[i - 1].second);
+        }
+        if (res.is_cons()) {
+            res.as_cons()->set_loc(start_line, start_col);
         }
         return res;
     }
@@ -340,6 +359,8 @@ private:
     //   {(a+b)*c}  -> (infix "(a+b)*c")
     //   {W @ x + b} -> (infix "W @ x + b")
     Val parse_curly_infix() {
+        uint32_t start_line = static_cast<uint32_t>(line_);
+        uint32_t start_col = static_cast<uint32_t>(col_);
         advance();  // consume '{'
         std::string raw;
         int depth = 1;
@@ -367,8 +388,10 @@ private:
             } else if (c == '}') {
                 --depth;
                 if (depth == 0) {
-                    return make_cons(make_symbol("infix"),
-                                     make_cons(make_string(std::move(raw)), Val::nil()));
+                    Val res = make_cons(make_symbol("infix"),
+                                        make_cons(make_string(std::move(raw)), Val::nil()));
+                    res.as_cons()->set_loc(start_line, start_col);
+                    return res;
                 }
                 raw.push_back(c);
             } else {
@@ -403,6 +426,8 @@ private:
     //   [i:j:2, -1]    -> (list '%slice-spec (list 'slice i j 2) -1)
     //   [..., None, :] -> (list '%slice-spec '... 'None (list 'slice #f #f #f))
     Val parse_bracket_slice() {
+        uint32_t start_line = static_cast<uint32_t>(line_);
+        uint32_t start_col = static_cast<uint32_t>(col_);
         advance();  // consume '['
         const bool comma_sep = has_top_level_comma_in_bracket();
         auto skip_opt_ws = [&]() {
@@ -483,8 +508,10 @@ private:
         for (auto it = items.rbegin(); it != items.rend(); ++it) {
             res = make_cons(std::move(*it), std::move(res));
         }
-        return make_cons(make_symbol("list"),
-                         make_cons(make_quoted(make_symbol("%slice-spec")), std::move(res)));
+        Val out = make_cons(make_symbol("list"),
+                            make_cons(make_quoted(make_symbol("%slice-spec")), std::move(res)));
+        out.as_cons()->set_loc(start_line, start_col);
+        return out;
     }
 
     const std::string& src_;

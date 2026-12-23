@@ -196,12 +196,12 @@ Val fn_avf_list_devices(const std::vector<Val>&) {
         NSUInteger i = 0;
         for (AVCaptureDevice* d in devs) {
             Val entry = make_dict();
-            auto& m = entry.as_dict()->map();
-            m["index"]  = Val::make_int(static_cast<int64_t>(i));
-            m["device"] = make_string([d.uniqueID UTF8String] ? [d.uniqueID UTF8String] : std::to_string(i));
-            m["card"]   = make_string([d.localizedName UTF8String] ? [d.localizedName UTF8String] : "macOS Camera");
-            m["driver"] = make_string("avfoundation");
-            m["formats"] = vec_to_list({make_string("BGRA")});
+            auto* dm = entry.as_dict();
+            dm->set_sym("index",  Val::make_int(static_cast<int64_t>(i)));
+            dm->set_sym("device", make_string([d.uniqueID UTF8String] ? [d.uniqueID UTF8String] : std::to_string(i)));
+            dm->set_sym("card",   make_string([d.localizedName UTF8String] ? [d.localizedName UTF8String] : "macOS Camera"));
+            dm->set_sym("driver", make_string("avfoundation"));
+            dm->set_sym("formats", vec_to_list({make_string("BGRA")}));
             out.push_back(std::move(entry));
             ++i;
         }
@@ -222,11 +222,11 @@ Val fn_avf_list_formats(const std::vector<Val>& args) {
                 if (r.maxFrameRate > max_fps) max_fps = r.maxFrameRate;
             }
             Val entry = make_dict();
-            auto& m = entry.as_dict()->map();
-            m["fourcc"] = make_string("BGRA");
-            m["width"]  = Val::make_int(dim.width);
-            m["height"] = Val::make_int(dim.height);
-            m["fps"]    = Val::make_float(max_fps);
+            auto* dm = entry.as_dict();
+            dm->set_sym("fourcc", make_string("BGRA"));
+            dm->set_sym("width",  Val::make_int(dim.width));
+            dm->set_sym("height", Val::make_int(dim.height));
+            dm->set_sym("fps",    Val::make_float(max_fps));
             out.push_back(std::move(entry));
         }
         return vec_to_list(out);
@@ -371,15 +371,15 @@ Val fn_avf_info(const std::vector<Val>& args) {
         h = cam->height;
     }
     Val d = make_dict();
-    auto& m = d.as_dict()->map();
-    m["backend"]      = make_symbol("avfoundation");
-    m["device"]       = make_string(cam->device_id);
-    m["card"]         = make_string(cam->card_name);
-    m["width"]        = Val::make_int(w);
-    m["height"]       = Val::make_int(h);
-    m["fps"]          = Val::make_float(cam->fps);
-    m["pixel-format"] = make_string("BGRA");
-    m["open?"]        = Val::make_bool(cam->is_open.load());
+    auto* dm = d.as_dict();
+    dm->set_sym("backend",      make_symbol("avfoundation"));
+    dm->set_sym("device",       make_string(cam->device_id));
+    dm->set_sym("card",         make_string(cam->card_name));
+    dm->set_sym("width",        Val::make_int(w));
+    dm->set_sym("height",       Val::make_int(h));
+    dm->set_sym("fps",          Val::make_float(cam->fps));
+    dm->set_sym("pixel-format", make_string("BGRA"));
+    dm->set_sym("open?",        Val::make_bool(cam->is_open.load()));
     return d;
 }
 

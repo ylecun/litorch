@@ -46,122 +46,6 @@ void parse_formals(const Val& formals,
     }
 }
 
-Rc<EnvObj> bind_params(const std::vector<SymbolObj*>& params,
-                       SymbolObj* rest_param,
-                       const std::vector<Val>& args,
-                       const Rc<EnvObj>& parent_env,
-                       const std::string& name) {
-    if (rest_param == nullptr) {
-        if (args.size() != params.size()) {
-            throw LispError("arity error" + (name.empty() ? "" : " in " + name) +
-                            ": expected " + std::to_string(params.size()) +
-                            " argument(s), got " + std::to_string(args.size()));
-        }
-    } else {
-        if (args.size() < params.size()) {
-            throw LispError("arity error" + (name.empty() ? "" : " in " + name) +
-                            ": expected at least " + std::to_string(params.size()) +
-                            " argument(s), got " + std::to_string(args.size()));
-        }
-    }
-    Rc<EnvObj> frame = make_rc<EnvObj>(parent_env);
-    for (size_t i = 0; i < params.size(); ++i) {
-        frame->define(params[i], args[i]);
-    }
-    if (rest_param != nullptr) {
-        Val rest_list = Val::nil();
-        for (size_t i = args.size(); i > params.size(); --i) {
-            rest_list = make_cons(args[i - 1], std::move(rest_list));
-        }
-        frame->define(rest_param, std::move(rest_list));
-    }
-    return frame;
-}
-
-Val eval_quasiquote(const Val& form, const Rc<EnvObj>& env, int depth) {
-    static SymbolObj* sym_qq = intern_symbol("quasiquote");
-    static SymbolObj* sym_uq = intern_symbol("unquote");
-    static SymbolObj* sym_uqs = intern_symbol("unquote-splicing");
-
-    if (form.is_vector()) {
-        const auto& elems = form.as_vector()->elems();
-        std::vector<Val> out;
-        for (const auto& el : elems) {
-            if (depth == 1 && el.is_cons() && el.as_cons()->car().is_symbol() &&
-                el.as_cons()->car().as_symbol() == sym_uqs) {
-                Val args = el.as_cons()->cdr();
-                if (!args.is_cons() || !args.as_cons()->cdr().is_nil()) {
-                    throw LispError("unquote-splicing: expects 1 argument");
-                }
-                Val spliced = eval(args.as_cons()->car(), env);
-                auto vec = list_to_vec(spliced, "unquote-splicing");
-                out.insert(out.end(), vec.begin(), vec.end());
-            } else {
-                out.push_back(eval_quasiquote(el, env, depth));
-            }
-        }
-        return make_vector(std::move(out));
-    }
-
-    if (!form.is_cons()) {
-        return form;
-    }
-
-    ConsObj* c = form.as_cons();
-    if (c->car().is_symbol()) {
-        SymbolObj* head = c->car().as_symbol();
-        if (head == sym_uq) {
-            if (!c->cdr().is_cons() || !c->cdr().as_cons()->cdr().is_nil()) {
-                throw LispError("unquote: expects 1 argument");
-            }
-            if (depth == 1) {
-                return eval(c->cdr().as_cons()->car(), env);
-            }
-            return make_cons(c->car(),
-                             make_cons(eval_quasiquote(c->cdr().as_cons()->car(), env, depth - 1),
-                                       Val::nil()));
-        }
-        if (head == sym_qq) {
-            if (!c->cdr().is_cons() || !c->cdr().as_cons()->cdr().is_nil()) {
-                throw LispError("quasiquote: expects 1 argument");
-            }
-            return make_cons(c->car(),
-                             make_cons(eval_quasiquote(c->cdr().as_cons()->car(), env, depth + 1),
-                                       Val::nil()));
-        }
-    }
-
-    // Walk list elements handling unquote-splicing
-    std::vector<Val> items;
-    Val cur = form;
-    Val tail = Val::nil();
-    while (cur.is_cons()) {
-        ConsObj* cell = cur.as_cons();
-        const Val& el = cell->car();
-        if (depth == 1 && el.is_cons() && el.as_cons()->car().is_symbol() &&
-            el.as_cons()->car().as_symbol() == sym_uqs) {
-            Val args = el.as_cons()->cdr();
-            if (!args.is_cons() || !args.as_cons()->cdr().is_nil()) {
-                throw LispError("unquote-splicing: expects 1 argument");
-            }
-            Val spliced = eval(args.as_cons()->car(), env);
-            auto vec = list_to_vec(spliced, "unquote-splicing");
-            items.insert(items.end(), vec.begin(), vec.end());
-        } else {
-            items.push_back(eval_quasiquote(el, env, depth));
-        }
-        cur = cell->cdr();
-    }
-    if (!cur.is_nil()) {
-        tail = eval_quasiquote(cur, env, depth);
-    }
-    Val res = std::move(tail);
-    for (auto it = items.rbegin(); it != items.rend(); ++it) {
-        res = make_cons(*it, std::move(res));
-    }
-    return res;
-}
-
 // Extract optional leading docstring literal when body has >= 2 forms.
 std::string extract_docstring(Val& body) {
     if (body.is_cons() && body.as_cons()->car().is_string() && body.as_cons()->cdr().is_cons()) {
@@ -225,20 +109,6 @@ void print_class_help(ClassObj* cls) {
                 if (cl->proto()->rest_name) sig += " . " + cl->proto()->rest_name->name();
                 sig += ")";
                 mdoc = cl->doc();
-            } else if (entry && entry->proc.is_closure()) {
-                ClosureObj* cl = entry->proc.as_closure();
-                size_t skip = entry->inject_super ? 2 : 1;
-                std::string raw_sig = cl->format_signature(skip);
-                // Replace Class.method prefix with just method name for clarity
-                auto dot = cl->name().rfind('.');
-                std::string short_name = (dot == std::string::npos) ? mn->name() : cl->name().substr(dot + 1);
-                sig = "(" + short_name;
-                for (size_t i = skip; i < cl->params().size(); ++i) {
-                    sig += " " + cl->params()[i]->name();
-                }
-                if (cl->rest_param()) sig += " . " + cl->rest_param()->name();
-                sig += ")";
-                mdoc = cl->doc();
             }
             std::cout << "  " << sig;
             if (owner && owner != cls) {
@@ -273,23 +143,6 @@ void print_method_help(ClassObj* cls, SymbolObj* mname) {
             std::cout << " " << cl->proto()->param_names[i]->name();
         }
         if (cl->proto()->rest_name) std::cout << " . " << cl->proto()->rest_name->name();
-        std::cout << ")\n";
-        if (!cl->source_file().empty()) {
-            std::cout << "Defined in: " << cl->source_file() << "\n";
-        }
-        if (!cl->doc().empty()) {
-            std::cout << "\n" << cl->doc() << "\n";
-        } else {
-            std::cout << "\n(no docstring)\n";
-        }
-    } else if (entry->proc.is_closure()) {
-        ClosureObj* cl = entry->proc.as_closure();
-        size_t skip = entry->inject_super ? 2 : 1;
-        std::cout << "Signature: (" << mname->name();
-        for (size_t i = skip; i < cl->params().size(); ++i) {
-            std::cout << " " << cl->params()[i]->name();
-        }
-        if (cl->rest_param()) std::cout << " . " << cl->rest_param()->name();
         std::cout << ")\n";
         if (!cl->source_file().empty()) {
             std::cout << "Defined in: " << cl->source_file() << "\n";
@@ -396,22 +249,6 @@ SymbolObj* unwrap_sym_form(const Val& form) {
     return nullptr;
 }
 
-// Evaluate all expressions in a body list except the last, returning the last expression for TCO.
-Val eval_body_prefix(const Val& body_list, const Rc<EnvObj>& env, const char* ctx) {
-    if (!body_list.is_cons()) {
-        throw LispError(std::string(ctx) + ": empty body");
-    }
-    Val cur = body_list;
-    while (cur.as_cons()->cdr().is_cons()) {
-        (void)eval(cur.as_cons()->car(), env);
-        cur = cur.as_cons()->cdr();
-    }
-    if (!cur.as_cons()->cdr().is_nil()) {
-        throw LispError(std::string(ctx) + ": improper body list");
-    }
-    return cur.as_cons()->car();
-}
-
 }  // namespace
 
 Val apply_proc(const Val& proc, const std::vector<Val>& args, EnvObj* call_env) {
@@ -420,12 +257,6 @@ Val apply_proc(const Val& proc, const std::vector<Val>& args, EnvObj* call_env) 
     }
     if (proc.is_builtin()) {
         return proc.as_builtin()->call(args, call_env);
-    }
-    if (proc.is_closure()) {
-        ClosureObj* cl = proc.as_closure();
-        Rc<EnvObj> frame = bind_params(cl->params(), cl->rest_param(), args, cl->env(), cl->name());
-        Val last = eval_body_prefix(cl->body(), frame, cl->name().empty() ? "lambda" : cl->name().c_str());
-        return eval(std::move(last), std::move(frame));
     }
     if (proc.is_ffi_func()) {
         return ffi_call_func(proc.as_ffi_func(), args);
@@ -471,16 +302,6 @@ Val invoke_method_entry(InstanceObj* inst,
     }
     if (entry.proc.is_vm_closure()) {
         return vm_call(entry.proc.as_vm_closure(), call_args, inst);
-    }
-    if (entry.proc.is_closure()) {
-        ClosureObj* cl = entry.proc.as_closure();
-        // Insert an instance-slot frame between the method's lexical definition env
-        // and the method's parameter frame so fields of `self` can be read directly
-        // and mutated via `(setq field val)` or `(set! field val)`.
-        Rc<EnvObj> slot_env = make_rc<EnvObj>(cl->env(), Rc<InstanceObj>::borrow(inst));
-        Rc<EnvObj> frame = bind_params(cl->params(), cl->rest_param(), call_args, slot_env, cl->name());
-        Val last = eval_body_prefix(cl->body(), frame, cl->name().empty() ? "method" : cl->name().c_str());
-        return eval(std::move(last), std::move(frame));
     }
     return apply_proc(entry.proc, call_args, call_env);
 }
@@ -599,7 +420,7 @@ bool split_dotted_symbol(SymbolObj* sym, std::vector<SymbolObj*>& parts) {
 namespace {
 
 bool is_val_callable_0arg(const Val& v) {
-    if (v.is_vm_closure() || v.is_closure() || v.is_builtin() || v.is_ffi_func() || v.is_class()) {
+    if (v.is_vm_closure() || v.is_builtin() || v.is_ffi_func() || v.is_class()) {
         return true;
     }
     if (v.is_instance()) {
@@ -673,8 +494,8 @@ Val dot_get(const Val& obj, SymbolObj* member, EnvObj* call_env) {
 
     if (obj.is_dict()) {
         const auto& m = obj.as_dict()->map();
-        auto it = m.find(member->name());
-        if (it != m.end()) return it->second;
+        if (auto it = m.find(Val::borrow(member)); it != m.end()) return it->second;
+        if (auto it = m.find(make_string(member->name())); it != m.end()) return it->second;
         throw LispError("dict has no key '" + member->name() + "'");
     }
 
@@ -771,7 +592,8 @@ Val dot_call(const Val& obj, SymbolObj* member, const std::vector<Val>& user_arg
 
     if (obj.is_dict()) {
         const auto& m = obj.as_dict()->map();
-        auto it = m.find(member->name());
+        auto it = m.find(Val::borrow(member));
+        if (it == m.end()) it = m.find(make_string(member->name()));
         if (it != m.end()) {
             if (!user_args.empty() || is_val_callable_0arg(it->second)) {
                 return apply_proc(it->second, user_args, call_env);
@@ -802,7 +624,15 @@ Val dot_set(const Val& obj, SymbolObj* member, const Val& value) {
         return value;
     }
     if (obj.is_dict()) {
-        obj.as_dict()->map()[member->name()] = value;
+        auto& m = obj.as_dict()->map();
+        Val sym_k = Val::borrow(member);
+        if (m.count(sym_k)) {
+            m[sym_k] = value;
+        } else {
+            Val str_k = make_string(member->name());
+            if (m.count(str_k)) m[str_k] = value;
+            else m[sym_k] = value;
+        }
         return value;
     }
     if (obj.is_env()) {
@@ -843,29 +673,17 @@ const Val& dot_set_builtin() {
     return fn;
 }
 
-Val eval(Val expr, Rc<EnvObj> env) {
-    static SymbolObj* sym_quote = intern_symbol("quote");
-    static SymbolObj* sym_quasiquote = intern_symbol("quasiquote");
-    static SymbolObj* sym_if = intern_symbol("if");
-    static SymbolObj* sym_begin = intern_symbol("begin");
-    static SymbolObj* sym_define = intern_symbol("define");
-    static SymbolObj* sym_set = intern_symbol("set!");
-    static SymbolObj* sym_setq = intern_symbol("setq");
-    static SymbolObj* sym_lambda = intern_symbol("lambda");
-    static SymbolObj* sym_lambda_u = intern_symbol("λ");
-    static SymbolObj* sym_let = intern_symbol("let");
-    static SymbolObj* sym_let_star = intern_symbol("let*");
-    static SymbolObj* sym_letrec = intern_symbol("letrec");
-    static SymbolObj* sym_letrec_star = intern_symbol("letrec*");
-    static SymbolObj* sym_cond = intern_symbol("cond");
-    static SymbolObj* sym_else = intern_symbol("else");
-    static SymbolObj* sym_arrow = intern_symbol("=>");
-    static SymbolObj* sym_case = intern_symbol("case");
-    static SymbolObj* sym_and = intern_symbol("and");
-    static SymbolObj* sym_or = intern_symbol("or");
-    static SymbolObj* sym_when = intern_symbol("when");
-    static SymbolObj* sym_unless = intern_symbol("unless");
-    static SymbolObj* sym_do = intern_symbol("do");
+Val expand_macro(MacroObj* m, const Val& rest) {
+    auto raw_args = list_to_vec(rest, m->name().c_str());
+    if (!m->expander().is_vm_closure()) {
+        Val exp = compile_function(m->params(), m->rest_param(), m->body(), m->env(),
+                                   m->name(), m->doc(), m->source_file(), false);
+        m->set_expander(std::move(exp));
+    }
+    return vm_call(m->expander().as_vm_closure(), raw_args, nullptr);
+}
+
+Val exec_special_form(const Val& form, Rc<EnvObj> env, bool return_defined_val) {
     static SymbolObj* sym_define_macro = intern_symbol("define-macro");
     static SymbolObj* sym_define_class = intern_symbol("define-class");
     static SymbolObj* sym_define_method = intern_symbol("define-method");
@@ -878,496 +696,12 @@ Val eval(Val expr, Rc<EnvObj> env) {
     static SymbolObj* sym_method = intern_symbol("method");
     static SymbolObj* sym_self = intern_symbol("self");
     static SymbolObj* sym_super = intern_symbol("super");
-    static SymbolObj* sym_try = intern_symbol("try");
-    static SymbolObj* sym_catch = intern_symbol("catch");
 
-    while (true) {
-        handle_pending_sigint(env.get(), false);
-
-        // Self-evaluating literals
-        if (!expr.is_cons()) {
-            if (expr.is_symbol()) {
-                SymbolObj* sym = expr.as_symbol();
-                std::vector<SymbolObj*> parts;
-                if (split_dotted_symbol(sym, parts)) {
-                    Val cur = env->get(parts[0]);
-                    for (size_t i = 1; i < parts.size(); ++i) {
-                        cur = dot_get(cur, parts[i], env.get());
-                    }
-                    return cur;
-                }
-                return env->get(sym);
-            }
-            return expr;
-        }
-
-        ConsObj* form = expr.as_cons();
-        Val head = form->car();
-        Val rest = form->cdr();
-
-        // Check special forms when head is a symbol
-        if (head.is_symbol()) {
-            SymbolObj* sym = head.as_symbol();
-
-            if (sym == sym_quote) {
-                auto items = list_to_vec(rest, "quote");
-                if (items.size() != 1) throw LispError("quote: expects 1 argument");
-                return items[0];
-            }
-
-            if (sym == sym_quasiquote) {
-                auto items = list_to_vec(rest, "quasiquote");
-                if (items.size() != 1) throw LispError("quasiquote: expects 1 argument");
-                return eval_quasiquote(items[0], env, 1);
-            }
-
-            if (sym == sym_if) {
-                auto items = list_to_vec(rest, "if");
-                if (items.size() != 2 && items.size() != 3) {
-                    throw LispError("if: expects 2 or 3 arguments");
-                }
-                Val cond_val = eval(items[0], env);
-                if (cond_val.is_truthy()) {
-                    expr = items[1];
-                    continue;
-                } else if (items.size() == 3) {
-                    expr = items[2];
-                    continue;
-                } else {
-                    return Val::make_void();
-                }
-            }
-
-            if (sym == sym_begin) {
-                if (rest.is_nil()) return Val::make_void();
-                expr = eval_body_prefix(rest, env, "begin");
-                continue;
-            }
-
-            if (sym == sym_define) {
-                if (!rest.is_cons()) throw LispError("define: missing target");
-                Val target = rest.as_cons()->car();
-                Val body = rest.as_cons()->cdr();
-
-                // (define sym expr ["docstring"])
-                if (target.is_symbol()) {
-                    auto items = list_to_vec(body, "define");
-                    if (items.size() != 1 && !(items.size() == 2 && items[1].is_string())) {
-                        throw LispError("define: expects (define sym expr [\"docstring\"])");
-                    }
-                    Val val = eval(items[0], env);
-                    if (val.is_closure() && val.as_closure()->name().empty()) {
-                        val.as_closure()->set_name(target.as_symbol()->name());
-                    } else if (val.is_vm_closure() && val.as_vm_closure()->name().empty()) {
-                        val.as_vm_closure()->set_name(target.as_symbol()->name());
-                    }
-                    if (env->is_protected_local(target.as_symbol()) ||
-                        (!env->parent() && EnvObj::is_reserved_syntax_keyword(target.as_symbol()))) {
-                        env->define(target.as_symbol(), val); // throws clear protection error before touching docs
-                    }
-                    if (items.size() == 2) {
-                        std::string d = items[1].as_string()->value();
-                        if (val.is_closure() && val.as_closure()->doc().empty()) {
-                            val.as_closure()->set_doc(d);
-                        } else if (val.is_vm_closure() && val.as_vm_closure()->doc().empty()) {
-                            val.as_vm_closure()->set_doc(d);
-                        }
-                        set_symbol_doc(target.as_symbol(), std::move(d));
-                    }
-                    env->define(target.as_symbol(), val);
-                    return Val::make_void();
-                }
-
-                // (define (name args...) ["docstring"] body...) and nested curried (define ((name a) b) body...)
-                if (target.is_cons()) {
-                    Val cur_target = target;
-                    Val cur_body = body;
-                    if (!cur_body.is_cons()) {
-                        throw LispError("define: function body cannot be empty");
-                    }
-                    std::string fn_doc = extract_docstring(cur_body);
-                    while (cur_target.is_cons()) {
-                        Val fn_head = cur_target.as_cons()->car();
-                        Val fn_params = cur_target.as_cons()->cdr();
-                        if (fn_head.is_symbol()) {
-                            std::vector<SymbolObj*> params;
-                            SymbolObj* rest_param = nullptr;
-                            parse_formals(fn_params, params, rest_param, "define");
-                            Val cl = can_compile_expr(cur_body, env.get())
-                                ? compile_function(params, rest_param, cur_body, env,
-                                                   fn_head.as_symbol()->name(), fn_doc, current_source_file(), false)
-                                : Val::adopt(new ClosureObj(
-                                      std::move(params), rest_param, cur_body, env,
-                                      fn_head.as_symbol()->name(), std::move(fn_doc), current_source_file()));
-                            env->define(fn_head.as_symbol(), std::move(cl));
-                            return Val::make_void();
-                        }
-                        // Curried: wrap into (lambda fn_params cur_body...)
-                        Val lam = make_cons(make_symbol("lambda"), make_cons(fn_params, cur_body));
-                        cur_body = make_cons(lam, Val::nil());
-                        cur_target = fn_head;
-                    }
-                    throw LispError("define: invalid function signature");
-                }
-                throw LispError("define: target must be a symbol or list");
-            }
-
-            if (sym == sym_set) {
-                auto items = list_to_vec(rest, "set!");
-                if (items.size() != 2 || !items[0].is_symbol()) {
-                    throw LispError("set!: expects (set! symbol expr)");
-                }
-                SymbolObj* target_sym = items[0].as_symbol();
-                Val val = eval(items[1], env);
-                std::vector<SymbolObj*> parts;
-                if (split_dotted_symbol(target_sym, parts)) {
-                    Val cur = env->get(parts[0]);
-                    for (size_t j = 1; j + 1 < parts.size(); ++j) {
-                        cur = dot_get(cur, parts[j], env.get());
-                    }
-                    (void)dot_set(cur, parts.back(), val);
-                    return Val::make_void();
-                }
-                env->set(target_sym, val);
-                return Val::make_void();
-            }
-
-            if (sym == sym_setq) {
-                auto items = list_to_vec(rest, "setq");
-                if (items.size() < 2 || (items.size() % 2) != 0) {
-                    throw LispError("setq: expects one or more (symbol expr) pairs");
-                }
-                Val last = Val::make_void();
-                for (size_t i = 0; i < items.size(); i += 2) {
-                    if (!items[i].is_symbol()) {
-                        throw LispError("setq: target must be a symbol, got " + items[i].type_name());
-                    }
-                    SymbolObj* target_sym = items[i].as_symbol();
-                    last = eval(items[i + 1], env);
-                    std::vector<SymbolObj*> parts;
-                    if (split_dotted_symbol(target_sym, parts)) {
-                        Val cur = env->get(parts[0]);
-                        for (size_t j = 1; j + 1 < parts.size(); ++j) {
-                            cur = dot_get(cur, parts[j], env.get());
-                        }
-                        (void)dot_set(cur, parts.back(), last);
-                    } else {
-                        env->set(target_sym, last);
-                    }
-                }
-                return last;
-            }
-
-            if (sym == sym_lambda || sym == sym_lambda_u) {
-                if (!rest.is_cons()) throw LispError("lambda: missing formals and body");
-                Val formals = rest.as_cons()->car();
-                Val body = rest.as_cons()->cdr();
-                if (!body.is_cons()) throw LispError("lambda: empty body");
-                std::string lam_doc = extract_docstring(body);
-                std::vector<SymbolObj*> params;
-                SymbolObj* rest_param = nullptr;
-                parse_formals(formals, params, rest_param, "lambda");
-                if (can_compile_expr(body, env.get())) {
-                    return compile_function(params, rest_param, body, env, "", lam_doc, current_source_file(), false);
-                }
-                return Val::adopt(new ClosureObj(
-                    std::move(params), rest_param, body, env, "", std::move(lam_doc), current_source_file()));
-            }
-
-            if (sym == sym_let) {
-                if (can_compile_expr(expr, env.get())) {
-                    return compile_and_eval(expr, env);
-                }
-                if (!rest.is_cons()) throw LispError("let: missing bindings and body");
-                Val first = rest.as_cons()->car();
-                Val after_first = rest.as_cons()->cdr();
-
-                SymbolObj* loop_name = nullptr;
-                Val bindings_val;
-                Val body;
-                if (first.is_symbol()) {
-                    // Named let: (let loop ((x e1) ...) body...)
-                    loop_name = first.as_symbol();
-                    if (!after_first.is_cons()) throw LispError("named let: missing bindings");
-                    bindings_val = after_first.as_cons()->car();
-                    body = after_first.as_cons()->cdr();
-                } else {
-                    bindings_val = first;
-                    body = after_first;
-                }
-                if (!body.is_cons()) throw LispError("let: empty body");
-
-                auto binding_forms = list_to_vec(bindings_val, "let bindings");
-                std::vector<SymbolObj*> names;
-                std::vector<Val> values;
-                names.reserve(binding_forms.size());
-                values.reserve(binding_forms.size());
-
-                // Evaluate all init expressions in outer lexical env!
-                for (const auto& bf : binding_forms) {
-                    auto pair = list_to_vec(bf, "let binding");
-                    if (pair.size() != 2 || !pair[0].is_symbol()) {
-                        throw LispError("let: each binding must be (symbol expr)");
-                    }
-                    names.push_back(pair[0].as_symbol());
-                    values.push_back(eval(pair[1], env));
-                }
-
-                if (loop_name != nullptr) {
-                    Rc<EnvObj> loop_env = make_rc<EnvObj>(env);
-                    Val cl = Val::adopt(new ClosureObj(names, nullptr, body, loop_env, loop_name->name()));
-                    loop_env->define(loop_name, cl);
-                    Rc<EnvObj> call_env = make_rc<EnvObj>(loop_env);
-                    for (size_t i = 0; i < names.size(); ++i) {
-                        call_env->define(names[i], std::move(values[i]));
-                    }
-                    expr = eval_body_prefix(body, call_env, "let");
-                    env = std::move(call_env);
-                    continue;
-                } else {
-                    Rc<EnvObj> child = make_rc<EnvObj>(env);
-                    for (size_t i = 0; i < names.size(); ++i) {
-                        child->define(names[i], std::move(values[i]));
-                    }
-                    expr = eval_body_prefix(body, child, "let");
-                    env = std::move(child);
-                    continue;
-                }
-            }
-
-            if (sym == sym_let_star) {
-                if (!rest.is_cons()) throw LispError("let*: missing bindings and body");
-                auto binding_forms = list_to_vec(rest.as_cons()->car(), "let* bindings");
-                Val body = rest.as_cons()->cdr();
-                if (!body.is_cons()) throw LispError("let*: empty body");
-
-                Rc<EnvObj> cur_env = env;
-                for (const auto& bf : binding_forms) {
-                    auto pair = list_to_vec(bf, "let* binding");
-                    if (pair.size() != 2 || !pair[0].is_symbol()) {
-                        throw LispError("let*: each binding must be (symbol expr)");
-                    }
-                    Val v = eval(pair[1], cur_env);
-                    Rc<EnvObj> next_env = make_rc<EnvObj>(cur_env);
-                    next_env->define(pair[0].as_symbol(), std::move(v));
-                    cur_env = std::move(next_env);
-                }
-                expr = eval_body_prefix(body, cur_env, "let*");
-                env = std::move(cur_env);
-                continue;
-            }
-
-            if (sym == sym_letrec || sym == sym_letrec_star) {
-                if (!rest.is_cons()) throw LispError("letrec: missing bindings and body");
-                auto binding_forms = list_to_vec(rest.as_cons()->car(), "letrec bindings");
-                Val body = rest.as_cons()->cdr();
-                if (!body.is_cons()) throw LispError("letrec: empty body");
-
-                Rc<EnvObj> child = make_rc<EnvObj>(env);
-                std::vector<SymbolObj*> names;
-                std::vector<Val> init_exprs;
-                for (const auto& bf : binding_forms) {
-                    auto pair = list_to_vec(bf, "letrec binding");
-                    if (pair.size() != 2 || !pair[0].is_symbol()) {
-                        throw LispError("letrec: each binding must be (symbol expr)");
-                    }
-                    names.push_back(pair[0].as_symbol());
-                    init_exprs.push_back(pair[1]);
-                    child->define(pair[0].as_symbol(), Val::make_void());
-                }
-                for (size_t i = 0; i < names.size(); ++i) {
-                    Val v = eval(init_exprs[i], child);
-                    if (v.is_closure() && v.as_closure()->name().empty()) {
-                        v.as_closure()->set_name(names[i]->name());
-                    }
-                    child->define(names[i], std::move(v));
-                }
-                expr = eval_body_prefix(body, child, "letrec");
-                env = std::move(child);
-                continue;
-            }
-
-            if (sym == sym_cond) {
-                auto clauses = list_to_vec(rest, "cond");
-                bool matched = false;
-                for (const auto& cl : clauses) {
-                    if (!cl.is_cons()) throw LispError("cond: clause must be a list");
-                    Val test = cl.as_cons()->car();
-                    Val actions = cl.as_cons()->cdr();
-                    if (test.is_symbol() && test.as_symbol() == sym_else) {
-                        if (actions.is_nil()) throw LispError("cond: empty else clause");
-                        expr = eval_body_prefix(actions, env, "cond");
-                        matched = true;
-                        break;
-                    }
-                    Val test_val = eval(test, env);
-                    if (test_val.is_truthy()) {
-                        if (actions.is_nil()) {
-                            return test_val;
-                        }
-                        if (actions.is_cons() && actions.as_cons()->car().is_symbol() &&
-                            actions.as_cons()->car().as_symbol() == sym_arrow) {
-                            auto arrow_rest = list_to_vec(actions.as_cons()->cdr(), "cond =>");
-                            if (arrow_rest.size() != 1) throw LispError("cond =>: expects 1 recipient procedure");
-                            Val proc = eval(arrow_rest[0], env);
-                            return apply_proc(proc, {test_val}, env.get());
-                        }
-                        expr = eval_body_prefix(actions, env, "cond");
-                        matched = true;
-                        break;
-                    }
-                }
-                if (matched) continue;
-                return Val::make_void();
-            }
-
-            if (sym == sym_case) {
-                if (!rest.is_cons()) throw LispError("case: missing key expression");
-                Val key = eval(rest.as_cons()->car(), env);
-                auto clauses = list_to_vec(rest.as_cons()->cdr(), "case");
-                bool matched = false;
-                for (const auto& cl : clauses) {
-                    if (!cl.is_cons()) throw LispError("case: clause must be a list");
-                    Val datums = cl.as_cons()->car();
-                    Val actions = cl.as_cons()->cdr();
-                    if (datums.is_symbol() && datums.as_symbol() == sym_else) {
-                        expr = eval_body_prefix(actions, env, "case");
-                        matched = true;
-                        break;
-                    }
-                    auto dvec = list_to_vec(datums, "case datums");
-                    for (const auto& d : dvec) {
-                        if (key.equal(d)) {
-                            expr = eval_body_prefix(actions, env, "case");
-                            matched = true;
-                            break;
-                        }
-                    }
-                    if (matched) break;
-                }
-                if (matched) continue;
-                return Val::make_void();
-            }
-
-            if (sym == sym_and) {
-                if (rest.is_nil()) return Val::make_bool(true);
-                Val cur = rest;
-                bool tail_jump = false;
-                while (cur.is_cons()) {
-                    if (cur.as_cons()->cdr().is_nil()) {
-                        expr = cur.as_cons()->car();
-                        tail_jump = true;
-                        break;
-                    }
-                    Val v = eval(cur.as_cons()->car(), env);
-                    if (!v.is_truthy()) return v;
-                    cur = cur.as_cons()->cdr();
-                }
-                if (tail_jump) continue;
-                throw LispError("and: improper list");
-            }
-
-            if (sym == sym_or) {
-                if (rest.is_nil()) return Val::make_bool(false);
-                Val cur = rest;
-                bool tail_jump = false;
-                while (cur.is_cons()) {
-                    if (cur.as_cons()->cdr().is_nil()) {
-                        expr = cur.as_cons()->car();
-                        tail_jump = true;
-                        break;
-                    }
-                    Val v = eval(cur.as_cons()->car(), env);
-                    if (v.is_truthy()) return v;
-                    cur = cur.as_cons()->cdr();
-                }
-                if (tail_jump) continue;
-                throw LispError("or: improper list");
-            }
-
-            if (sym == sym_when) {
-                if (!rest.is_cons()) throw LispError("when: missing condition");
-                Val test_val = eval(rest.as_cons()->car(), env);
-                if (test_val.is_truthy()) {
-                    if (rest.as_cons()->cdr().is_nil()) return Val::make_void();
-                    expr = eval_body_prefix(rest.as_cons()->cdr(), env, "when");
-                    continue;
-                }
-                return Val::make_void();
-            }
-
-            if (sym == sym_unless) {
-                if (!rest.is_cons()) throw LispError("unless: missing condition");
-                Val test_val = eval(rest.as_cons()->car(), env);
-                if (!test_val.is_truthy()) {
-                    if (rest.as_cons()->cdr().is_nil()) return Val::make_void();
-                    expr = eval_body_prefix(rest.as_cons()->cdr(), env, "unless");
-                    continue;
-                }
-                return Val::make_void();
-            }
-
-            if (sym == sym_do) {
-                // (do ((var init [step]) ...) (test result...) body...)
-                if (!rest.is_cons() || !rest.as_cons()->cdr().is_cons()) {
-                    throw LispError("do: expects (do (vars...) (test results...) body...)");
-                }
-                auto var_specs = list_to_vec(rest.as_cons()->car(), "do vars");
-                Val test_clause = rest.as_cons()->cdr().as_cons()->car();
-                Val body = rest.as_cons()->cdr().as_cons()->cdr();
-                if (!test_clause.is_cons()) throw LispError("do: invalid test clause");
-                Val test_expr = test_clause.as_cons()->car();
-                Val result_exprs = test_clause.as_cons()->cdr();
-
-                std::vector<SymbolObj*> names;
-                std::vector<Val> step_exprs;
-                std::vector<bool> has_step;
-                Rc<EnvObj> loop_env = make_rc<EnvObj>(env);
-                for (const auto& vs : var_specs) {
-                    auto spec = list_to_vec(vs, "do var spec");
-                    if ((spec.size() != 2 && spec.size() != 3) || !spec[0].is_symbol()) {
-                        throw LispError("do: var spec must be (var init [step])");
-                    }
-                    names.push_back(spec[0].as_symbol());
-                    loop_env->define(spec[0].as_symbol(), eval(spec[1], env));
-                    if (spec.size() == 3) {
-                        step_exprs.push_back(spec[2]);
-                        has_step.push_back(true);
-                    } else {
-                        step_exprs.push_back(Val::nil());
-                        has_step.push_back(false);
-                    }
-                }
-
-                while (true) {
-                    Val cond_val = eval(test_expr, loop_env);
-                    if (cond_val.is_truthy()) {
-                        if (result_exprs.is_nil()) return Val::make_void();
-                        expr = eval_body_prefix(result_exprs, loop_env, "do");
-                        env = std::move(loop_env);
-                        break;
-                    }
-                    Val cur = body;
-                    while (cur.is_cons()) {
-                        (void)eval(cur.as_cons()->car(), loop_env);
-                        cur = cur.as_cons()->cdr();
-                    }
-                    std::vector<Val> next_vals(names.size());
-                    for (size_t i = 0; i < names.size(); ++i) {
-                        if (has_step[i]) {
-                            next_vals[i] = eval(step_exprs[i], loop_env);
-                        } else {
-                            next_vals[i] = loop_env->get(names[i]);
-                        }
-                    }
-                    Rc<EnvObj> next_env = make_rc<EnvObj>(env);
-                    for (size_t i = 0; i < names.size(); ++i) {
-                        next_env->define(names[i], std::move(next_vals[i]));
-                    }
-                    loop_env = std::move(next_env);
-                }
-                continue;
-            }
+    if (!form.is_cons() || !form.as_cons()->car().is_symbol()) {
+        throw LispError("internal error: invalid special form");
+    }
+    SymbolObj* sym = form.as_cons()->car().as_symbol();
+    Val rest = form.as_cons()->cdr();
 
             if (sym == sym_define_macro) {
                 if (!rest.is_cons()) throw LispError("define-macro: missing signature");
@@ -1464,9 +798,10 @@ Val eval(Val expr, Rc<EnvObj> env) {
                                     throw LispError("define-class: field spec must be name or (name default-expr)");
                                 }
                                 SymbolObj* fname = pair[0].as_symbol();
-                                Val thunk = Val::adopt(new ClosureObj(
+                                Val thunk = compile_function(
                                     {}, nullptr, make_cons(pair[1], Val::nil()), env,
-                                    cls_name->name() + "." + fname->name() + "-default"));
+                                    cls_name->name() + "." + fname->name() + "-default",
+                                    "", current_source_file(), false);
                                 cls->add_field(fname, std::move(thunk));
                             } else {
                                 throw LispError("define-class: invalid field spec " + fs.to_repr());
@@ -1486,12 +821,8 @@ Val eval(Val expr, Rc<EnvObj> env) {
                         params.push_back(sym_self);
                         params.push_back(sym_super);
                         params.insert(params.end(), user_params.begin(), user_params.end());
-                        Val mcl = can_compile_expr(mbody, env.get())
-                            ? compile_function(params, rest_param, mbody, env,
-                                               cls_name->name() + ".init", mdoc, current_source_file(), true)
-                            : Val::adopt(new ClosureObj(
-                                  std::move(params), rest_param, mbody, env,
-                                  cls_name->name() + ".init", std::move(mdoc), current_source_file()));
+                        Val mcl = compile_function(params, rest_param, mbody, env,
+                                                   cls_name->name() + ".init", mdoc, current_source_file(), true);
                         cls->add_method(sym_init, std::move(mcl), true);
                     } else if (kind == sym_method) {
                         if (!cbody.is_cons() || !cbody.as_cons()->car().is_cons()) {
@@ -1513,19 +844,15 @@ Val eval(Val expr, Rc<EnvObj> env) {
                         params.push_back(sym_self);
                         params.push_back(sym_super);
                         params.insert(params.end(), user_params.begin(), user_params.end());
-                        Val mcl = can_compile_expr(mbody, env.get())
-                            ? compile_function(params, rest_param, mbody, env,
-                                               cls_name->name() + "." + mname->name(), mdoc, current_source_file(), true)
-                            : Val::adopt(new ClosureObj(
-                                  std::move(params), rest_param, mbody, env,
-                                  cls_name->name() + "." + mname->name(), std::move(mdoc), current_source_file()));
+                        Val mcl = compile_function(params, rest_param, mbody, env,
+                                                   cls_name->name() + "." + mname->name(), mdoc, current_source_file(), true);
                         cls->add_method(mname, std::move(mcl), true);
                     } else {
                         throw LispError("define-class: unknown clause '" + kind->name() +
                                         "' (expected doc, fields, constructor, init, or method)");
                     }
                 }
-                return Val::make_void();
+                return return_defined_val ? Val::from_rc(std::move(cls)) : Val::make_void();
             }
 
             if (sym == sym_define_method) {
@@ -1556,12 +883,8 @@ Val eval(Val expr, Rc<EnvObj> env) {
                 params.push_back(sym_self);
                 params.push_back(sym_super);
                 params.insert(params.end(), user_params.begin(), user_params.end());
-                Val mcl = can_compile_expr(mbody, env.get())
-                    ? compile_function(params, rest_param, mbody, env,
-                                       cls->name() + "." + mname->name(), mdoc, current_source_file(), true)
-                    : Val::adopt(new ClosureObj(
-                          std::move(params), rest_param, mbody, env,
-                          cls->name() + "." + mname->name(), std::move(mdoc), current_source_file()));
+                Val mcl = compile_function(params, rest_param, mbody, env,
+                                           cls->name() + "." + mname->name(), mdoc, current_source_file(), true);
                 cls->add_method(mname, std::move(mcl), true);
                 return Val::make_void();
             }
@@ -1641,17 +964,6 @@ Val eval(Val expr, Rc<EnvObj> env) {
                     if (is_bound && bound_val.is_vm_closure()) {
                         VmClosureObj* cl = bound_val.as_vm_closure();
                         std::cout << "Procedure (compiled): " << cl->format_signature() << "\n";
-                        if (!cl->source_file().empty()) {
-                            std::cout << "Defined in: " << cl->source_file() << "\n";
-                        }
-                        std::string d = cl->doc();
-                        if (d.empty() && target_sym) d = get_symbol_doc(target_sym);
-                        std::cout << "\n" << (d.empty() ? "(no docstring)" : d) << "\n" << std::flush;
-                        return Val::make_void();
-                    }
-                    if (is_bound && bound_val.is_closure()) {
-                        ClosureObj* cl = bound_val.as_closure();
-                        std::cout << "Procedure: " << cl->format_signature() << "\n";
                         if (!cl->source_file().empty()) {
                             std::cout << "Defined in: " << cl->source_file() << "\n";
                         }
@@ -1780,101 +1092,44 @@ Val eval(Val expr, Rc<EnvObj> env) {
                 throw LispError("doc: expects 1 or 2 arguments");
             }
 
-            if (sym == sym_try) {
-                // (try expr (catch err-sym handler-body...))
-                auto items = list_to_vec(rest, "try");
-                if (items.size() != 2 || !items[1].is_cons()) {
-                    throw LispError("try: expects (try expr (catch err-sym body...))");
-                }
-                Val catch_form = items[1];
-                if (!catch_form.as_cons()->car().is_symbol() ||
-                    catch_form.as_cons()->car().as_symbol() != sym_catch) {
-                    throw LispError("try: second clause must be (catch err-sym body...)");
-                }
-                Val catch_rest = catch_form.as_cons()->cdr();
-                if (!catch_rest.is_cons() || !catch_rest.as_cons()->car().is_symbol()) {
-                    throw LispError("try: catch expects an error variable symbol");
-                }
-                SymbolObj* err_sym = catch_rest.as_cons()->car().as_symbol();
-                Val handler_body = catch_rest.as_cons()->cdr();
-                if (!handler_body.is_cons()) throw LispError("try: empty catch body");
+    throw LispError("unknown special form: " + sym->name());
+}
 
-                try {
-                    return eval(items[0], env);
-                } catch (const BreakAbortError&) {
-                    throw;
-                } catch (const LispError& e) {
-                    Rc<EnvObj> catch_env = make_rc<EnvObj>(env);
-                    catch_env->define(err_sym, make_string(e.what()));
-                    expr = eval_body_prefix(handler_body, catch_env, "catch");
-                    env = std::move(catch_env);
-                    continue;
-                } catch (const std::exception& e) {
-                    Rc<EnvObj> catch_env = make_rc<EnvObj>(env);
-                    catch_env->define(err_sym, make_string(e.what()));
-                    expr = eval_body_prefix(handler_body, catch_env, "catch");
-                    env = std::move(catch_env);
-                    continue;
-                }
-            }
-        }
+Val eval(Val expr, Rc<EnvObj> env) {
+    static SymbolObj* sym_begin = intern_symbol("begin");
+    handle_pending_sigint(env.get(), false);
 
-        // Dotted call syntax: `(obj.method args...)` or `(a.b.method args...)`
-        if (head.is_symbol()) {
-            std::vector<SymbolObj*> parts;
-            if (split_dotted_symbol(head.as_symbol(), parts)) {
-                Val recv = env->get(parts[0]);
-                for (size_t i = 1; i + 1 < parts.size(); ++i) {
-                    recv = dot_get(recv, parts[i], env.get());
-                }
-                std::vector<Val> args;
-                Val cur = rest;
-                while (cur.is_cons()) {
-                    args.push_back(eval(cur.as_cons()->car(), env));
-                    cur = cur.as_cons()->cdr();
-                }
-                if (!cur.is_nil()) {
-                    throw LispError("procedure call: improper argument list");
-                }
-                return dot_call(recv, parts.back(), args, env.get());
-            }
-        }
-
-        // Evaluate operator
-        Val op = eval(head, env);
-
-        // Macro expansion (unevaluated arguments -> evaluate resulting form in tail position)
-        if (op.is_macro()) {
-            MacroObj* m = op.as_macro();
-            auto raw_args = list_to_vec(rest, m->name().c_str());
-            Rc<EnvObj> m_env = bind_params(m->params(), m->rest_param(), raw_args, m->env(), m->name());
-            Val last = eval_body_prefix(m->body(), m_env, m->name().c_str());
-            expr = eval(std::move(last), std::move(m_env));
-            continue;
-        }
-
-        // Evaluate arguments
-        std::vector<Val> args;
-        Val cur = rest;
-        while (cur.is_cons()) {
-            args.push_back(eval(cur.as_cons()->car(), env));
-            cur = cur.as_cons()->cdr();
-        }
-        if (!cur.is_nil()) {
-            throw LispError("procedure call: improper argument list");
-        }
-
-        // Proper tail-call optimization for Scheme closures!
-        if (op.is_closure()) {
-            ClosureObj* cl = op.as_closure();
-            Rc<EnvObj> call_env = bind_params(cl->params(), cl->rest_param(), args, cl->env(), cl->name());
-            expr = eval_body_prefix(cl->body(), call_env, cl->name().empty() ? "lambda" : cl->name().c_str());
-            env = std::move(call_env);
-            continue;
-        }
-
-        return apply_proc(op, args, env.get());
+    // Self-evaluating non-symbol literals
+    if (!expr.is_cons() && !expr.is_symbol()) {
+        return expr;
     }
+
+    // Expand top-level macros and splice top-level `begin` sequentially so forms like
+    // `(begin (define-macro (m x) ...) (m 1))` execute each definition before compiling the next.
+    while (expr.is_cons() && expr.as_cons()->car().is_symbol()) {
+        SymbolObj* h = expr.as_cons()->car().as_symbol();
+        if (h == sym_begin) {
+            Val cur = expr.as_cons()->cdr();
+            if (cur.is_nil()) return Val::make_void();
+            Val res = Val::make_void();
+            while (cur.is_cons()) {
+                res = eval(cur.as_cons()->car(), env);
+                cur = cur.as_cons()->cdr();
+            }
+            if (!cur.is_nil()) {
+                throw LispError("begin: improper list");
+            }
+            return res;
+        }
+        Val maybe_mac;
+        if (env->lookup(h, maybe_mac) && maybe_mac.is_macro()) {
+            expr = expand_macro(maybe_mac.as_macro(), expr.as_cons()->cdr());
+            continue;
+        }
+        break;
+    }
+
+    return compile_and_eval(expr, std::move(env));
 }
 
 Val eval_string(const std::string& code, Rc<EnvObj> env, const std::string& filename) {
@@ -1958,7 +1213,7 @@ Interpreter::Interpreter(bool load_prelude) : global_env_(make_rc<EnvObj>(nullpt
                     eval_string(oss.str(), global_env_, path);
                     Val lf;
                     if (global_env_->lookup(intern_symbol("*loaded-files*"), lf) && lf.is_dict()) {
-                        lf.as_dict()->map()[path] = Val::make_bool(true);
+                        lf.as_dict()->set_str(path, Val::make_bool(true));
                     }
                     break;
                 }

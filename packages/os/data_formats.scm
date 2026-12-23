@@ -229,21 +229,26 @@ Options: `'indent #f` (integer spaces for pretty printing, e.g. `'indent 2`)."
                               (items (map (lambda (x) (string-append pad (ser x (+ depth 1)))) v)))
                          (string-append "[\n" (string-join items ",\n") "\n" close-pad "]"))))
                   ((dict? v)
-                   (let ((ks (%os-merge-sort (dict-keys v) string<?)))
+                   (let* ((key->str (lambda (k)
+                                      (cond ((string? k) k)
+                                            ((symbol? k) (symbol->string k))
+                                            (else (format "~a" k)))))
+                          (ks (%os-merge-sort (dict-keys v)
+                                (lambda (a b) (string<? (key->str a) (key->str b))))))
                      (if (null? ks)
                          "{}"
                          (if (not ind)
                              (string-append "{"
                                (string-join
                                  (map (lambda (k)
-                                        (string-append (%json-escape-str k) ":" (ser (dict-ref v k) (+ depth 1))))
+                                        (string-append (%json-escape-str (key->str k)) ":" (ser (dict-ref v k) (+ depth 1))))
                                       ks)
                                  ",")
                                "}")
                              (let* ((pad (spaces (* ind (+ depth 1))))
                                     (close-pad (spaces (* ind depth)))
                                     (items (map (lambda (k)
-                                                  (string-append pad (%json-escape-str k) ": "
+                                                  (string-append pad (%json-escape-str (key->str k)) ": "
                                                                  (ser (dict-ref v k) (+ depth 1))))
                                                 ks)))
                                (string-append "{\n" (string-join items ",\n") "\n" close-pad "}"))))))

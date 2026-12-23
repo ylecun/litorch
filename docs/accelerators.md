@@ -40,6 +40,7 @@ All acceleration features are **completely optional and switchable**:
 | `make -j$(nproc) USE_XPU=1` | Build with **Intel Arc GPU (XPU / SYCL)** support (auto-selects `.opt/torch-xpu` if installed) |
 | `make -j$(nproc) NATIVE_ARCH=1` | Add `-march=native` when compiling the `litorch` binary itself (`define-native` always uses `-march=native`) |
 | `make openvino` | Build the optional **OpenVINO** inference extension (`build/liblitorch_ov.so`) |
+| `make USE_XPU=1 triton` / `make USE_CUDA=1 triton` | Build the optional **Zero-Python AOT Triton GPU** launcher extension (`build/liblitorch_triton.so`, see [docs/triton.md](triton.md)) |
 
 A convenience helper script is provided in [scripts/setup_intel_accel.sh](../scripts/setup_intel_accel.sh):
 ```bash

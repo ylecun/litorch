@@ -250,7 +250,7 @@ void encode_val(BinWriter& w, const Val& v, int depth = 0) {
         w.u8(TAG_DICT);
         w.u32(static_cast<uint32_t>(mp.size()));
         for (const auto& kv : mp) {
-            w.str(kv.first);
+            encode_val(w, kv.first, depth + 1);
             encode_val(w, kv.second, depth + 1);
         }
         return;
@@ -332,9 +332,9 @@ Val decode_val(BinReader& r, EnvObj* env = nullptr, int depth = 0) {
             Val d = make_dict();
             auto* dm = d.as_dict();
             for (uint32_t i = 0; i < n; ++i) {
-                std::string k = r.str();
+                Val k = decode_val(r, env, depth + 1);
                 Val v = decode_val(r, env, depth + 1);
-                dm->map()[k] = std::move(v);
+                dm->map()[std::move(k)] = std::move(v);
             }
             return d;
         }

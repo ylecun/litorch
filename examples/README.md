@@ -51,40 +51,14 @@ Domain examples live in their respective sibling repositories (install packages 
 | [`imagenet_train.scm`](deep-learning/imagenet_train.scm) | ImageNet-1k streaming Parquet trainer/evaluator (`ResNet18/50`, `ConvNeXtTiny`, `ViTTiny`, `MobileNetV2`, `VGG11`) on XPU/CPU | `./litorch examples/deep-learning/imagenet_train.scm --smoke-test` |
 | [`imagenet_retrieval_demo.scm`](deep-learning/imagenet_retrieval_demo.scm) | ImageNet-1k FAISS visual search + Differentiable `AssociativeMemory` metric learning + contact sheet PNG | `./litorch examples/deep-learning/imagenet_retrieval_demo.scm` |
 | [`camera_convnext_demo.scm`](deep-learning/camera_convnext_demo.scm) | Real-time V4L2/AVFoundation camera or FFmpeg video classifier with pre-trained Hugging Face `ConvNeXt-Tiny` on XPU/MPS/CPU + live Top-5 bars | `./litorch examples/deep-learning/camera_convnext_demo.scm /dev/video1 --format MJPG --width 1280 --height 720` |
-| [`llm_generate_demo.scm`](deep-learning/llm_generate_demo.scm) | Native Hugging Face open-weights LLM inference (`packages/llm`: offline mini Qwen3 or full Qwen3/Llama-3/Mistral checkpoints) | `./litorch examples/deep-learning/llm_generate_demo.scm` |
-| [`llm_chatbot_demo.scm`](deep-learning/llm_chatbot_demo.scm) | Interactive local multi-turn streaming Qwen3-0.6B chatbot (`packages/llm` + Qt 6 / terminal) | `./litorch examples/deep-learning/llm_chatbot_demo.scm` |
-| [`rl_demo.scm`](deep-learning/rl_demo.scm) | Reinforcement Learning benchmark (`packages/rl`: Tabular, DQN, A2C, PPO, SAC across 4 environments + `packages/plot` curves) | `./litorch examples/deep-learning/rl_demo.scm` |
-| [`rl_gui_demo.scm`](deep-learning/rl_gui_demo.scm) | Interactive Qt 6 Reinforcement Learning Studio (`packages/rl`: watch agents learn and control environments live) | `./litorch examples/deep-learning/rl_gui_demo.scm` |
 
-## Homoiconic DL Compiler, Symbolic AI, Reasoning & World Models (`examples/homoiconic-ai/`)
+## Homoiconic DL Compiler & Execution Tracing (`examples/homoiconic-ai/`)
 
 | File | Description | Command |
 | :--- | :--- | :--- |
 | [`homoiconic_dl_compiler_demo.scm`](homoiconic-ai/homoiconic_dl_compiler_demo.scm) | Homoiconic DL Compiler Suite (`packages/dl_opt`, `shape_verify`, `ad_compile`): algebraic graph optimizer + C++17 fusion, Z3 static shape proofs, and zero-tape OpenMP AD | `./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm` |
-| [`proof_world_model_demo.scm`](homoiconic-ai/proof_world_model_demo.scm) | Live Lean 4 tactic kernel + CWM proof trace collection + JEPA Action-Conditioned `ProofWorldModel` & Best-First proof search (`packages/lean`, `packages/proof_world_model`) | `./litorch examples/homoiconic-ai/proof_world_model_demo.scm` |
+| [`triton_gpu_demo.scm`](homoiconic-ai/triton_gpu_demo.scm) | Zero-Python AOT Triton GPU Kernels (`packages/triton`): homoiconic S-expr DSL RMSNorm, `define-triton-fused` auto forward+backward SPIR-V/CUBIN fusion & live GPU benchmark | `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` |
 | [`cwm_trace_demo.scm`](homoiconic-ai/cwm_trace_demo.scm) | C++ VM execution tracer (`packages/trace`) generating `(state_t, instruction, state_t1, delta)` JSONL Code World Model trajectories | `./litorch examples/homoiconic-ai/cwm_trace_demo.scm` |
-
-## Applied Mathematics & PDEs (`examples/applied-math/`)
-
-| File | Description | Command |
-| :--- | :--- | :--- |
-| [`nummath_demo.scm`](applied-math/nummath_demo.scm) | Applied math & numerical methods showcase (`packages/nummath`: special functions, Tanh-Sinh quadrature, RK45 with event detection, `expm`, CARE/DARE Riccati, 2D spectral Poisson PDE, differentiable Sinkhorn OT) | `./litorch examples/applied-math/nummath_demo.scm` |
-| [`optim_demo.scm`](applied-math/optim_demo.scm) | Numerical optimization benchmark (`packages/nummath/optim.scm`: Polak-Ribière/Fletcher-Reeves CG, BFGS, L-BFGS, Newton-CG, Nelder-Mead) | `./litorch examples/applied-math/optim_demo.scm` |
-| [`optim_gui_demo.scm`](applied-math/optim_gui_demo.scm) | Interactive Qt 6 Optimization Trajectory Studio (`packages/nummath/optim.scm` — click landscape to race optimizers live) | `./litorch examples/applied-math/optim_gui_demo.scm` |
-| [`pde_demo.scm`](applied-math/pde_demo.scm) | Multi-paradigm PDE solving suite (`packages/pde`: Geometric Multigrid Poisson, 1D Euler Sod shock tube HLL+MUSCL-TVD, 2D pseudo-spectral Navier-Stokes Taylor-Green vortex, 2D Delaunay P1 FEM drumhead eigenmodes, split-step Fourier quantum Schrödinger equation) | `./litorch examples/applied-math/pde_demo.scm` |
-| [`pde_gui_demo.scm`](applied-math/pde_gui_demo.scm) | Interactive Qt 6 PDE Simulation Studio (`packages/pde`: 7 live PDE paradigms — 2D wave tank, Gray-Scott morphogenesis, Navier-Stokes, Cahn-Hilliard, Sod shock tube, quantum tunneling, FEM drumhead) | `./litorch examples/applied-math/pde_gui_demo.scm` |
-| [`symreg_demo.scm`](applied-math/symreg_demo.scm) | Symbolic regression discovery showcase (`packages/symreg`: SINDy physics & Lorenz ODE discovery, Hybrid GP+Autograd Pareto frontier, differentiable `EQLRegressor` with `packages/plot` visuals) | `./litorch examples/applied-math/symreg_demo.scm` |
-| [`nevergrad_demo.scm`](applied-math/nevergrad_demo.scm) | Zeroth-order black-box optimization benchmark (`packages/nevergrad`: CMA, DiagonalCMA, TwoPointsDE, PSO, BayesOpt, NGOpt across 4 regimes) | `./litorch examples/applied-math/nevergrad_demo.scm` |
-
-## Algorithms (`examples/algorithms/`)
-
-| File | Description | Command |
-| :--- | :--- | :--- |
-| [`graph_demo.scm`](algorithms/graph_demo.scm) | 4-panel visual graph theory & spectral showcase (`packages/graph` + `packages/plot`: Karate Club spectral communities, PageRank/betweenness, Kruskal MST + Dijkstra, Petersen DSATUR coloring) | `./litorch examples/algorithms/graph_demo.scm` |
-| [`sat_demo.scm`](algorithms/sat_demo.scm) | CDCL SAT, Core-Guided WPM1 MaxSAT, Pseudo-Boolean constraints, N-Queens, Sudoku & Graph Coloring showcase (`packages/sat`) | `./litorch examples/algorithms/sat_demo.scm` |
-| [`combopt_demo.scm`](algorithms/combopt_demo.scm) | Combinatorial optimization showcase (`packages/combopt`: MILP, QUBO/Ising Parallel SA, Max-Cut SDP, TSP, Knapsack, Exact Cover & Job-Shop Scheduling) | `./litorch examples/algorithms/combopt_demo.scm` |
-| [`faiss_demo.scm`](algorithms/faiss_demo.scm) | Meta FAISS vector search (`packages/faiss`: `Flat`, `IVF`, `SQ8`, `PQ`, `HNSW`), K-Means & PyTorch neural retrieval | `./litorch examples/algorithms/faiss_demo.scm` |
-| [`gofai_demo.scm`](algorithms/gofai_demo.scm) | All 6 GOFAI & neuro-symbolic engines (`packages/gofai`: Prolog + proof trees, MYCIN certainty factors, differentiable soft-logic, AC-3/MRV CSP, STRIPS A\* planning, Minsky Frames) | `./litorch examples/algorithms/gofai_demo.scm` |
 
 ## IDE, GUI & Plotting (`examples/gui-plotting/`)
 
@@ -102,43 +76,6 @@ Domain examples live in their respective sibling repositories (install packages 
 | [`image_demo.scm`](vision/image_demo.scm) | Tensor image processing studio (`lib/image.scm`: filters, Canny, Harris, morphology, FFT, SSIM, Qt 6) | `./litorch examples/vision/image_demo.scm` |
 | [`video_camera_demo.scm`](vision/video_camera_demo.scm) | Live V4L2/AVFoundation Camera & FFmpeg PyTorch Vision Studio (`lib/video.scm`: Sobel edges, motion detector, thermal map & MP4 recording) | `./litorch examples/vision/video_camera_demo.scm` |
 
-## 3D Graphics & CAD (`examples/3d-cad/`)
-
-| File | Description | Command |
-| :--- | :--- | :--- |
-| [`gl3d_demo.scm`](3d-cad/gl3d_demo.scm) | Interactive 3D Studio (`packages/gl3d`: Qt 6 + OpenGL 3.3 Core, live PyTorch wave surface) | `./litorch examples/3d-cad/gl3d_demo.scm` |
-| [`opencsg_demo.scm`](3d-cad/opencsg_demo.scm) | Interactive OpenCSG 1.8.2 Parametric 3D CAD Studio (`packages/opencsg`: 4 parametric solids + binary STL export) | `./litorch examples/3d-cad/opencsg_demo.scm` |
-| [`cgal_demo.scm`](3d-cad/cgal_demo.scm) | Interactive CGAL 6.x Exact B-Rep CAD Studio (`packages/cgal`: exact booleans, Minkowski sum, Convex Hull, Cutaway Clip, Remesh/Simplify/Subdivide, STL/OBJ) | `./litorch examples/3d-cad/cgal_demo.scm` |
-
-## Simulation, Robotics & Game Engines (`examples/simulation-games/`)
-
-| File | Description | Command |
-| :--- | :--- | :--- |
-| [`mujoco_demo.scm`](simulation-games/mujoco_demo.scm) | Interactive MuJoCo 3D Robotics & PyTorch DARE-LQR Control Studio (`packages/mujoco`: Cart-Pole / Humanoid) | `./litorch examples/simulation-games/mujoco_demo.scm` |
-| [`truck_backer_upper.scm`](simulation-games/truck_backer_upper.scm) | Widrow-Nguyen (1989) Truck Backer-Upper (2-stage Neural Emulator + curriculum BPTT + live Qt 6 yard) | `./litorch examples/simulation-games/truck_backer_upper.scm` |
-| [`raylib_demo.scm`](simulation-games/raylib_demo.scm) | raylib 5.5 3D Tensor terrain, live GPU plasma, GLSL shader & Vision FBO (`packages/raylib`) | `./litorch examples/simulation-games/raylib_demo.scm` |
-| [`lunar_lander.scm`](simulation-games/lunar_lander.scm) | Sprite-based Lunar Lander arcade game with PD Autopilot | `./litorch examples/simulation-games/lunar_lander.scm` |
-| [`air_taxi.scm`](simulation-games/air_taxi.scm) | Sprite-based Air Taxi neon skyline passenger cab game | `./litorch examples/simulation-games/air_taxi.scm` |
-| [`spacewar.scm`](simulation-games/spacewar.scm) | Sprite-based Orbital Spacewar! around Jupiter (1P vs AI / 2P) | `./litorch examples/simulation-games/spacewar.scm` |
-
-## Audio DSP, Real-Time Music, Synthesizers & Neural Music (`examples/music-audio/`)
-
-| File | Description | Command |
-| :--- | :--- | :--- |
-| [`audio_demo.scm`](music-audio/audio_demo.scm) | Audio & speech DSP studio (`lib/audio.scm`: Time-Domain CQT, LPC, Cepstrum, TD-PSOLA, pitch shifting) | `./litorch examples/music-audio/audio_demo.scm` |
-| [`music_synth_demo.scm`](music-audio/music_synth_demo.scm) | Live Audio (PipeWire/ALSA or CoreAudio) & MIDI polyphonic synthesizer (`packages/music`) | `./litorch examples/music-audio/music_synth_demo.scm` |
-| [`midi_tracker_app.scm`](music-audio/midi_tracker_app.scm) | Full-featured Renoise/MilkyTracker-style MIDI Tracker Qt 6 application (`packages/midi_tracker` + `packages/music`) | `./litorch examples/music-audio/midi_tracker_app.scm` |
-| [`poly_analog_synth.scm`](music-audio/poly_analog_synth.scm) | "PolyPutney D" 8-voice Minimoog / EMS VCS3 analog synth (`packages/analog_synth`, Qt 6 + MIDI I/O) | `./litorch examples/music-audio/poly_analog_synth.scm` |
-| [`minimoog_model_d.scm`](music-audio/minimoog_model_d.scm) | Interactive 1970 Minimoog Model D monophonic analog synthesizer emulator (`packages/modular`) | `./litorch examples/music-audio/minimoog_model_d.scm` |
-| [`vcs3_synthi_aks.scm`](music-audio/vcs3_synthi_aks.scm) | Interactive 1969 EMS VCS3 (Putney) / Synthi AKS pin-matrix synthesizer emulator (`packages/modular`) | `./litorch examples/music-audio/vcs3_synthi_aks.scm` |
-| [`physical_instruments.scm`](music-audio/physical_instruments.scm) | Differentiable physical modeling synthesizer for Woodwinds, Brass, and Strings (`packages/modular`) | `./litorch examples/music-audio/physical_instruments.scm` |
-| [`modular_demo.scm`](music-audio/modular_demo.scm) | Differentiable Eurorack modular synth & PyTorch inverse-synthesis demo (`packages/modular`) | `./litorch examples/music-audio/modular_demo.scm` |
-| [`modular_matrix_gui.scm`](music-audio/modular_matrix_gui.scm) | "MatrixRack" VCS3 / Arturia MatrixBrute bipolar pin-matrix GUI for Eurorack synth (`packages/modular`) | `./litorch examples/music-audio/modular_matrix_gui.scm` |
-| [`eurorack_studio.scm`](music-audio/eurorack_studio.scm) | Interactive Eurorack Studio: mount/remove/reorder ALL 26 `packages/modular` classes with custom faceplates + dynamic CV/Audio matrix (`packages/eurorack_gui`) | `./litorch examples/music-audio/eurorack_studio.scm` |
-| [`neural_synth_demo.scm`](music-audio/neural_synth_demo.scm) | Differentiable neural audio synthesizer (`packages/neural_synth`: Causal À Trous ConvNet + MIDI) | `./litorch examples/music-audio/neural_synth_demo.scm` |
-| [`jazz_composer_demo.scm`](music-audio/jazz_composer_demo.scm) | End-to-end Bebop/Hardbop jazz composer + neural synth (`packages/jazz_composer`) | `./litorch examples/music-audio/jazz_composer_demo.scm` |
-| [`jazz_chords_demo.scm`](music-audio/jazz_chords_demo.scm) | Causal Transformer (`JazzChordPredictor`) trained on 2,614 jazz standards with 12-key augmentation & progression generation (`packages/jazz_chords`) | `./litorch examples/music-audio/jazz_chords_demo.scm --steps 250` |
-
 ## System & Distributed Computing (`examples/system/`)
 
 | File | Description | Command |
@@ -146,3 +83,12 @@ Domain examples live in their respective sibling repositories (install packages 
 | [`os_shell_demo.scm`](system/os_shell_demo.scm) | System, POSIX & Lisp shell utilities showcase (`packages/os`) | `./litorch examples/system/os_shell_demo.scm` |
 | [`remote_demo.scm`](system/remote_demo.scm) | `RemoteLiTorch` binary Tensor RPC & 4-worker data-parallel gradients (`lib/remote.scm`) | `./litorch examples/system/remote_demo.scm` |
 | [`remote_session_demo.scm`](system/remote_session_demo.scm) | Remote GPU training + live local Qt 6 monitor (`packages/remote_session`: local worker, SSH, Slurm, or TCP) | `./litorch examples/system/remote_session_demo.scm` |
+
+## Sibling-Repository Examples
+
+Additional domain examples live in the official sibling repositories (install their packages with `./lipip install <pkg>`):
+
+- **[`ylecun/litorch-math/examples`](https://github.com/ylecun/litorch-math/tree/main/examples)** — `nummath_demo.scm`, `optim_demo.scm`, `optim_gui_demo.scm`, `pde_demo.scm`, `pde_gui_demo.scm`, `symreg_demo.scm`, `nevergrad_demo.scm`, `graph_demo.scm`, `sat_demo.scm`, `combopt_demo.scm`, `faiss_demo.scm`, `gofai_demo.scm`, `proof_world_model_demo.scm`, `llm_generate_demo.scm`, `llm_chatbot_demo.scm`
+- **[`ylecun/litorch-cad/examples`](https://github.com/ylecun/litorch-cad/tree/main/examples)** — `gl3d_demo.scm`, `opencsg_demo.scm`, `cgal_demo.scm`
+- **[`ylecun/litorch-sim/examples`](https://github.com/ylecun/litorch-sim/tree/main/examples)** — `mujoco_demo.scm`, `truck_backer_upper.scm`, `raylib_demo.scm`, `rl_demo.scm`, `rl_gui_demo.scm`, `lunar_lander.scm`, `air_taxi.scm`, `spacewar.scm`
+- **[`ylecun/litorch-music/examples`](https://github.com/ylecun/litorch-music/tree/main/examples)** — `audio_demo.scm`, `music_synth_demo.scm`, `midi_tracker_app.scm`, `poly_analog_synth.scm`, `minimoog_model_d.scm`, `vcs3_synthi_aks.scm`, `physical_instruments.scm`, `modular_demo.scm`, `modular_matrix_gui.scm`, `eurorack_studio.scm`, `neural_synth_demo.scm`, `jazz_composer_demo.scm`, `jazz_chords_demo.scm`

@@ -41,7 +41,6 @@ DEFINE_VAL_CAST(as_cons, Cons, ConsObj)
 DEFINE_VAL_CAST(as_vector, Vector, VectorObj)
 DEFINE_VAL_CAST(as_dict, Dict, DictObj)
 DEFINE_VAL_CAST(as_env, Env, EnvObj)
-DEFINE_VAL_CAST(as_closure, Closure, ClosureObj)
 DEFINE_VAL_CAST(as_macro, Macro, MacroObj)
 DEFINE_VAL_CAST(as_builtin, Builtin, BuiltinObj)
 DEFINE_VAL_CAST(as_tensor, Tensor, TensorObj)
@@ -244,13 +243,71 @@ bool VectorObj::equal_to(const HeapObject* other) const {
     return true;
 }
 
+size_t ValKeyHash::operator()(const Val& v) const noexcept {
+    size_t h_kind = static_cast<size_t>(v.kind()) * 0x9e3779b97f4a7c15ULL;
+    size_t h_val = 0;
+    switch (v.kind()) {
+        case ValKind::Nil:
+        case ValKind::Void:
+            h_val = 0;
+            break;
+        case ValKind::Bool:
+            h_val = v.as_bool() ? 1 : 0;
+            break;
+        case ValKind::Int:
+            h_val = std::hash<int64_t>{}(v.as_int());
+            break;
+        case ValKind::Float: {
+            double d = v.as_float();
+            if (d == 0.0) d = 0.0;  // normalize -0.0
+            h_val = std::hash<double>{}(d);
+            break;
+        }
+        case ValKind::Char:
+            h_val = static_cast<size_t>(static_cast<unsigned char>(v.as_char()));
+            break;
+        case ValKind::String:
+            h_val = std::hash<std::string>{}(v.as_string()->value());
+            break;
+        default:
+            // Interned symbols and other heap objects hash by pointer identity.
+            h_val = std::hash<const void*>{}(v.as_heap());
+            break;
+    }
+    return h_kind ^ (h_val + 0x9e3779b97f4a7c15ULL + (h_kind << 6) + (h_kind >> 2));
+}
+
+bool ValKeyEq::operator()(const Val& a, const Val& b) const noexcept {
+    if (a.kind() != b.kind()) return false;
+    switch (a.kind()) {
+        case ValKind::Nil:
+        case ValKind::Void:
+            return true;
+        case ValKind::Bool:
+            return a.as_bool() == b.as_bool();
+        case ValKind::Int:
+            return a.as_int() == b.as_int();
+        case ValKind::Float: {
+            double da = a.as_float(), db = b.as_float();
+            if (std::isnan(da) && std::isnan(db)) return true;
+            return da == db;
+        }
+        case ValKind::Char:
+            return a.as_char() == b.as_char();
+        case ValKind::String:
+            return a.as_string()->value() == b.as_string()->value();
+        default:
+            return a.as_heap() == b.as_heap();
+    }
+}
+
 std::string DictObj::to_repr() const {
     std::string out = "#dict(";
     bool first = true;
     for (const auto& kv : map_) {
         if (!first) out += " ";
         first = false;
-        out += "(" + kv.first + " . " + kv.second.to_repr() + ")";
+        out += "(" + kv.first.to_repr() + " . " + kv.second.to_repr() + ")";
     }
     out += ")";
     return out;
@@ -729,10 +786,6 @@ static std::string build_sig(const std::string& name,
     return out;
 }
 
-std::string ClosureObj::format_signature(size_t skip_params) const {
-    return build_sig(name_, params_, rest_param_, skip_params);
-}
-
 std::string MacroObj::format_signature() const {
     return build_sig(name_, params_, rest_param_, 0);
 }
@@ -782,7 +835,6 @@ const std::unordered_map<SymbolObj*, std::string>& all_symbol_docs() {
 std::string vm_closure_get_doc(VmClosureObj* cl);
 
 std::string get_object_doc(const Val& v) {
-    if (v.is_closure()) return v.as_closure()->doc();
     if (v.is_vm_closure()) return vm_closure_get_doc(v.as_vm_closure());
     if (v.is_macro()) return v.as_macro()->doc();
     if (v.is_builtin()) return v.as_builtin()->doc();

@@ -129,8 +129,11 @@
                                           "    c.sendall(payload_bytes)\n"
                                           "    resp = b''\n"
                                           "    try:\n"
-                                          "      c.settimeout(1.0)\n"
-                                          "      resp = c.recv(4096)\n"
+                                          "      c.settimeout(0.5)\n"
+                                          "      while True:\n"
+                                          "        chunk = c.recv(4096)\n"
+                                          "        if not chunk: break\n"
+                                          "        resp += chunk\n"
                                           "    except Exception:\n"
                                           "      pass\n"
                                           "    c.close()\n"
@@ -162,6 +165,121 @@
                  (lambda () (hf-download "org/model" "/etc/passwd")))
   (assert-throws "hf-download rejects '..' in filename"
                  (lambda () (hf-download "org/model" "../../secret.bin"))))
+
+;; ==================== 6. Source Locations & Error Stack Traces ====================
+
+;; Caught errors inside Scheme try/catch still receive the exact bare message string
+(let ((caught (try (error "bare-error-msg") (catch e e))))
+  (assert-true "try/catch receives bare error string without trace"
+               (string=? caught "bare-error-msg")))
+
+(define (str-has? hay needle)
+  (let ((hlen (string-length hay)) (nlen (string-length needle)))
+    (let loop ((i 0))
+      (cond ((> (+ i nlen) hlen) #f)
+            ((string=? (substring hay i (+ i nlen)) needle) #t)
+            (else (loop (+ i 1)))))))
+
+;; Uncaught errors in a script report a multi-frame stack trace with file:line
+(when (file-exists? "./litorch")
+  (let* ((tmp-script (%path-join (system-temp-dir) "litorch_stack_trace_test.scm"))
+         (_ (write-file tmp-script
+                        (string-append
+                          "(define (inner-boom x)\n"
+                          "  (error (format \"boom:~a\" x)))\n"
+                          "(define (outer-caller y)\n"
+                          "  (+ 1 (inner-boom (+ y 1))))\n"
+                          "(outer-caller 41)\n")))
+         (res (exec-argv (list "./litorch" tmp-script)))
+         (code (car res))
+         (out  (cadr res)))
+    (remove-path! tmp-script)
+    (assert-true "uncaught script error exits non-zero" (not (= code 0)))
+    (assert-true "uncaught error prints stack trace header"
+                 (str-has? out "Stack trace (most recent call first):"))
+    (assert-true "stack trace includes inner-boom with exact line :2"
+                 (and (str-has? out "inner-boom")
+                      (str-has? out "litorch_stack_trace_test.scm:2")))
+    (assert-true "stack trace includes outer-caller with exact line :4"
+                 (and (str-has? out "outer-caller")
+                      (str-has? out "litorch_stack_trace_test.scm:4")))))
+
+;; ==================== 7. Typed DictObj Keys & RPC Round-Trip ====================
+
+(let ((d (make-dict 'foo 'sym-val "foo" 'str-val 42 'int-val #t 'bool-val)))
+  (assert-true "dict distinguishes 'foo, \"foo\", 42, #t" (= (dict-length d) 4))
+  (assert-true "dict-ref 'foo returns symbol entry" (eq? (dict-ref d 'foo) 'sym-val))
+  (assert-true "dict-ref \"foo\" returns string entry" (eq? (dict-ref d "foo") 'str-val))
+  (assert-true "dict-ref 42 returns integer entry" (eq? (dict-ref d 42) 'int-val))
+  (assert-true "dict-ref #t returns boolean entry" (eq? (dict-ref d #t) 'bool-val))
+  (assert-true "dict-has? rejects string \"42\" when only int 42 is present"
+               (and (dict-has? d 42) (not (dict-has? d "42"))))
+  (assert-true "dot notation prefers symbol key when both symbol and string exist"
+               (eq? d.foo 'sym-val))
+  (dict-delete! d 'foo)
+  (assert-true "dict-delete! 'foo preserves \"foo\""
+               (and (not (dict-has? d 'foo)) (dict-has? d "foo") (= (dict-length d) 3)))
+  (assert-true "dot notation falls back to string key when symbol key is absent"
+               (eq? d.foo 'str-val))
+  (let ((ks (dict-keys d)))
+    (assert-true "dict-keys preserves original key types"
+                 (and (any string? ks) (any integer? ks) (any boolean? ks)))))
+
+;; RemoteLiTorch RPC round-trips typed dict keys cleanly
+(let* ((r (RemoteLiTorch))
+       (d (make-dict 'sym 1 "sym" 2 99 3 #f 4)))
+  (r 'set! 'typed-d d)
+  (let ((rt (r 'eval 'typed-d)))
+    (assert-true "RPC round-trips typed dict length" (= (dict-length rt) 4))
+    (assert-true "RPC preserves symbol vs string vs int vs bool dict keys"
+                 (and (= (dict-ref rt 'sym) 1)
+                      (= (dict-ref rt "sym") 2)
+                      (= (dict-ref rt 99) 3)
+                      (= (dict-ref rt #f) 4))))
+  (r 'close))
+
+;; ==================== 8. Unified Bytecode VM (No Tree-Walking ClosureObj) ====================
+
+;; Internal mutually recursive defines + mutable outer local capture compile to vm-closure
+(define (vm-internal-def-test n)
+  (let ((calls 0))
+    (define (my-even? k)
+      (set! calls (+ calls 1))
+      (if (= k 0) #t (my-odd? (- k 1))))
+    (define (my-odd? k)
+      (set! calls (+ calls 1))
+      (if (= k 0) #f (my-even? (- k 1))))
+    (define res (my-even? n))
+    (list res calls)))
+
+(assert-true "internal mutually recursive defines work in bytecode VM"
+             (equal? (vm-internal-def-test 6) '(#t 7)))
+(assert-true "function with internal defines compiles to vm-closure"
+             (let ((info (object-info vm-internal-def-test)))
+               (and (eq? (dict-ref info 'kind) 'vm-closure)
+                    (> (dict-ref info 'bytecode-len) 0))))
+
+;; Local define-class inside a function captures enclosing locals and compiles to vm-closure
+(define (make-local-adder k)
+  (define-class LocalAdder ()
+    (method (add x) (+ x k)))
+  (LocalAdder))
+
+(assert-true "local define-class captures outer local in bytecode VM"
+             (= ((make-local-adder 30) 'add 12) 42))
+(assert-true "function containing define-class compiles to vm-closure"
+             (eq? (dict-ref (object-info make-local-adder) 'kind) 'vm-closure))
+(assert-true "function containing eval/doc compiles to vm-closure"
+             (let ((f (lambda (x) (list (eval x) (doc '+)))))
+               (and (eq? (dict-ref (object-info f) 'kind) 'vm-closure)
+                    (= (car (f '(+ 1 2))) 3))))
+
+;; Top-level begin with define-macro + immediate macro invocation works sequentially
+(assert-true "top-level begin with define-macro executes sequentially"
+             (= (eval '(begin
+                         (define-macro (%vm-test-double x) `(+ ,x ,x))
+                         (%vm-test-double 21)))
+                42))
 
 (println (format "Hardening tests: ~a passed, ~a failed" pass-count fail-count))
 (unless (= fail-count 0) (error "Hardening tests failed"))

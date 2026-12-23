@@ -933,39 +933,40 @@ void register_builtins(EnvObj* env) {
         Val d = make_dict();
         auto& m = d.as_dict()->map();
         for (size_t i = 0; i < args.size(); i += 2) {
-            m[expect_string_or_sym("make-dict", args[i])] = args[i + 1];
+            m[args[i]] = args[i + 1];
         }
         return d;
     });
     def_builtin(env, "dict-ref", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity_range("dict-ref", args, 2, 3);
         const auto& m = args[0].as_dict()->map();
-        std::string k = expect_string_or_sym("dict-ref", args[1]);
-        auto it = m.find(k);
+        auto it = m.find(args[1]);
         if (it != m.end()) return it->second;
         if (args.size() == 3) return args[2];
-        throw LispError("dict-ref: key not found: " + k);
+        throw LispError("dict-ref: key not found: " + args[1].to_repr());
     });
     def_builtin(env, "dict-set!", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("dict-set!", args, 3);
-        args[0].as_dict()->map()[expect_string_or_sym("dict-set!", args[1])] = args[2];
+        args[0].as_dict()->map()[args[1]] = args[2];
         return Val::make_void();
     });
     def_builtin(env, "dict-has?", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("dict-has?", args, 2);
         const auto& m = args[0].as_dict()->map();
-        return Val::make_bool(m.count(expect_string_or_sym("dict-has?", args[1])) > 0);
+        return Val::make_bool(m.count(args[1]) > 0);
     });
     def_builtin(env, "dict-delete!", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("dict-delete!", args, 2);
-        args[0].as_dict()->map().erase(expect_string_or_sym("dict-delete!", args[1]));
+        args[0].as_dict()->map().erase(args[1]);
         return Val::make_void();
     });
     def_builtin(env, "dict-keys", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("dict-keys", args, 1);
         std::vector<Val> keys;
-        for (const auto& kv : args[0].as_dict()->map()) {
-            keys.push_back(make_string(kv.first));
+        const auto& m = args[0].as_dict()->map();
+        keys.reserve(m.size());
+        for (const auto& kv : m) {
+            keys.push_back(kv.first);
         }
         return vec_to_list(keys);
     });
@@ -1265,18 +1266,28 @@ void register_builtins(EnvObj* env) {
     // ---------------- Reference-Count GC Introspection & Control ----------------
     def_builtin(env, "gc-stats", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("gc-stats", args, 0);
+        // Pre-intern keys before snapshotting stats so the first call doesn't shift live_objects.
+        static SymbolObj* s_total_allocs      = intern_symbol("total-allocs");
+        static SymbolObj* s_total_frees       = intern_symbol("total-frees");
+        static SymbolObj* s_live_objects      = intern_symbol("live-objects");
+        static SymbolObj* s_peak_live         = intern_symbol("peak-live-objects");
+        static SymbolObj* s_cycle_collections = intern_symbol("cycle-collections");
+        static SymbolObj* s_cycles_freed      = intern_symbol("cycles-freed");
+        static SymbolObj* s_purple_count      = intern_symbol("purple-count");
+        static SymbolObj* s_auto_cycle        = intern_symbol("auto-cycle-collect");
+        static SymbolObj* s_cycle_threshold   = intern_symbol("cycle-threshold");
         const GcStats& s = GcRuntime::instance().stats();
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["total-allocs"] = Val::make_int(static_cast<int64_t>(s.total_allocs));
-        m["total-frees"] = Val::make_int(static_cast<int64_t>(s.total_frees));
-        m["live-objects"] = Val::make_int(static_cast<int64_t>(s.live_objects));
-        m["peak-live-objects"] = Val::make_int(static_cast<int64_t>(s.peak_live_objects));
-        m["cycle-collections"] = Val::make_int(static_cast<int64_t>(s.cycle_collections));
-        m["cycles-freed"] = Val::make_int(static_cast<int64_t>(s.cycles_freed));
-        m["purple-count"] = Val::make_int(static_cast<int64_t>(s.purple_count));
-        m["auto-cycle-collect"] = Val::make_bool(s.auto_cycle_collect);
-        m["cycle-threshold"] = Val::make_int(static_cast<int64_t>(s.cycle_threshold));
+        auto* dm = d.as_dict();
+        dm->set(Val::borrow(s_total_allocs),      Val::make_int(static_cast<int64_t>(s.total_allocs)));
+        dm->set(Val::borrow(s_total_frees),       Val::make_int(static_cast<int64_t>(s.total_frees)));
+        dm->set(Val::borrow(s_live_objects),      Val::make_int(static_cast<int64_t>(s.live_objects)));
+        dm->set(Val::borrow(s_peak_live),         Val::make_int(static_cast<int64_t>(s.peak_live_objects)));
+        dm->set(Val::borrow(s_cycle_collections), Val::make_int(static_cast<int64_t>(s.cycle_collections)));
+        dm->set(Val::borrow(s_cycles_freed),      Val::make_int(static_cast<int64_t>(s.cycles_freed)));
+        dm->set(Val::borrow(s_purple_count),      Val::make_int(static_cast<int64_t>(s.purple_count)));
+        dm->set(Val::borrow(s_auto_cycle),        Val::make_bool(s.auto_cycle_collect));
+        dm->set(Val::borrow(s_cycle_threshold),   Val::make_int(static_cast<int64_t>(s.cycle_threshold)));
         return d;
     });
 
@@ -1319,15 +1330,13 @@ void register_builtins(EnvObj* env) {
             set_symbol_doc(sym, text);
             Val bound;
             if (call_env && call_env->lookup(sym, bound)) {
-                if (bound.is_closure()) bound.as_closure()->set_doc(text);
-                else if (bound.is_vm_closure()) bound.as_vm_closure()->set_doc(text);
+                if (bound.is_vm_closure()) bound.as_vm_closure()->set_doc(text);
                 else if (bound.is_macro()) bound.as_macro()->set_doc(text);
                 else if (bound.is_builtin()) bound.as_builtin()->set_doc(text);
                 else if (bound.is_class()) bound.as_class()->set_doc(text);
             }
             return Val::make_void();
         }
-        if (args[0].is_closure()) { args[0].as_closure()->set_doc(text); return Val::make_void(); }
         if (args[0].is_vm_closure()) { args[0].as_vm_closure()->set_doc(text); return Val::make_void(); }
         if (args[0].is_macro()) { args[0].as_macro()->set_doc(text); return Val::make_void(); }
         if (args[0].is_builtin()) { args[0].as_builtin()->set_doc(text); return Val::make_void(); }
@@ -1355,21 +1364,21 @@ void register_builtins(EnvObj* env) {
         check_arity("object-info", args, 1);
         const Val& v = args[0];
         Val d = make_dict();
-        auto& m = d.as_dict()->map();
-        m["type"] = make_string(v.type_name());
-        m["repr"] = make_string(v.to_repr());
+        auto* dm = d.as_dict();
+        dm->set_sym("type", make_string(v.type_name()));
+        dm->set_sym("repr", make_string(v.to_repr()));
 
         switch (v.kind()) {
             case ValKind::VmClosure: {
                 VmClosureObj* cl = v.as_vm_closure();
                 ProtoObj* p = cl->proto();
-                m["kind"] = make_symbol("vm-closure");
-                m["name"] = make_string(p ? p->name : "");
-                m["doc"] = make_string(p ? p->doc : "");
-                m["source-file"] = make_string(p ? p->source_file : "");
-                m["is-method"] = Val::make_bool(p && p->is_method);
-                m["bytecode-len"] = Val::make_int(p ? static_cast<int64_t>(p->code.size()) : 0);
-                m["num-locals"] = Val::make_int(p ? static_cast<int64_t>(p->num_locals) : 0);
+                dm->set_sym("kind", make_symbol("vm-closure"));
+                dm->set_sym("name", make_string(p ? p->name : ""));
+                dm->set_sym("doc", make_string(p ? p->doc : ""));
+                dm->set_sym("source-file", make_string(p ? p->source_file : ""));
+                dm->set_sym("is-method", Val::make_bool(p && p->is_method));
+                dm->set_sym("bytecode-len", Val::make_int(p ? static_cast<int64_t>(p->code.size()) : 0));
+                dm->set_sym("num-locals", Val::make_int(p ? static_cast<int64_t>(p->num_locals) : 0));
                 std::vector<Val> pvals;
                 if (p) {
                     size_t skip = p->is_method ? 2 : 0;
@@ -1377,9 +1386,9 @@ void register_builtins(EnvObj* env) {
                         pvals.push_back(Val::borrow(p->param_names[i]));
                     }
                 }
-                m["params"] = vec_to_list(pvals);
-                m["rest-param"] = (p && p->rest_name) ? Val::borrow(p->rest_name) : Val::make_bool(false);
-                m["body"] = p ? p->source_body : Val::nil();
+                dm->set_sym("params", vec_to_list(pvals));
+                dm->set_sym("rest-param", (p && p->rest_name) ? Val::borrow(p->rest_name) : Val::make_bool(false));
+                dm->set_sym("body", p ? p->source_body : Val::nil());
                 std::vector<Val> uvals;
                 if (p) {
                     size_t nu = std::min(cl->upvalues().size(), p->upvalue_names.size());
@@ -1393,66 +1402,53 @@ void register_builtins(EnvObj* env) {
                         uvals.push_back(make_cons(Val::borrow(sym), std::move(uv)));
                     }
                 }
-                m["upvalues"] = vec_to_list(uvals);
-                break;
-            }
-            case ValKind::Closure: {
-                ClosureObj* cl = v.as_closure();
-                m["kind"] = make_symbol("closure");
-                m["name"] = make_string(cl->name());
-                m["doc"] = make_string(cl->doc());
-                m["source-file"] = make_string(cl->source_file());
-                std::vector<Val> pvals;
-                for (SymbolObj* ps : cl->params()) pvals.push_back(Val::borrow(ps));
-                m["params"] = vec_to_list(pvals);
-                m["rest-param"] = cl->rest_param() ? Val::borrow(cl->rest_param()) : Val::make_bool(false);
-                m["body"] = cl->body();
+                dm->set_sym("upvalues", vec_to_list(uvals));
                 break;
             }
             case ValKind::Macro: {
                 MacroObj* mc = v.as_macro();
-                m["kind"] = make_symbol("macro");
-                m["name"] = make_string(mc->name());
-                m["doc"] = make_string(mc->doc());
-                m["source-file"] = make_string(mc->source_file());
+                dm->set_sym("kind", make_symbol("macro"));
+                dm->set_sym("name", make_string(mc->name()));
+                dm->set_sym("doc", make_string(mc->doc()));
+                dm->set_sym("source-file", make_string(mc->source_file()));
                 std::vector<Val> pvals;
                 for (SymbolObj* ps : mc->params()) pvals.push_back(Val::borrow(ps));
-                m["params"] = vec_to_list(pvals);
-                m["rest-param"] = mc->rest_param() ? Val::borrow(mc->rest_param()) : Val::make_bool(false);
-                m["body"] = mc->body();
+                dm->set_sym("params", vec_to_list(pvals));
+                dm->set_sym("rest-param", mc->rest_param() ? Val::borrow(mc->rest_param()) : Val::make_bool(false));
+                dm->set_sym("body", mc->body());
                 break;
             }
             case ValKind::Builtin: {
                 BuiltinObj* b = v.as_builtin();
-                m["kind"] = make_symbol("builtin");
-                m["name"] = make_string(b->name());
-                m["doc"] = make_string(b->doc());
+                dm->set_sym("kind", make_symbol("builtin"));
+                dm->set_sym("name", make_string(b->name()));
+                dm->set_sym("doc", make_string(b->doc()));
                 break;
             }
             case ValKind::Class: {
                 ClassObj* cls = v.as_class();
-                m["kind"] = make_symbol("class");
-                m["name"] = make_string(cls->name());
-                m["parent"] = cls->parent() ? make_string(cls->parent()->name()) : Val::make_bool(false);
-                m["doc"] = make_string(cls->doc());
-                m["source-file"] = make_string(cls->source_file());
+                dm->set_sym("kind", make_symbol("class"));
+                dm->set_sym("name", make_string(cls->name()));
+                dm->set_sym("parent", cls->parent() ? make_string(cls->parent()->name()) : Val::make_bool(false));
+                dm->set_sym("doc", make_string(cls->doc()));
+                dm->set_sym("source-file", make_string(cls->source_file()));
 
                 // Own fields with original default expression AST (if any)
                 std::vector<Val> fvals;
                 for (const auto& fs : cls->own_fields()) {
-                    if (fs.default_thunk.is_closure() && fs.default_thunk.as_closure()->body().is_cons()) {
-                        Val def_expr = fs.default_thunk.as_closure()->body().as_cons()->car();
+                    if (fs.default_thunk.is_vm_closure() && fs.default_thunk.as_vm_closure()->proto()->source_body.is_cons()) {
+                        Val def_expr = fs.default_thunk.as_vm_closure()->proto()->source_body.as_cons()->car();
                         fvals.push_back(vec_to_list({Val::borrow(fs.name), Val::make_bool(true), def_expr}));
                     } else {
                         fvals.push_back(vec_to_list({Val::borrow(fs.name), Val::make_bool(false), Val::nil()}));
                     }
                 }
-                m["own-fields"] = vec_to_list(fvals);
+                dm->set_sym("own-fields", vec_to_list(fvals));
 
                 // Inherited field names
                 std::vector<Val> all_f;
                 for (const auto& fs : cls->all_fields()) all_f.push_back(Val::borrow(fs.name));
-                m["all-fields"] = vec_to_list(all_f);
+                dm->set_sym("all-fields", vec_to_list(all_f));
 
                 // Own methods sorted alphabetically (with init first if present)
                 std::vector<std::pair<std::string, std::pair<SymbolObj*, Val>>> mlist;
@@ -1468,7 +1464,7 @@ void register_builtins(EnvObj* env) {
                 for (const auto& it : mlist) {
                     mvals.push_back(make_cons(Val::borrow(it.second.first), it.second.second));
                 }
-                m["own-methods"] = vec_to_list(mvals);
+                dm->set_sym("own-methods", vec_to_list(mvals));
 
                 // Inherited method names (excluding own)
                 std::vector<std::string> inh;
@@ -1478,15 +1474,15 @@ void register_builtins(EnvObj* env) {
                 std::sort(inh.begin(), inh.end());
                 std::vector<Val> inh_vals;
                 for (const auto& s : inh) inh_vals.push_back(make_symbol(s));
-                m["inherited-methods"] = vec_to_list(inh_vals);
+                dm->set_sym("inherited-methods", vec_to_list(inh_vals));
                 break;
             }
             case ValKind::Instance: {
                 InstanceObj* inst = v.as_instance();
                 ClassObj* cls = inst->cls();
-                m["kind"] = make_symbol("instance");
-                m["class-name"] = make_string(cls ? cls->name() : "");
-                m["parent"] = (cls && cls->parent()) ? make_string(cls->parent()->name()) : Val::make_bool(false);
+                dm->set_sym("kind", make_symbol("instance"));
+                dm->set_sym("class-name", make_string(cls ? cls->name() : ""));
+                dm->set_sym("parent", (cls && cls->parent()) ? make_string(cls->parent()->name()) : Val::make_bool(false));
                 std::vector<Val> fvals;
                 if (cls) {
                     for (const auto& fs : cls->all_fields()) {
@@ -1495,29 +1491,29 @@ void register_builtins(EnvObj* env) {
                         }
                     }
                 }
-                m["fields"] = vec_to_list(fvals);
+                dm->set_sym("fields", vec_to_list(fvals));
                 break;
             }
             case ValKind::Tensor:
-                m["kind"] = make_symbol("tensor");
+                dm->set_sym("kind", make_symbol("tensor"));
                 break;
             case ValKind::Optimizer:
-                m["kind"] = make_symbol("optimizer");
+                dm->set_sym("kind", make_symbol("optimizer"));
                 break;
             case ValKind::Pointer:
-                m["kind"] = make_symbol("pointer");
+                dm->set_sym("kind", make_symbol("pointer"));
                 break;
             case ValKind::FFILib:
-                m["kind"] = make_symbol("ffi-lib");
+                dm->set_sym("kind", make_symbol("ffi-lib"));
                 break;
             case ValKind::FFIFunc:
-                m["kind"] = make_symbol("ffi-func");
+                dm->set_sym("kind", make_symbol("ffi-func"));
                 break;
             case ValKind::FFICallback:
-                m["kind"] = make_symbol("ffi-callback");
+                dm->set_sym("kind", make_symbol("ffi-callback"));
                 break;
             default:
-                m["kind"] = make_symbol(v.type_name());
+                dm->set_sym("kind", make_symbol(v.type_name()));
                 break;
         }
         return d;
@@ -1678,17 +1674,24 @@ void register_builtins(EnvObj* env) {
         std::vector<std::pair<std::string, std::string>> env_overrides;
         if (args.size() == 2 && args[1].is_dict()) {
             const auto& m = args[1].as_dict()->map();
-            if (auto it = m.find("stdin"); it != m.end() && it->second.is_string()) {
-                stdin_data = it->second.as_string()->value();
+            auto find_opt = [&](const char* name) -> const Val* {
+                if (auto it = m.find(make_symbol(name)); it != m.end()) return &it->second;
+                if (auto it = m.find(make_string(name)); it != m.end()) return &it->second;
+                return nullptr;
+            };
+            if (const Val* v = find_opt("stdin"); v && v->is_string()) {
+                stdin_data = v->as_string()->value();
                 has_stdin = true;
             }
-            if (auto it = m.find("cwd"); it != m.end() && it->second.is_string()) {
-                cwd_str = it->second.as_string()->value();
+            if (const Val* v = find_opt("cwd"); v && v->is_string()) {
+                cwd_str = v->as_string()->value();
             }
-            if (auto it = m.find("env"); it != m.end() && it->second.is_dict()) {
-                for (const auto& kv : it->second.as_dict()->map()) {
+            if (const Val* v = find_opt("env"); v && v->is_dict()) {
+                for (const auto& kv : v->as_dict()->map()) {
+                    std::string kstr = kv.first.is_string() ? kv.first.as_string()->value()
+                                     : (kv.first.is_symbol() ? kv.first.as_symbol()->name() : kv.first.to_display());
                     env_overrides.emplace_back(
-                        kv.first,
+                        std::move(kstr),
                         kv.second.is_string() ? kv.second.as_string()->value() : kv.second.to_display());
                 }
             }

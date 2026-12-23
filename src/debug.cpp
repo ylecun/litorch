@@ -434,7 +434,11 @@ void print_backtrace(const std::vector<VmFrameSummary>& bt, size_t selected_rev_
         std::string fname = f.name.empty() ? "<lambda>" : f.name;
         std::cout << mark << " #" << rev << "  " << fname;
         if (!f.source_file.empty()) {
-            std::cout << "  [" << f.source_file << "]";
+            std::cout << "  [" << f.source_file;
+            if (f.line > 0) std::cout << ":" << f.line;
+            std::cout << "]";
+        } else if (f.line > 0) {
+            std::cout << "  [line " << f.line << "]";
         }
         std::cout << "  (pc=" << f.pc << ")\n";
     }
@@ -512,7 +516,11 @@ Val enter_break_repl(const std::string& reason, EnvObj* fallback_env, bool captu
             const auto& top = bt.back();
             std::cout << " in " << (top.name.empty() ? "<lambda>" : top.name);
             if (!top.source_file.empty()) {
-                std::cout << " (" << top.source_file << ")";
+                std::cout << " (" << top.source_file;
+                if (top.line > 0) std::cout << ":" << top.line;
+                std::cout << ")";
+            } else if (top.line > 0) {
+                std::cout << " (line " << top.line << ")";
             }
         }
     }
@@ -660,6 +668,8 @@ Val enter_break_repl(const std::string& reason, EnvObj* fallback_env, bool captu
             return sig.value;
         } catch (const BreakAbortError&) {
             throw;
+        } catch (const LispError& e) {
+            std::cerr << "Error: " << e.format_with_trace() << "\n" << std::flush;
         } catch (const std::exception& e) {
             std::cerr << "Error: " << e.what() << "\n" << std::flush;
         }
@@ -733,6 +743,8 @@ void run_top_repl(Interpreter& interp) {
             }
         } catch (const BreakAbortError& e) {
             std::cerr << e.what() << ".\n";
+        } catch (const LispError& e) {
+            std::cerr << "Error: " << e.format_with_trace() << "\n";
         } catch (const std::exception& e) {
             std::cerr << "Error: " << e.what() << "\n";
         }
