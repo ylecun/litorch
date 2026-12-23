@@ -107,10 +107,22 @@ else
   endif
 
   # Never pass -I/usr/include or -isystem /usr/include to GCC (breaks #include_next in <cstdlib>).
+  # When SYS_PREFIX points to a Conda/custom prefix, prepend $(CXX)'s own libstdc++ search/rpath
+  # directory so ld and ld.so never pick an older Conda libstdc++.so.6 over system GCC's runtime.
   ifeq ($(filter /usr /usr/local,$(SYS_PREFIX_ABS)),)
+    CXX_STDLIB_SO    := $(shell $(CXX) -print-file-name=libstdc++.so 2>/dev/null)
+    CXX_STDLIB_DIR   := $(if $(wildcard $(CXX_STDLIB_SO)),$(patsubst %/,%,$(dir $(CXX_STDLIB_SO))),)
+    CXX_STDLIB_RT    := $(if $(wildcard $(CXX_STDLIB_SO)),$(patsubst %/,%,$(dir $(realpath $(CXX_STDLIB_SO)))),)
+    CXX_STDLIB_FLAGS :=
+    ifneq ($(CXX_STDLIB_DIR),)
+      CXX_STDLIB_FLAGS += -L$(CXX_STDLIB_DIR)
+    endif
+    ifneq ($(CXX_STDLIB_RT),)
+      CXX_STDLIB_FLAGS += -L$(CXX_STDLIB_RT) -Wl,-rpath,$(CXX_STDLIB_RT)
+    endif
     SYS_INC_FLAG := -isystem $(SYS_PREFIX_ABS)/include
     SYS_CORE_INC_FLAG := -I$(SYS_PREFIX_ABS)/include
-    SYS_LIB_FLAGS := -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
+    SYS_LIB_FLAGS := $(CXX_STDLIB_FLAGS) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
   else
     SYS_INC_FLAG :=
     SYS_CORE_INC_FLAG :=
