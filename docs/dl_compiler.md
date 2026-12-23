@@ -146,12 +146,45 @@ True compile-time **Source-to-Source Automatic Differentiation** (like Enzyme / 
 
 ---
 
+## 4. Multi-Backend GPU Fused Kernel Codegen (CUDA, Metal/MPS, Intel XPU/SYCL)
+
+`packages/sym`, `packages/dl_opt`, and `packages/ad_compile` compile fused kernels directly to native GPU machine code on **NVIDIA CUDA (`nvcc`)**, **Apple Silicon Metal/MPS (`clang++ -ObjC++ -framework Metal`)**, and **Intel Arc XPU (`icpx -fsycl`)** — while keeping a clean CPU OpenMP + on-device LibTorch fallback when no GPU toolchain is present:
+
+- **Two-file ABI separation**: Pure GPU kernel code (`.cu`, `.mm`/MSL, or SYCL `.cpp`) compiles cleanly without `<torch/torch.h>` template bloat and links as a cached `.o` into the host LibTorch `.so` wrapper.
+- **Zero-copy strided broadcasting & mixed precision**: Up to 8D broadcasts pass a small `LtBroadcastDesc` struct by value (zero extra allocations or `.contiguous()` copies), computing in FP32 for `float32`/`float16`/`bfloat16` and FP64 for `float64` on PyTorch's active stream (`getCurrentCUDAStream` / `getCurrentMPSStream` / `getCurrentXPUStream`).
+- **Single-launch fused analytical backward**: `sym->native-autograd` and `define-optimized` emit a single fused GPU backward kernel computing all required input gradients simultaneously.
+- **Zero-tape GPU batched VJP**: `define-native-vjp-batch` runs reverse-mode AD (including `let*` SSA and `if` branches) entirely in GPU registers without copying tensors back to CPU.
+
+```scheme
+(gpu-codegen-backends)          ;; => '(cuda) / '(mps) / '(xpu) / '()
+(gpu-codegen-active-backend)    ;; controlled by *gpu-codegen* ('auto | 'cuda | 'mps | 'xpu | 'off)
+
+;; Inspect generated GPU kernel source on ANY machine (even CPU-only!):
+(import "sym")
+(display (sym->cuda-source  'my-swish '(* x (sigmoid (+ x y))) '(x y)))
+(display (sym->metal-source 'my-swish '(* x (sigmoid (+ x y))) '(x y)))
+(display (sym->sycl-source  'my-swish '(* x (sigmoid (+ x y))) '(x y)))
+
+(import "dl_opt")
+(dl-gpu-source '(+ (* 2.0 (nn-sigmoid (+ x y))) (tanh x)) 'cuda)
+
+(import "ad_compile")
+(display (ad-vjp-batch->cuda-source 'rosen '(x y)
+           '(let* ((a (- 1.0 x)) (b (- y (* x x)))) (+ (* a a) (* 100.0 (* b b))))))
+
+;; After compiling with an active GPU backend, inspect the compiled GPU code directly:
+(gpu-source my-fused-fn)
+```
+
+---
+
 ## Automated Tests
 
 ```bash
-./litorch tests/test_dl_opt.scm         # 15 tests: rewrites, DP matmul, CSE, fused C++17 autograd, Conv+BN folding
-./litorch tests/test_shape_verify.scm   # 15 tests: Z3 CNN/Residual/Attention proofs, counterexamples, LeNet shape solver
-./litorch tests/test_ad_compile.scm     # 17 tests: Scheme VJP AST, C++17 VJP/JVP vs PyTorch float64, `if` Huber, OpenMP batch
+./litorch tests/test_dl_opt.scm         # rewrites, DP matmul, CSE, fused C++17/GPU autograd, Conv+BN folding
+./litorch tests/test_shape_verify.scm   # Z3 CNN/Residual/Attention proofs, counterexamples, LeNet shape solver
+./litorch tests/test_ad_compile.scm     # Scheme VJP AST, C++17 VJP/JVP vs PyTorch float64, `if` Huber, OpenMP/GPU batch
+./litorch tests/test_gpu_codegen.scm    # CUDA/Metal/SYCL codegen + g++ stub compilation & numerical verification vs PyTorch
 ```
 
 <!-- doc-nav -->

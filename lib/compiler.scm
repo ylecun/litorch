@@ -38,6 +38,10 @@
 (define *native-cache-dir* (%litorch-default-native-cache))
 (define *native-sources* (make-dict))
 (define *native-verbose* #f)
+(define *gpu-codegen* 'auto
+  "Target GPU kernel codegen mode for fused kernels: `'auto` (default), `'cuda`, `'mps`, `'xpu`, or `'off`.")
+(define *gpu-sources* (make-dict)
+  "Generated GPU kernel sources (CUDA / Metal MSL / SYCL) keyed by function symbol.")
 
 ;; ==================== Identifier & Type Helpers ====================
 
@@ -444,9 +448,182 @@
             ((file-exists? (car xs)) (car xs))
             (else (loop (cdr xs)))))))
 
+;; ==================== GPU Kernel Toolchain Discovery & Compilation ====================
+
+(define (%compiler-split-char s ch)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (st 0) (acc '()))
+      (cond ((>= i n)
+             (reverse (if (< st i) (cons (substring s st i) acc) acc)))
+            ((eq? (string-ref s i) ch)
+             (loop (+ i 1) (+ i 1) (if (< st i) (cons (substring s st i) acc) acc)))
+            (else (loop (+ i 1) st acc))))))
+
+(define (%compiler-find-exe name . extra-dirs)
+  (let* ((plat (try (os-platform) (catch _ 'linux)))
+         (win? (eq? plat 'windows))
+         (sep  (if win? #\; #\:))
+         (dirs (append (%compiler-split-char (or (getenv "PATH") "") sep) extra-dirs)))
+    (let loop ((ds dirs))
+      (if (null? ds)
+          #f
+          (let* ((d (car ds))
+                 (p (and (string? d) (> (string-length d) 0) (%path-join d name)))
+                 (p-exe (and p win? (string-append p ".exe"))))
+            (cond ((and p (regular-file? p)) p)
+                  ((and p-exe (regular-file? p-exe)) p-exe)
+                  (else (loop (cdr ds)))))))))
+
+(define (%gpu-find-nvcc)
+  (let ((cuda-home (or (getenv "CUDA_HOME") (getenv "CUDA_PATH") "")))
+    (%compiler-find-exe "nvcc"
+                        (if (> (string-length cuda-home) 0) (%path-join cuda-home "bin") "")
+                        "/usr/local/cuda/bin"
+                        "/opt/cuda/bin")))
+
+(define (%gpu-find-icpx)
+  (%compiler-find-exe "icpx"
+                      "/opt/intel/oneapi/compiler/latest/bin"
+                      "/opt/intel/oneapi/compiler/latest/linux/bin"))
+
+(define (%gpu-cuda-ready?)
+  (let* ((nvcc   (%gpu-find-nvcc))
+         (tp     (try (torch-prefix) (catch _ "")))
+         (has-hdr (and (> (string-length tp) 0)
+                       (regular-file? (%path-join tp "include/c10/cuda/CUDAStream.h")))))
+    (and nvcc has-hdr
+         (try (begin (torch-load!) (torch-cuda-available?)) (catch _ #f)))))
+
+(define (%gpu-mps-ready?)
+  (let* ((plat (try (os-platform) (catch _ 'linux)))
+         (tp   (try (torch-prefix) (catch _ "")))
+         (has-hdr (and (> (string-length tp) 0)
+                       (regular-file? (%path-join tp "include/ATen/mps/MPSStream.h")))))
+    (and (eq? plat 'macos) has-hdr
+         (try (begin (torch-load!) (torch-mps-available?)) (catch _ #f)))))
+
+(define (%gpu-xpu-ready?)
+  (let* ((icpx (%gpu-find-icpx))
+         (tp   (try (torch-prefix) (catch _ "")))
+         (has-hdr (and (> (string-length tp) 0)
+                       (regular-file? (%path-join tp "include/c10/xpu/XPUStream.h")))))
+    (and icpx has-hdr
+         (try (begin (torch-load!) (torch-xpu-available?)) (catch _ #f)))))
+
+(define (gpu-codegen-backends)
+  "Return the list of available native GPU JIT backends on this machine (subset of `'(cuda mps xpu)`)."
+  (let ((acc '()))
+    (when (%gpu-cuda-ready?) (set! acc (cons 'cuda acc)))
+    (when (%gpu-mps-ready?)  (set! acc (cons 'mps acc)))
+    (when (%gpu-xpu-ready?)  (set! acc (cons 'xpu acc)))
+    (reverse acc)))
+
+(define (gpu-codegen-active-backend)
+  "Return the active GPU codegen backend symbol (`'cuda`, `'mps`, `'xpu`, or `#f`) based on `*gpu-codegen*`."
+  (cond
+    ((or (eq? *gpu-codegen* 'off) (not *gpu-codegen*)) #f)
+    ((eq? *gpu-codegen* 'auto)
+     (let ((bs (gpu-codegen-backends)))
+       (if (null? bs) #f (car bs))))
+    ((memq *gpu-codegen* (gpu-codegen-backends)) *gpu-codegen*)
+    (else #f)))
+
+(define (%gpu-cuda-arch-flags)
+  (let ((env-arch (getenv "LITORCH_CUDA_ARCH")))
+    (if (and env-arch (> (string-length env-arch) 0))
+        (list (string-append "-arch=" env-arch))
+        (let ((r (try (exec-argv (list "nvidia-smi" "--query-gpu=compute_cap" "--format=csv,noheader"))
+                      (catch _ (list 1 "")))))
+          (if (and (= (car r) 0) (> (string-length (cadr r)) 0))
+              (let* ((raw (cadr r))
+                     (line (car (%compiler-split-char raw #\newline)))
+                     (parts (%compiler-split-char line #\.)))
+                (if (>= (length parts) 2)
+                    (list (format "-arch=sm_~a~a" (car parts) (cadr parts)))
+                    (list "-arch=native")))
+              (list "-arch=native"))))))
+
+(define (%compile-cuda-obj cu-src)
+  "Compile pure CUDA C++ `.cu` kernel source into a cached relocatable `.o` via `nvcc` (shell-free).
+Returns `(list obj-path extra-link-flags)`."
+  (let* ((nvcc    (or (%gpu-find-nvcc) (error "gpu-codegen: nvcc not found on PATH or CUDA_HOME")))
+         (cu-bin  (%path-dirname nvcc))
+         (cu-root (%path-dirname cu-bin))
+         (cu-lib  (let ((l64 (%path-join cu-root "lib64"))
+                        (l   (%path-join cu-root "lib")))
+                    (if (directory? l64) l64 l)))
+         (h       (hash-string cu-src))
+         (cu-path (format "~a/lt_cu_~a.cu" *native-cache-dir* h))
+         (o-path  (format "~a/lt_cu_~a.o"  *native-cache-dir* h)))
+    (mkdir-p *native-cache-dir*)
+    (unless (file-exists? o-path)
+      (write-file cu-path cu-src)
+      (let* ((argv (append (list nvcc "-std=c++17" "-O3" "--use_fast_math" "-Xcompiler" "-fPIC")
+                           (%gpu-cuda-arch-flags)
+                           (list "-c" cu-path "-o" o-path)))
+             (res  (exec-argv argv)))
+        (unless (= (car res) 0)
+          (error (format "gpu-codegen (CUDA): nvcc failed:\n~a\n--- Generated CUDA ---\n~a"
+                         (cadr res) cu-src)))))
+    (list o-path
+          (if (directory? cu-lib)
+              (list (string-append "-L" cu-lib) (string-append "-Wl,-rpath," cu-lib) "-lcudart")
+              (list "-lcudart")))))
+
+(define (%compile-metal-obj mm-src)
+  "Compile an Objective-C++ Apple Metal (MPS) compute dispatcher `.mm` into a cached `.o`.
+Returns `(list obj-path extra-link-flags)`."
+  (let* ((tp      (torch-prefix))
+         (cxx-std (try (torch-cxx-std) (catch _ "c++17")))
+         (src-inc (%path-join *litorch-root* "src"))
+         (hdr-inc (%path-join *litorch-root* "include"))
+         (h       (hash-string mm-src))
+         (mm-path (format "~a/lt_mps_~a.mm" *native-cache-dir* h))
+         (o-path  (format "~a/lt_mps_~a.o"  *native-cache-dir* h)))
+    (mkdir-p *native-cache-dir*)
+    (unless (file-exists? o-path)
+      (write-file mm-path mm-src)
+      (let* ((argv (list "clang++" (string-append "-std=" cxx-std) "-ObjC++" "-fobjc-arc"
+                         "-O3" "-fPIC"
+                         (string-append "-I" src-inc) (string-append "-I" hdr-inc)
+                         "-isystem" (string-append tp "/include")
+                         "-isystem" (string-append tp "/include/torch/csrc/api/include")
+                         "-c" mm-path "-o" o-path))
+             (res  (exec-argv argv)))
+        (unless (= (car res) 0)
+          (error (format "gpu-codegen (Metal/MPS): clang++ failed:\n~a\n--- Generated Metal/ObjC++ ---\n~a"
+                         (cadr res) mm-src)))))
+    (list o-path (list "-framework" "Metal" "-framework" "Foundation"))))
+
+(define (%compile-sycl-obj sycl-src)
+  "Compile an Intel XPU SYCL C++ kernel `.cpp` into a cached `.o` via `icpx -fsycl`.
+Returns `(list obj-path extra-link-flags)`."
+  (let* ((icpx     (or (%gpu-find-icpx) (error "gpu-codegen: icpx not found on PATH or /opt/intel/oneapi")))
+         (h        (hash-string sycl-src))
+         (cpp-path (format "~a/lt_xpu_~a.cpp" *native-cache-dir* h))
+         (o-path   (format "~a/lt_xpu_~a.o"   *native-cache-dir* h)))
+    (mkdir-p *native-cache-dir*)
+    (unless (file-exists? o-path)
+      (write-file cpp-path sycl-src)
+      (let* ((argv (list icpx "-fsycl" "-O3" "-fPIC" "-c" cpp-path "-o" o-path))
+             (res  (exec-argv argv)))
+        (unless (= (car res) 0)
+          (error (format "gpu-codegen (XPU/SYCL): icpx failed:\n~a\n--- Generated SYCL ---\n~a"
+                         (cadr res) sycl-src)))))
+    (list o-path (list "-fsycl"))))
+
+(define (%compile-gpu-obj backend src)
+  (cond
+    ((eq? backend 'cuda) (%compile-cuda-obj src))
+    ((eq? backend 'mps)  (%compile-metal-obj src))
+    ((eq? backend 'xpu)  (%compile-sycl-obj src))
+    (else (error "gpu-codegen: unsupported backend:" backend))))
+
 (define (%native-compile-argv src-inc hdr-inc cpp-path so-path . rest)
   (let* ((omp?        (and (pair? rest) (car rest)))
          (needs-torch (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+         (extra-objs  (if (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))) (caddr rest) '()))
+         (extra-flags (if (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest)) (pair? (cdddr rest))) (cadddr rest) '()))
          (plat        (try (os-platform) (catch _ 'linux)))
          (macos?      (eq? plat 'macos))
          (windows?    (eq? plat 'windows))
@@ -465,34 +642,41 @@
                (list (string-append "/I" tp "/include")
                      (string-append "/I" tp "/include/torch/csrc/api/include"))
                '())
-           (list cpp-path (string-append "/Fe:" so-path) "/link")
+           (cons cpp-path extra-objs)
+           (list (string-append "/Fe:" so-path) "/link")
            (if (> (string-length core-lib) 0) (list core-lib) '())
            (if needs-torch
                (append (list (string-append "/LIBPATH:" tp "/lib")
                              "torch.lib" "torch_cpu.lib" "c10.lib")
                        (if (> (string-length torch-lib) 0) (list torch-lib) '()))
-               '()))))
+               '())
+           extra-flags)))
       (macos?
        (append
          (list "clang++" (string-append "-std=" cxx-std) "-O3" "-fPIC" "-shared"
                "-undefined" "dynamic_lookup"
                (string-append "-I" src-inc) (string-append "-I" hdr-inc) cpp-path)
+         extra-objs
          (if needs-torch
              (list "-isystem" (string-append tp "/include")
                    "-isystem" (string-append tp "/include/torch/csrc/api/include"))
              '())
+         extra-flags
          (list "-o" so-path)))
       (else
-       (let ((abi (try (torch-cxx11-abi) (catch _ 1))))
+       (let* ((abi (try (torch-cxx11-abi) (catch _ 1)))
+              (use-icpx? (and (member "-fsycl" extra-flags) (%gpu-find-icpx))))
          (append
-           (list "g++" (string-append "-std=" cxx-std) "-O3" "-march=native" "-fPIC" "-shared"
+           (list (or use-icpx? "g++") (string-append "-std=" cxx-std) "-O3" "-march=native" "-fPIC" "-shared"
                  (format "-D_GLIBCXX_USE_CXX11_ABI=~a" abi))
            (if omp? (list "-fopenmp") '())
            (list (string-append "-I" src-inc) (string-append "-I" hdr-inc) cpp-path)
+           extra-objs
            (if needs-torch
                (list "-isystem" (string-append tp "/include")
                      "-isystem" (string-append tp "/include/torch/csrc/api/include"))
                '())
+           extra-flags
            (list "-o" so-path)))))))
 
 (define (%native-compile-cmd src-inc hdr-inc cpp-path torch-flags so-path . rest)
@@ -530,9 +714,15 @@
          (format "g++ -std=~a -O3 -march=native -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI=~a ~a -I\"~a\" -I\"~a\" \"~a\" ~a -o \"~a\""
                  cxx-std abi omp-flags src-inc hdr-inc cpp-path torch-flags so-path))))))
 
-(define (%compile-native-module-impl fn-defs)
+(define (%compile-native-module-impl fn-defs . rest)
   ;; fn-defs: list of `(c-include "<hdr>" ...)` directives and `(sig . body-with-optional-doc)`
-  (let* ((extra-inc-lines
+  ;; optional rest: `(gpu-spec)` where gpu-spec is `#f` or `(list backend gpu-src host-decls [display-src])`
+  (let* ((gpu-spec    (and (pair? rest) (car rest)))
+         (gpu-backend (and gpu-spec (car gpu-spec)))
+         (gpu-src     (and gpu-spec (cadr gpu-spec)))
+         (gpu-decls   (if (and gpu-spec (>= (length gpu-spec) 3)) (caddr gpu-spec) ""))
+         (gpu-disp    (if (and gpu-spec (>= (length gpu-spec) 4)) (list-ref gpu-spec 3) gpu-src))
+         (extra-inc-lines
           (let loop ((xs fn-defs) (acc '()))
             (cond
               ((null? xs) (reverse acc))
@@ -547,11 +737,12 @@
                           (list (car sig-info) (cadr sig-info) (caddr sig-info) (car db) (cdr db))))
                       real-defs))
          (fn-names (map car parsed))
-         (needs-torch (any (lambda (p)
-                             (or (eq? (caddr p) 'tensor)
-                                 (any (lambda (pa) (eq? (cdr pa) 'tensor)) (cadr p))
-                                 (%uses-torch? (list-ref p 4))))
-                           parsed))
+         (needs-torch (or (not (not gpu-spec))
+                          (any (lambda (p)
+                                 (or (eq? (caddr p) 'tensor)
+                                     (any (lambda (pa) (eq? (cdr pa) 'tensor)) (cadr p))
+                                     (%uses-torch? (list-ref p 4))))
+                               parsed)))
          (needs-omp   (any (lambda (p) (%uses-omp? (list-ref p 4))) parsed))
          (header (string-append
                    (if needs-torch
@@ -559,6 +750,7 @@
                        "#include \"litorch_ffi_core.hpp\"\n#include <cmath>\n#include <cstdint>\n#include <algorithm>\n")
                    (if needs-omp "#ifdef _OPENMP\n#include <omp.h>\n#endif\n" "")
                    (string-join extra-inc-lines "")
+                   (if (> (string-length gpu-decls) 0) (string-append "\n" gpu-decls "\n") "")
                    "\n"))
          ;; Forward prototypes (supports mutual recursion!)
          (protos
@@ -607,27 +799,35 @@
             "\nextern \"C\" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {\n"
             (string-join regs "\n")
             "\n}\n"))
-         (h (hash-string cpp-src))
+         (hash-input (if gpu-spec
+                         (string-append cpp-src "\n/*GPU:" (symbol->string gpu-backend) "*/\n" gpu-src)
+                         cpp-src))
+         (h (hash-string hash-input))
          (cpp-path (format "~a/lt_nat_~a.cpp" *native-cache-dir* h))
          (so-path  (format "~a/lt_nat_~a~a"   *native-cache-dir* h (%native-shared-ext))))
 
     (mkdir-p *native-cache-dir*)
-    ;; Store generated source for (c-source name)
+    ;; Store generated source for (c-source name) and (gpu-source name)
     (for-each (lambda (p)
-                (dict-set! *native-sources* (car p) cpp-src))
+                (dict-set! *native-sources* (car p) cpp-src)
+                (when gpu-disp
+                  (dict-set! *gpu-sources* (car p) gpu-disp)))
               parsed)
 
-    ;; Compile with C++ compiler directly via argv only on cache miss!
+    ;; Compile with C++ (and optional GPU) compiler directly via argv only on cache miss!
     (unless (file-exists? so-path)
       (write-file cpp-path cpp-src)
-      (let* ((src-inc (%path-join *litorch-root* "src"))
+      (let* ((gpu-compiled (if gpu-spec (%compile-gpu-obj gpu-backend gpu-src) #f))
+             (extra-objs   (if gpu-compiled (list (car gpu-compiled)) '()))
+             (extra-flags  (if gpu-compiled (cadr gpu-compiled) '()))
+             (src-inc (%path-join *litorch-root* "src"))
              (hdr-inc (%path-join *litorch-root* "include"))
-             (argv (%native-compile-argv src-inc hdr-inc cpp-path so-path needs-omp needs-torch))
+             (argv (%native-compile-argv src-inc hdr-inc cpp-path so-path needs-omp needs-torch extra-objs extra-flags))
              (res  (exec-argv argv))
              (code (car res))
              (out  (cadr res)))
         (when *native-verbose*
-          (println "[define-native] compiled:" so-path))
+          (println "[define-native] compiled:" so-path (if gpu-backend (format "(+ ~a GPU kernel)" gpu-backend) "")))
         (unless (= code 0)
           (error (format "define-native: native compilation failed:\n~a\n--- Generated C++ ---\n~a"
                          out cpp-src)))))
@@ -688,8 +888,13 @@
       (else
        (error "define-native-autograd: unsupported scalar parameter type for loading" ptype)))))
 
-(define (%compile-native-autograd-impl sig clauses)
-  (let* ((sig-info (%parse-native-sig sig))
+(define (%compile-native-autograd-impl sig clauses . rest)
+  (let* ((gpu-spec    (and (pair? rest) (car rest)))
+         (gpu-backend (and gpu-spec (car gpu-spec)))
+         (gpu-src     (and gpu-spec (cadr gpu-spec)))
+         (gpu-decls   (if (and gpu-spec (>= (length gpu-spec) 3)) (caddr gpu-spec) ""))
+         (gpu-disp    (if (and gpu-spec (>= (length gpu-spec) 4)) (list-ref gpu-spec 3) gpu-src))
+         (sig-info (%parse-native-sig sig))
          (fname    (car sig-info))
          (params   (cadr sig-info))
          (ret-sym  (caddr sig-info))
@@ -775,7 +980,9 @@
               (string-append
                 "#include \"litorch_ffi.hpp\"\n"
                 "#include <cmath>\n#include <cstdint>\n#include <algorithm>\n"
-                (if needs-omp "#ifdef _OPENMP\n#include <omp.h>\n#endif\n\n" "\n")
+                (if needs-omp "#ifdef _OPENMP\n#include <omp.h>\n#endif\n" "")
+                (if (> (string-length gpu-decls) 0) (string-append "\n" gpu-decls "\n") "")
+                "\n"
                 (format "struct ~a : public torch::autograd::Function<~a> {\n" struct-ident struct-ident)
                 (format "  static torch::autograd::variable_list lt_pack_grads(const torch::Tensor& g) {\n")
                 (format "    static const int64_t kTIdx[] = {~a};\n" (if (null? tensor-indices) "0" tidx-list-str))
@@ -820,23 +1027,31 @@
                 (format "  litorch::ffi::register_fn(env, ~a, ~a);\n"
                         (%c-escape-string (symbol->string fname)) fn-ident)
                 "}\n"))
-             (h        (hash-string cpp-src))
+             (hash-input (if gpu-spec
+                             (string-append cpp-src "\n/*GPU:" (symbol->string gpu-backend) "*/\n" gpu-src)
+                             cpp-src))
+             (h        (hash-string hash-input))
              (cpp-path (format "~a/lt_ag_~a.cpp" *native-cache-dir* h))
              (so-path  (format "~a/lt_ag_~a~a"   *native-cache-dir* h (%native-shared-ext))))
 
         (mkdir-p *native-cache-dir*)
         (dict-set! *native-sources* fname cpp-src)
+        (when gpu-disp
+          (dict-set! *gpu-sources* fname gpu-disp))
 
         (unless (file-exists? so-path)
           (write-file cpp-path cpp-src)
-          (let* ((src-inc (%path-join *litorch-root* "src"))
+          (let* ((gpu-compiled (if gpu-spec (%compile-gpu-obj gpu-backend gpu-src) #f))
+                 (extra-objs   (if gpu-compiled (list (car gpu-compiled)) '()))
+                 (extra-flags  (if gpu-compiled (cadr gpu-compiled) '()))
+                 (src-inc (%path-join *litorch-root* "src"))
                  (hdr-inc (%path-join *litorch-root* "include"))
-                 (argv (%native-compile-argv src-inc hdr-inc cpp-path so-path needs-omp #t))
+                 (argv (%native-compile-argv src-inc hdr-inc cpp-path so-path needs-omp #t extra-objs extra-flags))
                  (res  (exec-argv argv))
                  (code (car res))
                  (out  (cadr res)))
             (when *native-verbose*
-              (println "[define-native-autograd] compiled:" so-path))
+              (println "[define-native-autograd] compiled:" so-path (if gpu-backend (format "(+ ~a GPU kernel)" gpu-backend) "")))
             (unless (= code 0)
               (error (format "define-native-autograd: native compilation failed:\n~a\n--- Generated C++ ---\n~a"
                              out cpp-src)))))
@@ -885,3 +1100,14 @@ Each entry has the form: ((name (arg1 type1) ... -> ret-type) [\"docstring\"] bo
 (define (c-source-string name)
   "Return the generated C++17 source code string for symbol name (or #f)."
   (dict-ref *native-sources* name #f))
+
+(define-macro (gpu-source name)
+  "Print the generated GPU kernel source code (CUDA / Metal / SYCL) for a compiled function."
+  `(let ((src (dict-ref *gpu-sources* ',name #f)))
+     (if src
+         (display src)
+         (println (format "No generated GPU kernel source recorded for '~a'." ',name)))))
+
+(define (gpu-source-string name)
+  "Return the generated GPU kernel source code string for symbol name (or #f)."
+  (dict-ref *gpu-sources* name #f))

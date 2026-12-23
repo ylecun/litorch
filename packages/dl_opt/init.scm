@@ -334,6 +334,41 @@ Optional `[autograd?=#t] [min-depth=2]`. Returns `(list fused-expr compiled-kern
     (let ((out (walk expr)))
       (list out (reverse kernels)))))
 
+(define (dl-gpu-source expr . rest)
+  "Extract all fusible elementwise subgraphs (depth >= 2) from `expr` (after `dl-rewrite` + `dl-cse`)
+and return a list of `(kernel-name . gpu-source-string)` pairs for the requested backend.
+Optional arguments: `[backend='cuda] [autograd?=#t] [min-depth=2]`.
+Supported backends: `'cuda` (NVIDIA CUDA `.cu`), `'mps` / `'metal` (Apple Metal MSL), `'xpu` / `'sycl` (Intel SYCL)."
+  (let* ((backend   (if (>= (length rest) 1) (car rest) 'cuda))
+         (autograd? (if (>= (length rest) 2) (cadr rest) #t))
+         (min-depth (if (>= (length rest) 3) (caddr rest) 2))
+         (e1        (dl-cse (dl-rewrite expr)))
+         (idx       0)
+         (acc       '()))
+    (define (emit-one kname sexp vars)
+      (cond
+        ((eq? backend 'cuda) (sym->cuda-source kname sexp vars autograd?))
+        ((or (eq? backend 'mps) (eq? backend 'metal)) (sym->metal-source kname sexp vars autograd?))
+        ((or (eq? backend 'xpu) (eq? backend 'sycl))  (sym->sycl-source kname sexp vars autograd?))
+        (else (error "dl-gpu-source: unknown backend (expected 'cuda, 'metal/'mps, or 'sycl/'xpu):" backend))))
+    (define (walk e)
+      (cond
+        ((not (pair? e)) #f)
+        ((or (eq? (car e) 'quote) (eq? (car e) 'lambda)) #f)
+        ((>= (%dl-ewise-depth e) min-depth)
+         (let* ((ext   (%dl-extract-ewise e '()))
+                (sexp  (car ext))
+                (vbind (cadr ext))
+                (vars  (map car vbind)))
+           (unless (null? vars)
+             (setq idx (+ idx 1))
+             (let ((kname (string->symbol (format "dl_fused_~a" idx))))
+               (setq acc (cons (cons kname (emit-one kname sexp vars)) acc)))
+             (for-each (lambda (p) (walk (cdr p))) vbind))))
+        (else (for-each walk (cdr e)))))
+    (walk e1)
+    (reverse acc)))
+
 ;; ==================== 5. Full Pipeline & `define-optimized` Macro ====================
 
 (define (dl-optimize expr . rest)
@@ -341,35 +376,49 @@ Optional `[autograd?=#t] [min-depth=2]`. Returns `(list fused-expr compiled-kern
   1. Algebraic & numerical stability rewrites (`dl-rewrite`)
   2. Optimal MatMul chain parenthesization (`dl-opt-matmul`, when `'shapes` dict provided)
   3. Common Subexpression Elimination (`dl-cse`)
-  4. Automatic elementwise subgraph fusion -> C++17 native/autograd kernels (`dl-fuse-kernels`)
-Options: `'shapes dict`, `'fuse? #t|#f`, `'autograd? #t|#f`, `'cse? #t|#f`.
-Returns dict with `'expr`, `'kernels`, `'flops-before`, `'flops-after`."
+  4. Automatic elementwise subgraph fusion -> C++17 + GPU (CUDA/Metal/SYCL) fused kernels (`dl-fuse-kernels`)
+Options: `'shapes dict`, `'fuse? #t|#f`, `'autograd? #t|#f`, `'cse? #t|#f`, `'gpu? 'auto|'cuda|'mps|'xpu|'off|#f`.
+Returns dict with `'expr`, `'kernels`, `'flops-before`, `'flops-after`, `'gpu-backend`."
   (let ((shapes    #f)
         (fuse?     #t)
         (autograd? #t)
-        (cse?      #t))
+        (cse?      #t)
+        (gpu-opt   'inherit))
     (let lp ((xs rest))
       (when (and (pair? xs) (pair? (cdr xs)))
         (cond ((eq? (car xs) 'shapes)    (setq shapes    (cadr xs)))
               ((eq? (car xs) 'fuse?)     (setq fuse?     (cadr xs)))
               ((eq? (car xs) 'autograd?) (setq autograd? (cadr xs)))
-              ((eq? (car xs) 'cse?)      (setq cse?      (cadr xs))))
+              ((eq? (car xs) 'cse?)      (setq cse?      (cadr xs)))
+              ((eq? (car xs) 'gpu?)      (setq gpu-opt   (cadr xs))))
         (lp (cddr xs))))
-    (let* ((fl0  (if shapes (dl-matmul-flops expr shapes) 0))
-           (e1   (dl-rewrite expr))
-           (e2   (if shapes (dl-opt-matmul e1 shapes) e1))
-           (fl1  (if shapes (dl-matmul-flops e2 shapes) 0))
-           (e3   (if cse? (dl-cse e2) e2))
-           (fr   (if fuse? (dl-fuse-kernels e3 autograd?) (list e3 '())))
-           (res  (make-dict)))
-      (dict-set! res 'expr         (car fr))
-      (dict-set! res 'kernels      (cadr fr))
-      (dict-set! res 'flops-before fl0)
-      (dict-set! res 'flops-after  fl1)
-      res)))
+    (let* ((saved-gpu *gpu-codegen*)
+           (_         (unless (eq? gpu-opt 'inherit)
+                        (set! *gpu-codegen* (if (not gpu-opt) 'off gpu-opt))))
+           (active-be (gpu-codegen-active-backend))
+           (result
+            (try
+              (let* ((fl0  (if shapes (dl-matmul-flops expr shapes) 0))
+                     (e1   (dl-rewrite expr))
+                     (e2   (if shapes (dl-opt-matmul e1 shapes) e1))
+                     (fl1  (if shapes (dl-matmul-flops e2 shapes) 0))
+                     (e3   (if cse? (dl-cse e2) e2))
+                     (fr   (if fuse? (dl-fuse-kernels e3 autograd?) (list e3 '())))
+                     (res  (make-dict)))
+                (dict-set! res 'expr         (car fr))
+                (dict-set! res 'kernels      (cadr fr))
+                (dict-set! res 'flops-before fl0)
+                (dict-set! res 'flops-after  fl1)
+                (dict-set! res 'gpu-backend  active-be)
+                res)
+              (catch err
+                (set! *gpu-codegen* saved-gpu)
+                (error err)))))
+      (set! *gpu-codegen* saved-gpu)
+      result)))
 
 (define-macro (define-optimized sig body . opts)
-  "Define a function whose body is automatically optimized by `dl-optimize` (rewrites + CSE + fused C++17 kernels!).
+  "Define a function whose body is automatically optimized by `dl-optimize` (rewrites + CSE + fused C++17/GPU kernels!).
 Usage: `(define-optimized (my-block x y) (+ (* 2.0 (nn-sigmoid (+ x y))) (tanh x)))`."
   (let* ((fname (car sig))
          (args  (cdr sig))

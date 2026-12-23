@@ -452,7 +452,19 @@ Example:
 (set-doc! '*native-cache-dir*
   "Directory where `define-native` stores content-hashed generated `.cpp` and compiled `.so` artifacts (default: \"build/native_cache\").")
 (set-doc! '*native-verbose*
-  "When `#t`, `define-native` prints a notice whenever a cache miss triggers `g++` compilation (default: `#f`).")
+  "When `#t`, `define-native` prints a notice whenever a cache miss triggers native/GPU compilation (default: `#f`).")
+(set-doc! '*gpu-codegen*
+  "Controls automatic GPU fused kernel compilation in `sym`, `dl_opt`, and `ad_compile`.
+Values: `'auto` (default — use CUDA, Metal/MPS, or Intel XPU/SYCL when both device and toolchain are available),
+`'cuda`, `'mps`, `'xpu`, or `'off` / `#f` (disable GPU kernel compilation).")
+(set-doc! 'gpu-codegen-backends
+  "(gpu-codegen-backends) — Return list of available native GPU JIT backends on this host (subset of `'(cuda mps xpu)`).")
+(set-doc! 'gpu-codegen-active-backend
+  "(gpu-codegen-active-backend) — Return the currently active GPU codegen backend (`'cuda`, `'mps`, `'xpu`, or `#f`) based on `*gpu-codegen*`.")
+(set-doc! 'gpu-source
+  "(gpu-source fn-name) — Print the generated GPU kernel source (CUDA `.cu`, Metal MSL, or Intel SYCL) for a compiled function.")
+(set-doc! 'gpu-source-string
+  "(gpu-source-string 'fn-name) — Return the generated GPU kernel source string for symbol `fn-name` (or `#f`).")
 (set-doc! 'file-exists? "(file-exists? path) — Return #t if file or directory at path exists, #f otherwise.")
 (set-doc! 'mkdir-p "(mkdir-p path) — Create directory and any missing parent directories; returns #t.")
 (set-doc! 'remove-path! "(remove-path! path) — Recursively remove a file, symlink, or directory; returns #t on success.")

@@ -612,11 +612,446 @@ native function `(name p1 p2 ... -> tensor)` returning 1D float64 tensor `[val, 
     (eval `(define-native ,sig (c-inline ,cbody)))
     (eval name)))
 
+;; ==================== 4b. Multi-Backend GPU Batched VJP Codegen (CUDA / Metal / SYCL) ====================
+
+(define (%ad-gpu-ident s)
+  (%c-ident s))
+
+(define (%ad-expr->gpu expr sym->c comp-type)
+  (cond
+    ((number? expr) (format "~a(~a)" comp-type (exact->inexact expr)))
+    ((symbol? expr) (sym->c expr))
+    ((pair? expr)
+     (let ((op (car expr)) (args (cdr expr)))
+       (cond
+         ((and (eq? op '+) (= (length args) 2))
+          (format "((~a) + (~a))" (%ad-expr->gpu (car args) sym->c comp-type) (%ad-expr->gpu (cadr args) sym->c comp-type)))
+         ((and (eq? op '-) (= (length args) 1))
+          (format "(-(~a))" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((and (eq? op '-) (= (length args) 2))
+          (format "((~a) - (~a))" (%ad-expr->gpu (car args) sym->c comp-type) (%ad-expr->gpu (cadr args) sym->c comp-type)))
+         ((and (eq? op '*) (= (length args) 2))
+          (format "((~a) * (~a))" (%ad-expr->gpu (car args) sym->c comp-type) (%ad-expr->gpu (cadr args) sym->c comp-type)))
+         ((and (eq? op '/) (= (length args) 2))
+          (format "((~a) / (~a))" (%ad-expr->gpu (car args) sym->c comp-type) (%ad-expr->gpu (cadr args) sym->c comp-type)))
+         ((and (eq? op 'expt) (= (length args) 2))
+          (if (equal? (cadr args) 2)
+              (format "lt_sq(~a)" (%ad-expr->gpu (car args) sym->c comp-type))
+              (format "lt_pow(~a, ~a)" (%ad-expr->gpu (car args) sym->c comp-type) (%ad-expr->gpu (cadr args) sym->c comp-type))))
+         ((eq? op 'exp)      (format "lt_exp(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'log)      (format "lt_log(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'sqrt)     (format "lt_sqrt(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'sin)      (format "lt_sin(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'cos)      (format "lt_cos(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'tan)      (format "lt_tan(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'sinh)     (format "lt_sinh(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'cosh)     (format "lt_cosh(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'tanh)     (format "lt_tanh(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'sigmoid)  (format "lt_sigmoid(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'softplus) (format "lt_softplus(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'silu)     (format "lt_silu(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'relu)     (format "lt_relu(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((eq? op 'abs)      (format "lt_abs(~a)" (%ad-expr->gpu (car args) sym->c comp-type)))
+         ((and (eq? op 'max) (= (length args) 2))
+          (format "lt_fmax(~a, ~a)" (%ad-expr->gpu (car args) sym->c comp-type) (%ad-expr->gpu (cadr args) sym->c comp-type)))
+         ((and (eq? op 'min) (= (length args) 2))
+          (format "lt_fmin(~a, ~a)" (%ad-expr->gpu (car args) sym->c comp-type) (%ad-expr->gpu (cadr args) sym->c comp-type)))
+         ((and (eq? op 'if) (= (length args) 3))
+          (format "((~a) ? (~a) : (~a))"
+                  (%ad-expr->gpu (car args) sym->c comp-type)
+                  (%ad-expr->gpu (cadr args) sym->c comp-type)
+                  (%ad-expr->gpu (caddr args) sym->c comp-type)))
+         ((memq op '(< <= > >= =))
+          (let ((cop (if (eq? op '=) "==" (symbol->string op))))
+            (format "((~a) ~a (~a))" (%ad-expr->gpu (car args) sym->c comp-type) cop (%ad-expr->gpu (cadr args) sym->c comp-type))))
+         (else (error "ad-compile: unsupported GPU op:" op)))))
+    (else (format "~a" expr))))
+
+(define (%ad-emit-vjp-gpu-core params body param-c-map indent comp-type)
+  "Emit register-only GPU forward + reverse AD statements parameterized by scalar type `comp-type`.
+Returns `(list gpu-code result-expr grad-var-names)`."
+  (let* ((anf      (ad-anf body))
+         (ssa      (car anf))
+         (res-atom (cadr anf))
+         (ssa-vars (%ad-ssa-all-vars ssa))
+         (all-vars (append params ssa-vars)))
+
+    (define (sym->c s)
+      (let ((p (assq s param-c-map)))
+        (if p (cdr p) (%ad-c-sym s))))
+
+    (define (adj->c s)
+      (string-append "adj_" (%ad-c-sym s)))
+
+    (define (collect-conds stmts)
+      (apply append
+        (map (lambda (st)
+               (if (and (pair? (cdr st)) (eq? (cadr st) 'if-branch))
+                   (cons (list-ref st 2)
+                         (append (collect-conds (list-ref st 6))
+                                 (collect-conds (list-ref st 8))))
+                   '()))
+             stmts)))
+
+    (define (emit-fwd stmts ind)
+      (string-join
+        (map (lambda (st)
+               (if (and (pair? (cdr st)) (eq? (cadr st) 'if-branch))
+                   (let ((lhs   (car st))
+                         (cvar  (list-ref st 2))
+                         (cmp   (list-ref st 3))
+                         (ca    (list-ref st 4))
+                         (cb    (list-ref st 5))
+                         (t-ssa (list-ref st 6))
+                         (t-res (list-ref st 7))
+                         (e-ssa (list-ref st 8))
+                         (e-res (list-ref st 9)))
+                     (string-append
+                       (format "~a~a = ~a;\n" ind (%ad-c-sym cvar) (%ad-expr->gpu (list cmp ca cb) sym->c comp-type))
+                       (format "~aif (~a) {\n" ind (%ad-c-sym cvar))
+                       (emit-fwd t-ssa (string-append ind "  ")) "\n"
+                       (format "~a  ~a = ~a;\n" ind (sym->c lhs) (%ad-expr->gpu t-res sym->c comp-type))
+                       (format "~a} else {\n" ind)
+                       (emit-fwd e-ssa (string-append ind "  ")) "\n"
+                       (format "~a  ~a = ~a;\n" ind (sym->c lhs) (%ad-expr->gpu e-res sym->c comp-type))
+                       (format "~a}" ind)))
+                   (format "~a~a = ~a;" ind (sym->c (car st)) (%ad-expr->gpu (cdr st) sym->c comp-type))))
+             stmts)
+        "\n"))
+
+    (define (emit-bwd stmts ind)
+      (string-join
+        (map (lambda (st)
+               (if (and (pair? (cdr st)) (eq? (cadr st) 'if-branch))
+                   (let ((lhs   (car st))
+                         (cvar  (list-ref st 2))
+                         (t-ssa (list-ref st 6))
+                         (t-res (list-ref st 7))
+                         (e-ssa (list-ref st 8))
+                         (e-res (list-ref st 9)))
+                     (string-append
+                       (format "~aif (~a) {\n" ind (%ad-c-sym cvar))
+                       (if (symbol? t-res)
+                           (format "~a  ~a += ~a;\n" ind (adj->c t-res) (adj->c lhs))
+                           "")
+                       (emit-bwd (reverse t-ssa) (string-append ind "  ")) "\n"
+                       (format "~a} else {\n" ind)
+                       (if (symbol? e-res)
+                           (format "~a  ~a += ~a;\n" ind (adj->c e-res) (adj->c lhs))
+                           "")
+                       (emit-bwd (reverse e-ssa) (string-append ind "  ")) "\n"
+                       (format "~a}" ind)))
+                   (let ((updates (%ad-local-vjp (car st) (cdr st) (%ad-adj-sym (car st)))))
+                     (define (sym->c-bwd s)
+                       (if (eq? s (%ad-adj-sym (car st)))
+                           (adj->c (car st))
+                           (sym->c s)))
+                     (string-join
+                       (filter (lambda (line) (> (string-length line) 0))
+                         (map (lambda (u)
+                                (if (symbol? (car u))
+                                    (format "~a~a += ~a;" ind (adj->c (car u)) (%ad-expr->gpu (cdr u) sym->c-bwd comp-type))
+                                    ""))
+                              updates))
+                       "\n"))))
+             stmts)
+        "\n"))
+
+    (let* ((cond-vars (collect-conds ssa))
+           (decl-ssa  (string-join (map (lambda (v) (format "~a~a ~a = ~a(0.0);" indent comp-type (sym->c v) comp-type)) ssa-vars) "\n"))
+           (decl-cnd  (string-join (map (lambda (c) (format "~abool ~a = false;" indent (%ad-c-sym c))) cond-vars) "\n"))
+           (decl-adj  (string-join (map (lambda (v) (format "~a~a ~a = ~a(0.0);" indent comp-type (adj->c v) comp-type)) all-vars) "\n"))
+           (fwd-code  (emit-fwd ssa indent))
+           (seed-code (if (symbol? res-atom)
+                          (format "~a~a = ~a(1.0);" indent (adj->c res-atom) comp-type)
+                          ""))
+           (bwd-code  (emit-bwd (reverse ssa) indent))
+           (full-code (string-join
+                        (filter (lambda (s) (> (string-length s) 0))
+                                (list decl-ssa decl-cnd decl-adj fwd-code seed-code bwd-code))
+                        "\n")))
+      (list full-code (%ad-expr->gpu res-atom sym->c comp-type) (map adj->c params)))))
+
+(define (ad-vjp-batch->cuda-source name params body)
+  "Generate a standalone NVIDIA CUDA `.cu` zero-tape register-only batched reverse-mode AD kernel!
+Computes `[N, D]` -> `[N, D+1]` (value + all partial derivatives) in GPU registers for `float32` and `float64`,
+supporting `let*` SSA chains and `if`-branch control flow without any dynamic tape allocation."
+  (let* ((id     (%ad-gpu-ident name))
+         (d      (length params))
+         (n-out  (+ 1 d))
+         (pmap   (let lp ((i 0) (ps params) (acc '()))
+                   (if (null? ps) (reverse acc)
+                       (lp (+ i 1) (cdr ps) (cons (cons (car ps) (format "px[i * ~a + ~a]" d i)) acc)))))
+         (core   (%ad-emit-vjp-gpu-core params body pmap "    " "CompT"))
+         (code   (car core))
+         (val-c  (cadr core))
+         (gnames (caddr core))
+         (writes (string-join
+                   (cons (format "    po[i * ~a + 0] = ~a;" n-out val-c)
+                         (let lp ((k 1) (gs gnames) (acc '()))
+                           (if (null? gs) (reverse acc)
+                               (lp (+ k 1) (cdr gs)
+                                   (cons (format "    po[i * ~a + ~a] = ~a;" n-out k (car gs)) acc)))))
+                   "\n")))
+    (string-append
+      "// Auto-generated by LiTorch Source-to-Source AD GPU codegen (CUDA)\n"
+      "#include <cuda_runtime.h>\n"
+      "#include <cmath>\n"
+      "#include <cstdint>\n\n"
+      "namespace {\n"
+      "template <typename T> __device__ __forceinline__ T lt_sq(T x) { return x * x; }\n"
+      "__device__ __forceinline__ float  lt_exp(float x)   { return expf(x); }\n"
+      "__device__ __forceinline__ double lt_exp(double x)  { return exp(x); }\n"
+      "__device__ __forceinline__ float  lt_log(float x)   { return logf(x); }\n"
+      "__device__ __forceinline__ double lt_log(double x)  { return log(x); }\n"
+      "__device__ __forceinline__ float  lt_log1p(float x) { return log1pf(x); }\n"
+      "__device__ __forceinline__ double lt_log1p(double x){ return log1p(x); }\n"
+      "__device__ __forceinline__ float  lt_sqrt(float x)  { return sqrtf(x); }\n"
+      "__device__ __forceinline__ double lt_sqrt(double x) { return sqrt(x); }\n"
+      "__device__ __forceinline__ float  lt_pow(float a, float b)   { return powf(a, b); }\n"
+      "__device__ __forceinline__ double lt_pow(double a, double b) { return pow(a, b); }\n"
+      "__device__ __forceinline__ float  lt_sin(float x)   { return sinf(x); }\n"
+      "__device__ __forceinline__ double lt_sin(double x)  { return sin(x); }\n"
+      "__device__ __forceinline__ float  lt_cos(float x)   { return cosf(x); }\n"
+      "__device__ __forceinline__ double lt_cos(double x)  { return cos(x); }\n"
+      "__device__ __forceinline__ float  lt_tan(float x)   { return tanf(x); }\n"
+      "__device__ __forceinline__ double lt_tan(double x)  { return tan(x); }\n"
+      "__device__ __forceinline__ float  lt_sinh(float x)  { return sinhf(x); }\n"
+      "__device__ __forceinline__ double lt_sinh(double x) { return sinh(x); }\n"
+      "__device__ __forceinline__ float  lt_cosh(float x)  { return coshf(x); }\n"
+      "__device__ __forceinline__ double lt_cosh(double x) { return cosh(x); }\n"
+      "__device__ __forceinline__ float  lt_tanh(float x)  { return tanhf(x); }\n"
+      "__device__ __forceinline__ double lt_tanh(double x) { return tanh(x); }\n"
+      "__device__ __forceinline__ float  lt_abs(float x)   { return fabsf(x); }\n"
+      "__device__ __forceinline__ double lt_abs(double x)  { return fabs(x); }\n"
+      "__device__ __forceinline__ float  lt_fmax(float a, float b)   { return fmaxf(a, b); }\n"
+      "__device__ __forceinline__ double lt_fmax(double a, double b) { return fmax(a, b); }\n"
+      "__device__ __forceinline__ float  lt_fmin(float a, float b)   { return fminf(a, b); }\n"
+      "__device__ __forceinline__ double lt_fmin(double a, double b) { return fmin(a, b); }\n"
+      "template <typename T> __device__ __forceinline__ T lt_sigmoid(T x)  { return T(1.0) / (T(1.0) + lt_exp(-x)); }\n"
+      "template <typename T> __device__ __forceinline__ T lt_softplus(T x) { return x > T(20.0) ? x : lt_log1p(lt_exp(x)); }\n"
+      "template <typename T> __device__ __forceinline__ T lt_silu(T x)     { return x * lt_sigmoid(x); }\n"
+      "template <typename T> __device__ __forceinline__ T lt_relu(T x)     { return x > T(0.0) ? x : T(0.0); }\n"
+      "} // namespace\n\n"
+      "template <typename CompT>\n"
+      (format "__global__ void lt_ad_cu_vjp_~a(const CompT* px, CompT* po, int64_t N) {\n" id)
+      "  int64_t stride = static_cast<int64_t>(blockDim.x) * gridDim.x;\n"
+      "  for (int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < N; i += stride) {\n"
+      code "\n"
+      writes "\n"
+      "  }\n}\n\n"
+      (format "extern \"C\" void lt_cuda_ad_vjp_~a(const void* px, void* po, int64_t N, int dtype_id, void* stream) {\n" id)
+      "  if (N <= 0) return;\n"
+      "  const int block = 256;\n"
+      "  int64_t blocks = (N + block - 1) / block;\n"
+      "  if (blocks > 65535) blocks = 65535;\n"
+      "  cudaStream_t s = reinterpret_cast<cudaStream_t>(stream);\n"
+      "  if (dtype_id == 0) {\n"
+      (format "    lt_ad_cu_vjp_~a<float><<<static_cast<unsigned int>(blocks), block, 0, s>>>(reinterpret_cast<const float*>(px), reinterpret_cast<float*>(po), N);\n" id)
+      "  } else {\n"
+      (format "    lt_ad_cu_vjp_~a<double><<<static_cast<unsigned int>(blocks), block, 0, s>>>(reinterpret_cast<const double*>(px), reinterpret_cast<double*>(po), N);\n" id)
+      "  }\n}\n")))
+
+(define (ad-vjp-batch->metal-source name params body)
+  "Generate a standalone Apple Silicon Metal Shading Language (MSL) zero-tape batched VJP shader!"
+  (let* ((id     (%ad-gpu-ident name))
+         (d      (length params))
+         (n-out  (+ 1 d))
+         (pmap   (let lp ((i 0) (ps params) (acc '()))
+                   (if (null? ps) (reverse acc)
+                       (lp (+ i 1) (cdr ps) (cons (cons (car ps) (format "px[i * ~a + ~a]" d i)) acc)))))
+         (core   (%ad-emit-vjp-gpu-core params body pmap "  " "float"))
+         (code   (car core))
+         (val-c  (cadr core))
+         (gnames (caddr core))
+         (writes (string-join
+                   (cons (format "  po[i * ~a + 0] = ~a;" n-out val-c)
+                         (let lp ((k 1) (gs gnames) (acc '()))
+                           (if (null? gs) (reverse acc)
+                               (lp (+ k 1) (cdr gs)
+                                   (cons (format "  po[i * ~a + ~a] = ~a;" n-out k (car gs)) acc)))))
+                   "\n")))
+    (string-append
+      "// Auto-generated by LiTorch Source-to-Source AD GPU codegen (Apple Metal / MSL)\n"
+      "#include <metal_stdlib>\n"
+      "using namespace metal;\n\n"
+      "inline float lt_sq(float x) { return x * x; }\n"
+      "inline float lt_exp(float x) { return exp(x); }\n"
+      "inline float lt_log(float x) { return log(x); }\n"
+      "inline float lt_log1p(float x) { return log(1.0f + x); }\n"
+      "inline float lt_sqrt(float x) { return sqrt(x); }\n"
+      "inline float lt_pow(float a, float b) { return pow(a, b); }\n"
+      "inline float lt_sin(float x) { return sin(x); }\n"
+      "inline float lt_cos(float x) { return cos(x); }\n"
+      "inline float lt_tan(float x) { return tan(x); }\n"
+      "inline float lt_sinh(float x) { return sinh(x); }\n"
+      "inline float lt_cosh(float x) { return cosh(x); }\n"
+      "inline float lt_tanh(float x) { return tanh(x); }\n"
+      "inline float lt_abs(float x) { return fabs(x); }\n"
+      "inline float lt_fmax(float a, float b) { return fmax(a, b); }\n"
+      "inline float lt_fmin(float a, float b) { return fmin(a, b); }\n"
+      "inline float lt_sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }\n"
+      "inline float lt_softplus(float x) { return x > 20.0f ? x : log(1.0f + exp(x)); }\n"
+      "inline float lt_silu(float x) { return x * lt_sigmoid(x); }\n"
+      "inline float lt_relu(float x) { return x > 0.0f ? x : 0.0f; }\n\n"
+      (format "kernel void lt_ad_mtl_vjp_~a_f32(\n" id)
+      "    device const float* px [[buffer(0)]],\n"
+      "    device float* po [[buffer(1)]],\n"
+      "    constant int64_t& N [[buffer(2)]],\n"
+      "    uint gid [[thread_position_in_grid]]) {\n"
+      "  int64_t i = int64_t(gid);\n"
+      "  if (i >= N) return;\n"
+      code "\n"
+      writes "\n}\n")))
+
+(define (%ad-vjp-batch->metal-mm-source name msl-src)
+  (let ((id (%ad-gpu-ident name)))
+    (string-append
+      "#include <ATen/mps/MPSStream.h>\n"
+      "#import <Metal/Metal.h>\n"
+      "#import <Foundation/Foundation.h>\n"
+      "#include <cstdint>\n"
+      "#include <mutex>\n"
+      "#include <stdexcept>\n"
+      "#include <string>\n\n"
+      "namespace {\n"
+      "static const char* kLtAdMslSrc = R\"LT_AD_MSL(\n"
+      msl-src
+      ")LT_AD_MSL\";\n\n"
+      "static id<MTLComputePipelineState> lt_ad_get_pso(id<MTLDevice> dev) {\n"
+      "  static std::once_flag once;\n"
+      "  static id<MTLComputePipelineState> pso = nil;\n"
+      "  std::call_once(once, [&]() {\n"
+      "    NSError* err = nil;\n"
+      "    id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:kLtAdMslSrc] options:[MTLCompileOptions new] error:&err];\n"
+      "    if (!lib) throw std::runtime_error(err ? [[err localizedDescription] UTF8String] : \"Metal compile error\");\n"
+      (format "    id<MTLFunction> fn = [lib newFunctionWithName:@\"lt_ad_mtl_vjp_~a_f32\"];\n" id)
+      "    if (!fn) throw std::runtime_error(\"Metal AD function missing\");\n"
+      "    pso = [dev newComputePipelineStateWithFunction:fn error:&err];\n"
+      "    if (!pso) throw std::runtime_error(err ? [[err localizedDescription] UTF8String] : \"Metal PSO error\");\n"
+      "  });\n  return pso;\n}\n} // namespace\n\n"
+      (format "extern \"C\" void lt_mps_ad_vjp_~a(const void* x_buf, int64_t x_off, void* o_buf, int64_t o_off, int64_t N) {\n" id)
+      "  if (N <= 0) return;\n"
+      "  @autoreleasepool {\n"
+      "    at::mps::MPSStream* stream = at::mps::getCurrentMPSStream();\n"
+      "    id<MTLComputePipelineState> pso = lt_ad_get_pso(stream->device());\n"
+      "    dispatch_sync(stream->queue(), ^() {\n"
+      "      id<MTLComputeCommandEncoder> enc = stream->commandEncoder();\n"
+      "      [enc setComputePipelineState:pso];\n"
+      "      [enc setBuffer:(__bridge id<MTLBuffer>)x_buf offset:static_cast<NSUInteger>(x_off) atIndex:0];\n"
+      "      [enc setBuffer:(__bridge id<MTLBuffer>)o_buf offset:static_cast<NSUInteger>(o_off) atIndex:1];\n"
+      "      [enc setBytes:&N length:sizeof(N) atIndex:2];\n"
+      "      NSUInteger tg = pso.maxTotalThreadsPerThreadgroup;\n"
+      "      if (tg > 256) tg = 256;\n"
+      "      [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(N), 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];\n"
+      "    });\n  }\n}\n")))
+
+(define (ad-vjp-batch->sycl-source name params body)
+  "Generate a standalone Intel Arc XPU SYCL C++ zero-tape batched VJP kernel!"
+  (let* ((id     (%ad-gpu-ident name))
+         (d      (length params))
+         (n-out  (+ 1 d))
+         (pmap   (let lp ((i 0) (ps params) (acc '()))
+                   (if (null? ps) (reverse acc)
+                       (lp (+ i 1) (cdr ps) (cons (cons (car ps) (format "px[i * ~a + ~a]" d i)) acc)))))
+         (core   (%ad-emit-vjp-gpu-core params body pmap "    " "CompT"))
+         (code   (car core))
+         (val-c  (cadr core))
+         (gnames (caddr core))
+         (writes (string-join
+                   (cons (format "    po[i * ~a + 0] = ~a;" n-out val-c)
+                         (let lp ((k 1) (gs gnames) (acc '()))
+                           (if (null? gs) (reverse acc)
+                               (lp (+ k 1) (cdr gs)
+                                   (cons (format "    po[i * ~a + ~a] = ~a;" n-out k (car gs)) acc)))))
+                   "\n")))
+    (string-append
+      "// Auto-generated by LiTorch Source-to-Source AD GPU codegen (Intel XPU / SYCL)\n"
+      "#include <sycl/sycl.hpp>\n"
+      "#include <cmath>\n"
+      "#include <cstdint>\n\n"
+      "namespace {\n"
+      "template <typename T> inline T lt_sq(T x) { return x * x; }\n"
+      "inline float  lt_exp(float x)   { return sycl::exp(x); }\n"
+      "inline double lt_exp(double x)  { return sycl::exp(x); }\n"
+      "inline float  lt_log(float x)   { return sycl::log(x); }\n"
+      "inline double lt_log(double x)  { return sycl::log(x); }\n"
+      "inline float  lt_log1p(float x) { return sycl::log1p(x); }\n"
+      "inline double lt_log1p(double x){ return sycl::log1p(x); }\n"
+      "inline float  lt_sqrt(float x)  { return sycl::sqrt(x); }\n"
+      "inline double lt_sqrt(double x) { return sycl::sqrt(x); }\n"
+      "inline float  lt_pow(float a, float b)   { return sycl::pow(a, b); }\n"
+      "inline double lt_pow(double a, double b) { return sycl::pow(a, b); }\n"
+      "inline float  lt_sin(float x)   { return sycl::sin(x); }\n"
+      "inline double lt_sin(double x)  { return sycl::sin(x); }\n"
+      "inline float  lt_cos(float x)   { return sycl::cos(x); }\n"
+      "inline double lt_cos(double x)  { return sycl::cos(x); }\n"
+      "inline float  lt_tan(float x)   { return sycl::tan(x); }\n"
+      "inline double lt_tan(double x)  { return sycl::tan(x); }\n"
+      "inline float  lt_sinh(float x)  { return sycl::sinh(x); }\n"
+      "inline double lt_sinh(double x) { return sycl::sinh(x); }\n"
+      "inline float  lt_cosh(float x)  { return sycl::cosh(x); }\n"
+      "inline double lt_cosh(double x) { return sycl::cosh(x); }\n"
+      "inline float  lt_tanh(float x)  { return sycl::tanh(x); }\n"
+      "inline double lt_tanh(double x) { return sycl::tanh(x); }\n"
+      "inline float  lt_abs(float x)   { return sycl::fabs(x); }\n"
+      "inline double lt_abs(double x)  { return sycl::fabs(x); }\n"
+      "inline float  lt_fmax(float a, float b)   { return sycl::fmax(a, b); }\n"
+      "inline double lt_fmax(double a, double b) { return sycl::fmax(a, b); }\n"
+      "inline float  lt_fmin(float a, float b)   { return sycl::fmin(a, b); }\n"
+      "inline double lt_fmin(double a, double b) { return sycl::fmin(a, b); }\n"
+      "template <typename T> inline T lt_sigmoid(T x)  { return T(1.0) / (T(1.0) + lt_exp(-x)); }\n"
+      "template <typename T> inline T lt_softplus(T x) { return x > T(20.0) ? x : lt_log1p(lt_exp(x)); }\n"
+      "template <typename T> inline T lt_silu(T x)     { return x * lt_sigmoid(x); }\n"
+      "template <typename T> inline T lt_relu(T x)     { return x > T(0.0) ? x : T(0.0); }\n"
+      "} // namespace\n\n"
+      "template <typename CompT>\n"
+      (format "static void lt_ad_xpu_launch_~a(const CompT* px, CompT* po, int64_t N, sycl::queue& q) {\n" id)
+      "  q.parallel_for(sycl::range<1>(static_cast<size_t>(N)), [=](sycl::id<1> idx) {\n"
+      "    int64_t i = static_cast<int64_t>(idx[0]);\n"
+      code "\n"
+      writes "\n"
+      "  });\n}\n\n"
+      (format "extern \"C\" void lt_sycl_ad_vjp_~a(const void* px, void* po, int64_t N, int dtype_id, void* queue_ptr) {\n" id)
+      "  if (N <= 0) return;\n"
+      "  sycl::queue& q = *reinterpret_cast<sycl::queue*>(queue_ptr);\n"
+      "  if (dtype_id == 0) {\n"
+      (format "    lt_ad_xpu_launch_~a<float>(reinterpret_cast<const float*>(px), reinterpret_cast<float*>(po), N, q);\n" id)
+      "  } else {\n"
+      (format "    lt_ad_xpu_launch_~a<double>(reinterpret_cast<const double*>(px), reinterpret_cast<double*>(po), N, q);\n" id)
+      "  }\n}\n")))
+
 (define (compile-native-vjp-batch name params body)
-  "Compile source-to-source reverse-mode AD into a batched OpenMP C++17 native kernel!
-Takes a 2D `[N, D]` tensor `X` (where `D = (length params)`) and computes `[N, D+1]` float64
-tensor where row `i` is `[f(X[i]), df/dp1, ..., df/dpD]` in parallel with ZERO autograd tape!"
-  (let* ((d      (length params))
+  "Compile source-to-source reverse-mode AD into a batched zero-tape native kernel!
+Takes a 2D `[N, D]` tensor `X` (where `D = (length params)`) and computes `[N, D+1]`
+tensor where row `i` is `[f(X[i]), df/dp1, ..., df/dpD]` in parallel with ZERO autograd tape!
+When a GPU backend (`cuda`, `mps`, or `xpu`) is active via `*gpu-codegen*`, executes directly
+on the GPU in registers with zero host-device transfer; falls back to OpenMP C++17 on CPU."
+  (let* ((id     (%ad-gpu-ident name))
+         (gpu-be (gpu-codegen-active-backend))
+         (d      (length params))
+         (n-out  (+ 1 d))
+         (gpu-spec
+          (cond
+            ((eq? gpu-be 'cuda)
+             (let ((cu (ad-vjp-batch->cuda-source name params body)))
+               (list 'cuda cu
+                     (string-append "#include <c10/cuda/CUDAStream.h>\n"
+                                    (format "extern \"C\" void lt_cuda_ad_vjp_~a(const void*, void*, int64_t, int, void*);\n" id))
+                     cu)))
+            ((eq? gpu-be 'mps)
+             (let* ((msl (ad-vjp-batch->metal-source name params body))
+                    (mm  (%ad-vjp-batch->metal-mm-source name msl)))
+               (list 'mps mm
+                     (format "extern \"C\" void lt_mps_ad_vjp_~a(const void*, int64_t, void*, int64_t, int64_t);\n" id)
+                     msl)))
+            ((eq? gpu-be 'xpu)
+             (let ((sycl (ad-vjp-batch->sycl-source name params body)))
+               (list 'xpu sycl
+                     (string-append "#include <c10/xpu/XPUStream.h>\n"
+                                    (format "extern \"C\" void lt_sycl_ad_vjp_~a(const void*, void*, int64_t, int, void*);\n" id))
+                     sycl)))
+            (else #f)))
          (pmap   (let lp ((i 0) (ps params) (acc '()))
                    (if (null? ps) (reverse acc)
                        (lp (+ i 1) (cdr ps) (cons (cons (car ps) (format "px[i * ~a + ~a]" d i)) acc)))))
@@ -624,7 +1059,6 @@ tensor where row `i` is `[f(X[i]), df/dp1, ..., df/dpD]` in parallel with ZERO a
          (code   (car core))
          (val-c  (cadr core))
          (gnames (caddr core))
-         (n-out  (+ 1 d))
          (writes (string-join
                    (cons (format "    po[i * ~a + 0] = ~a;" n-out val-c)
                          (let lp ((k 1) (gs gnames) (acc '()))
@@ -632,8 +1066,40 @@ tensor where row `i` is `[f(X[i]), df/dp1, ..., df/dpD]` in parallel with ZERO a
                                (lp (+ k 1) (cdr gs)
                                    (cons (format "    po[i * ~a + ~a] = ~a;" n-out k (car gs)) acc)))))
                    "\n"))
+         (gpu-dispatch
+          (cond
+            ((eq? gpu-be 'cuda)
+             (string-append
+               "  if (v_X.is_cuda()) {\n"
+               "    auto dt = (v_X.scalar_type() == torch::kFloat32) ? torch::kFloat32 : torch::kFloat64;\n"
+               "    auto tx = v_X.detach().to(dt).contiguous();\n"
+               "    int64_t N = tx.size(0);\n"
+               (format "    auto out = torch::empty({N, ~a}, tx.options());\n" n-out)
+               "    void* stream = reinterpret_cast<void*>(c10::cuda::getCurrentCUDAStream(tx.get_device()).stream());\n"
+               (format "    lt_cuda_ad_vjp_~a(tx.data_ptr(), out.data_ptr(), N, dt == torch::kFloat32 ? 0 : 1, stream);\n" id)
+               "    return out;\n  }\n"))
+            ((eq? gpu-be 'mps)
+             (string-append
+               "  if (v_X.is_mps()) {\n"
+               "    auto tx = v_X.detach().to(torch::kFloat32).contiguous();\n"
+               "    int64_t N = tx.size(0);\n"
+               (format "    auto out = torch::empty({N, ~a}, tx.options());\n" n-out)
+               (format "    lt_mps_ad_vjp_~a(tx.storage().data(), tx.storage_offset() * tx.element_size(), out.storage().data(), out.storage_offset() * out.element_size(), N);\n" id)
+               "    return out;\n  }\n"))
+            ((eq? gpu-be 'xpu)
+             (string-append
+               "  if (v_X.is_xpu()) {\n"
+               "    auto dt = (v_X.scalar_type() == torch::kFloat32) ? torch::kFloat32 : torch::kFloat64;\n"
+               "    auto tx = v_X.detach().to(dt).contiguous();\n"
+               "    int64_t N = tx.size(0);\n"
+               (format "    auto out = torch::empty({N, ~a}, tx.options());\n" n-out)
+               "    void* qptr = reinterpret_cast<void*>(&c10::xpu::getCurrentXPUStream(tx.get_device()).queue());\n"
+               (format "    lt_sycl_ad_vjp_~a(tx.data_ptr(), out.data_ptr(), N, dt == torch::kFloat32 ? 0 : 1, qptr);\n" id)
+               "    return out;\n  }\n"))
+            (else "")))
          (cbody  (string-append
                    "([&]() -> torch::Tensor {\n"
+                   gpu-dispatch
                    "  auto tx = v_X.detach().to(torch::kCPU).to(torch::kFloat64).contiguous();\n"
                    "  int64_t N = tx.size(0);\n"
                    "  const double* px = tx.data_ptr<double>();\n"
@@ -645,9 +1111,11 @@ tensor where row `i` is `[f(X[i]), df/dp1, ..., df/dpD]` in parallel with ZERO a
                    writes "\n"
                    "  }\n"
                    "  return out.to(v_X.device());\n})()")))
-    (eval `(define-native (,name (X tensor) -> tensor)
-             (parallel-for (%_omp_hint 0 0) (c-inline "(void)0"))
-             (c-inline ,cbody)))
+    (%compile-native-module-impl
+      (list (list `(,name (X tensor) -> tensor)
+                  '(parallel-for (%_omp_hint 0 0) (c-inline "(void)0"))
+                  `(c-inline ,cbody)))
+      gpu-spec)
     (eval name)))
 
 (define (compile-native-jvp name params body)

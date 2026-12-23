@@ -261,6 +261,7 @@ test-ci: $(TARGET) $(TORCH_SO) $(EXT_SO) $(DATA_SO) $(OS_SO) test-core
 	./$(TARGET) tests/test_sym.scm
 	./$(TARGET) tests/test_dl_opt.scm
 	./$(TARGET) tests/test_ad_compile.scm
+	./$(TARGET) tests/test_gpu_codegen.scm
 	./$(TARGET) tests/test_systems.scm
 	./$(TARGET) tests/test_data.scm
 	./$(TARGET) tests/test_translate.scm
