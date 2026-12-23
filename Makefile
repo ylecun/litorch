@@ -106,23 +106,25 @@ else
     CXXFLAGS += -march=native
   endif
 
+  # Always bind to $(CXX)'s own libstdc++.so.6 via DT_RPATH (--disable-new-dtags) so neither
+  # Conda's SYS_PREFIX/lib nor a Conda-populated LD_LIBRARY_PATH can shadow system GCC's libstdc++.
+  CXX_STDLIB_SO    := $(shell $(CXX) -print-file-name=libstdc++.so 2>/dev/null)
+  CXX_STDLIB_RT_SO := $(shell $(CXX) -print-file-name=libstdc++.so.6 2>/dev/null)
+  CXX_STDLIB_DIR   := $(if $(wildcard $(CXX_STDLIB_SO)),$(patsubst %/,%,$(dir $(CXX_STDLIB_SO))),)
+  CXX_STDLIB_RT    := $(if $(wildcard $(CXX_STDLIB_RT_SO)),$(patsubst %/,%,$(dir $(realpath $(CXX_STDLIB_RT_SO)))),)
+  CXX_STDLIB_FLAGS := -Wl,--disable-new-dtags
+  ifneq ($(CXX_STDLIB_DIR),)
+    CXX_STDLIB_FLAGS += -L$(CXX_STDLIB_DIR)
+  endif
+  ifneq ($(CXX_STDLIB_RT),)
+    CXX_STDLIB_FLAGS += -L$(CXX_STDLIB_RT) -Wl,-rpath,$(CXX_STDLIB_RT)
+  endif
+
   # Never pass -I/usr/include or -isystem /usr/include to GCC (breaks #include_next in <cstdlib>).
-  # When SYS_PREFIX points to a Conda/custom prefix, prepend $(CXX)'s own libstdc++ search/rpath
-  # directory so ld and ld.so never pick an older Conda libstdc++.so.6 over system GCC's runtime.
   ifeq ($(filter /usr /usr/local,$(SYS_PREFIX_ABS)),)
-    CXX_STDLIB_SO    := $(shell $(CXX) -print-file-name=libstdc++.so 2>/dev/null)
-    CXX_STDLIB_DIR   := $(if $(wildcard $(CXX_STDLIB_SO)),$(patsubst %/,%,$(dir $(CXX_STDLIB_SO))),)
-    CXX_STDLIB_RT    := $(if $(wildcard $(CXX_STDLIB_SO)),$(patsubst %/,%,$(dir $(realpath $(CXX_STDLIB_SO)))),)
-    CXX_STDLIB_FLAGS :=
-    ifneq ($(CXX_STDLIB_DIR),)
-      CXX_STDLIB_FLAGS += -L$(CXX_STDLIB_DIR)
-    endif
-    ifneq ($(CXX_STDLIB_RT),)
-      CXX_STDLIB_FLAGS += -L$(CXX_STDLIB_RT) -Wl,-rpath,$(CXX_STDLIB_RT)
-    endif
     SYS_INC_FLAG := -isystem $(SYS_PREFIX_ABS)/include
     SYS_CORE_INC_FLAG := -I$(SYS_PREFIX_ABS)/include
-    SYS_LIB_FLAGS := $(CXX_STDLIB_FLAGS) -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
+    SYS_LIB_FLAGS := -L$(SYS_PREFIX_ABS)/lib -Wl,-rpath,$(SYS_PREFIX_ABS)/lib
   else
     SYS_INC_FLAG :=
     SYS_CORE_INC_FLAG :=
@@ -159,8 +161,8 @@ else
   SHARED_FLAGS := -shared $(SAN_FLAGS)
   EXTRA_CORE_INC :=
   INCLUDES := -Isrc -Iinclude -isystem $(TORCH_PREFIX_ABS)/include -isystem $(TORCH_PREFIX_ABS)/include/torch/csrc/api/include $(SYS_INC_FLAG)
-  CORE_LDFLAGS  := $(SAN_FLAGS) -rdynamic $(SYS_LIB_FLAGS)
-  TORCH_LDFLAGS := $(SAN_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS)
+  CORE_LDFLAGS  := $(SAN_FLAGS) -rdynamic $(CXX_STDLIB_FLAGS) $(SYS_LIB_FLAGS)
+  TORCH_LDFLAGS := $(SAN_FLAGS) $(CXX_STDLIB_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS)
   TORCH_LIBS := -ltorch -ltorch_cpu -lc10
   ifeq ($(ENABLE_XPU),1)
     TORCH_LIBS += -Wl,--no-as-needed -ltorch_xpu -lc10_xpu -Wl,--as-needed
@@ -240,10 +242,10 @@ $(CORE_OBJS): build/%.o: src/%.cpp $(HEADERS) | build
 $(TORCH_OBJS): build/%.o: src/%.cpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
 
-$(TARGET): $(CORE_OBJS)
+$(TARGET): $(CORE_OBJS) Makefile
 	$(CXX) $(CORE_OBJS) $(CORE_LDFLAGS) $(CORE_LIBS) -o $@
 
-$(TORCH_SO): $(TORCH_OBJS) | build
+$(TORCH_SO): $(TORCH_OBJS) Makefile | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(TORCH_OBJS) $(TORCH_LDFLAGS) $(TORCH_LIBS) -o $@
 
 $(EXT_SO): examples/core/cpp_ext_sample.cpp include/litorch_ffi.hpp $(HEADERS) | build
@@ -256,14 +258,14 @@ $(OS_SO): src/os_ext.cpp include/litorch_ffi_core.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) -Isrc -Iinclude $< -pthread -o $@
 
 $(GUI_SO): src/gui_qt.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(TORCH_LIBS) $(QT_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_INCLUDES) $< $(CXX_STDLIB_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(TORCH_LIBS) $(QT_LIBS) -o $@
 
 ifeq ($(UNAME_S),Darwin)
 $(VIDEO_SO): src/video_ext.cpp src/video_macos.mm include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) -ObjC++ -fobjc-arc src/video_macos.mm -x c++ src/video_ext.cpp -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(SYS_LIB_FLAGS) $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
 else
 $(VIDEO_SO): src/video_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) $< $(CXX_STDLIB_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
 endif
 
 $(OV_SO): src/openvino_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
