@@ -1,8 +1,0 @@
-((name . "opencsg")
- (version . "1.0.0")
- (description . "OpenCSG 1.8.2 interactive parametric 3D solid modeling, ray-casting, and STL export")
- (author . "LiTorch")
- (entry . "init.scm")
- (dependencies . ("gui"))
- (native-so . "build/liblitorch_opencsg.so")
- (setup-script . "scripts/setup_opencsg.sh"))

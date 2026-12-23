@@ -75,7 +75,8 @@
        (q-ebm  (FunctionalEBM (lambda (y) ((((y 'sub tgt) 'pow 2) 'sum -1) 'mul 0.5))))
        (y-lbf  ((LBFGSInfer     q-ebm 'steps 20 'y-shape '(2)) 'infer #f))
        (y-cg   ((CGInfer        q-ebm 'steps 25 'y-shape '(2)) 'infer #f))
-       (y-ng   ((NevergradInfer q-ebm 'solver 'CMA 'budget 100 'y-shape '(2) 'init-std 1.0) 'infer #f))
+       (has-ng (and (resolve-package-path "nevergrad") #t))
+       (y-ng   (if has-ng ((NevergradInfer q-ebm 'solver 'CMA 'budget 100 'y-shape '(2) 'init-std 1.0) 'infer #f) #f))
        ;; Constrained: minimize ||y - [1.5, -1.0]||^2 s.t. ||y||_2 <= 1.0  (exact optimum = tgt / ||tgt||)
        (cfn    (lambda (_obs y)
                  (let ((d (make-dict))
@@ -89,7 +90,8 @@
        (nrm-c  ((((y-con 'mul y-con) 'sum) 'sqrt) 'item)))
   (check (< ((((y-lbf 'sub tgt) 'abs) 'max) 'item) 1e-3) "LBFGSInfer solves quadratic EBM to <1e-3")
   (check (< ((((y-cg  'sub tgt) 'abs) 'max) 'item) 1e-3) "CGInfer solves quadratic EBM to <1e-3")
-  (check (< ((((y-ng  'sub tgt) 'abs) 'max) 'item) 0.15) "NevergradInfer (CMA) solves quadratic EBM")
+  (when has-ng
+    (check (< ((((y-ng 'sub tgt) 'abs) 'max) 'item) 0.15) "NevergradInfer (CMA) solves quadratic EBM"))
   (check (dict-ref c-res 'feasible?)                     "ConstrainedInfer (ALM) achieves feasibility")
   (check (approx? nrm-c 1.0 0.03)                        "ConstrainedInfer projects optimum onto boundary ||y||=1"))
 

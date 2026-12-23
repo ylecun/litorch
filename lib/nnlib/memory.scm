@@ -37,7 +37,7 @@
       (catch _
         (setq *mem-faiss-state* 'unavailable))))
   (when (and required? (not (eq? *mem-faiss-state* 'available)))
-    (error "AssociativeMemory: FAISS requested but unavailable. Run `./scripts/setup_faiss.sh` or `make faiss`, or pass `'use-faiss #f`."))
+    (error "AssociativeMemory: FAISS requested but unavailable. Run `./lipip install faiss --sys-deps`, or pass `'use-faiss #f`."))
   (eq? *mem-faiss-state* 'available))
 
 ;; ==================== Small Self-Contained Helpers ====================

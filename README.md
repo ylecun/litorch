@@ -24,21 +24,21 @@ LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively o
 │  Runtime Core:  libtorch (CPU/XPU/CUDA/MPS)  │  Deterministic O(1) RC + GC   │
 │                 C/C++ FFI (libffi + headers) │  C++ VM Execution Tracer      │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│  Core Libraries (lib/)         │  46 Bundled Packages (packages/) via lipip  │
-│  nnlib, optim, image, audio,   │  dl_opt, shape_verify, ad_compile, sym, z3, │
-│  video, data, openvino,        │  prob, control, gofai, lean, trace, dwim,   │
-│  profile, remote, match, pkg   │  translate, gui, ide, gl3d, opencsg, cgal,  │
-│                                │  raylib, mujoco, faiss, music, modular, ... │
+│  Core Libraries (lib/)         │  14 Core Packages + 5 Sibling Repos (lipip) │
+│  nnlib, optim, image, audio,   │  Core: dl_opt, shape_verify, ad_compile,    │
+│  video, data, openvino,        │  sym, z3, jepa, diffusion, fixedpoint,      │
+│  profile, remote, match, pkg   │  translate, trace, dwim, os (+ litorch-ide, │
+│                                │  -cad, -music, -sim, -math via ./lipip)     │
 └────────────────────────────────┴─────────────────────────────────────────────┘
 ```
 
 ## Key Highlights
 
-- **Scheme + Dot-Notation OOP + Pythonic Ergonomics**: Lexical closures, proper TCO, compile-time `define-macro`, algebraic `match`, `{W @ x + b}` infix math, `[1:4, ::-1]` tensor slicing, isolated `(import "nnlib" as 'nn)` namespaces, `./lipip` package manager (supporting multi-package Git `#subdir` repos and out-of-tree C++ extensions), and inline docstrings inspected live with `(help)`, `(doc)`, `(apropos)`, and `:p`.
+- **Scheme + Dot-Notation OOP + Pythonic Ergonomics**: Lexical closures, proper TCO, compile-time `define-macro`, algebraic `match`, `{W @ x + b}` infix math, `[1:4, ::-1]` tensor slicing, isolated `(import "nnlib" as 'nn)` namespaces, `./lipip` package manager (supporting multi-package Git `#subdir` repos, out-of-tree C++ extensions, and `--sys-deps` OS library resolution), and inline docstrings inspected live with `(help)`, `(doc)`, `(apropos)`, and `:p`.
 - **Two-Tier Compiler**: Automatic direct-threaded bytecode VM (outperforming CPython 3.13 on pure recursion/loops, with checked `int64` overflow promotion) + Lush-style inline C++17/C++20 transpiler (`define-native`, `c-inline`, `define-native-autograd`) compiled directly via `exec-argv` with `-O3 -march=native` and content-hashed caching (~65–75× faster than Python).
-- **First-Class PyTorch (`libtorch`) & Deterministic GC**: Functional (`tensor-*`, `nn-*`, `linalg-*`, `fft-*`) and OOP (`(t.matmul b)`, `(loss.backward!)`) tensor APIs, `lib/nnlib` (`Module` with automatic field-based parameter, buffer, and submodule discovery, ResNet/ConvNeXt/ViT/GPT, EBMs, CTP-JEPA, FAISS `AssociativeMemory`, native `.safetensors` Hugging Face Hub), and O(1) reference-counted memory reclamation with Bacon-Rajan cycle collection.
-- **Homoiconic DL Compiler & Neuro-Symbolic Suite**: Algebraic graph optimizer & broadcast-safe CPU OpenMP C++ fusion with on-device LibTorch fallback (`packages/dl_opt`), Microsoft Z3 static symbolic tensor shape verifier (`packages/shape_verify`), scalar/batched source-to-source zero-tape Reverse/Forward AD (`packages/ad_compile`), symbolic algebra → C++ (`packages/sym`), PPL (`packages/prob`), MPC (`packages/control`), GOFAI (`packages/gofai`), Lean 4 Proof World Models (`packages/lean`, `packages/proof_world_model`), and CWM VM tracing (`packages/trace`).
-- **Live Non-Blocking REPL, IDE & Self-Hosted Debugger**: Qt 6 GUIs (`packages/gui`), self-hosted Qt 6 IDE (`./scripts/litorch-ide`, Emacs/Standard/Vim modes), 3D/CAD (`gl3d`, `opencsg`, `cgal`, `raylib`), MuJoCo physics, live camera/video, and PipeWire/CoreAudio MIDI + differentiable Eurorack synths never block the REPL; `Ctrl-C` / `(break)` drops you into the full REPL inside the paused lexical frame.
+- **First-Class PyTorch (`libtorch`) & Deterministic GC**: Functional (`tensor-*`, `nn-*`, `linalg-*`, `fft-*`) and OOP (`(t.matmul b)`, `(loss.backward!)`) tensor APIs, `lib/nnlib` (`Module` with automatic field-based parameter, buffer, and submodule discovery, ResNet/ConvNeXt/ViT/GPT, EBMs, CTP-JEPA, `AssociativeMemory`, native `.safetensors` Hugging Face Hub), and O(1) reference-counted memory reclamation with Bacon-Rajan cycle collection.
+- **Homoiconic DL Compiler & Neuro-Symbolic Suite**: Algebraic graph optimizer & broadcast-safe CPU OpenMP C++ fusion with on-device LibTorch fallback (`packages/dl_opt`), Microsoft Z3 static symbolic tensor shape verifier (`packages/shape_verify`), scalar/batched source-to-source zero-tape Reverse/Forward AD (`packages/ad_compile`), symbolic algebra → C++ (`packages/sym`), and CWM VM tracing (`packages/trace`).
+- **Modular Sibling-Repo Ecosystem via `lipip`**: Install domain suites on demand without bloating the core build — [`litorch-ide`](https://github.com/ylecun/litorch-ide) (`gui`, `plot`, `ide`, `remote_session`), [`litorch-cad`](https://github.com/ylecun/litorch-cad) (`gl3d`, `opencsg`, `cgal`), [`litorch-music`](https://github.com/ylecun/litorch-music) (`music`, `modular`, `analog_synth`, `eurorack_gui`, `neural_synth`, `jazz_*`), [`litorch-sim`](https://github.com/ylecun/litorch-sim) (`mujoco`, `raylib`, `control`, `rl`), and [`litorch-math`](https://github.com/ylecun/litorch-math) (`nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm`).
 - **Bidirectional PyTorch Translators & DWIM**: 100% local offline PyTorch ↔ LiTorch AST & `torch.fx` translators (`packages/translate`, `scripts/torch2litorch.py`, `scripts/litorch2torch`), plus compile-time natural-language synthesis (`packages/dwim`).
 
 ---
@@ -56,10 +56,9 @@ LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively o
 | **Windows (Native MSVC + CMake)** | `cmake -B build-win -G "Visual Studio 17 2022" -A x64 ... && cmake --build build-win --config Release` |
 | **Custom `libtorch` path** | `make -j$(nproc) TORCH_PREFIX=/path/to/libtorch` |
 | **Run portable CPU CI suite (28 suites)** | `make test-ci` (or `make test-core` without LibTorch) |
-| **Run full test suite (71 suites)** | `make test` |
+| **Run full core test suite (37 suites)** | `make test` |
 | **Launch interactive REPL** | `./litorch` (try `(help)` or `(help 'nnlib)`) |
-| **Launch self-hosted Qt 6 IDE** | `./scripts/litorch-ide` |
-| **Manage packages (`lipip`)** | `./lipip list` · `./lipip search music` · `./lipip install cgal` |
+| **Install optional packages (`lipip`)** | `./lipip list` · `./lipip install nummath` · `./lipip install gui --sys-deps` |
 | **Run 5-second live showcase** | `./litorch examples/core/teaser.scm` |
 
 Evaluate any expression directly from the shell:

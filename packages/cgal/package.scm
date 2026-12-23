@@ -1,8 +1,0 @@
-((name . "cgal")
- (version . "1.0.0")
- (description . "CGAL 6.x exact B-Rep solid modeling: exact booleans, 3D Minkowski sum, Convex Hull, SDF, STL/OBJ")
- (author . "LiTorch")
- (entry . "init.scm")
- (dependencies . ())
- (native-so . "build/liblitorch_cgal.so")
- (setup-script . "scripts/setup_cgal.sh"))

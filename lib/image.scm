@@ -82,7 +82,9 @@
 
 (define (%img-ensure-qt!)
   (unless (try (begin qt-image-load #t) (catch e #f))
-    (import "gui")))
+    (try (import "gui")
+         (catch err
+           (error (format "lib/image.scm: image file I/O & display require the 'gui' package (run `./lipip install gui --sys-deps`): ~a" err))))))
 
 (define (img-load path . rest)
   "Load PNG/JPG/BMP/GIF/WebP image from `path` as a [C, H, W] float32 tensor in [0.0, 1.0].

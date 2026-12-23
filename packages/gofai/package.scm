@@ -1,6 +1,0 @@
-((name . "gofai")
- (version . "1.0.0")
- (description . "Symbolic GOFAI & neuro-symbolic inference engine: Unification, Prolog, MYCIN, soft-logic, CSP, STRIPS, Frames")
- (author . "LiTorch")
- (entry . "init.scm")
- (dependencies . ()))

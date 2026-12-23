@@ -1,6 +1,0 @@
-((name . "jazz_composer")
- (version . "1.0.0")
- (description . "Bebop/Hardbop piano-roll jazz composer & dataset tools")
- (author . "LiTorch")
- (entry . "init.scm")
- (dependencies . ("music")))

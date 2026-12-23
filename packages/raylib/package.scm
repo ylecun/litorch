@@ -1,8 +1,0 @@
-((name . "raylib")
- (version . "1.0.0")
- (description . "raylib 5.5 game engine & 2D/3D hardware renderer bridged to PyTorch Tensors")
- (author . "LiTorch")
- (entry . "init.scm")
- (dependencies . ())
- (native-so . "build/liblitorch_raylib.so")
- (setup-script . "scripts/setup_raylib.sh"))

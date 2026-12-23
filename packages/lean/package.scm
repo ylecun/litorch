@@ -1,8 +1,0 @@
-((name . "lean")
- (version . "1.0.0")
- (description . "Lean 4.x persistent tactic JSON-RPC server bridge with O(1) branching proof states")
- (author . "LiTorch")
- (entry . "init.scm")
- (dependencies . ())
- (native-so . "build/lean_tactic_server")
- (setup-script . "scripts/setup_lean.sh"))

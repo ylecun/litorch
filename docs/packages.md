@@ -130,24 +130,23 @@ User packages install into **`~/.litorch/packages/`** (overridable via `$LITORCH
 
 ---
 
-## 4. Core Libraries (`lib/`) vs. Bundled Packages (`packages/`)
+## 4. Core Libraries (`lib/`), Core Packages (`packages/`) & Official Sibling Repositories
 
-LiTorch separates its **core runtime libraries** (kept lean in `lib/`) from **optional domain packages** (organized as self-contained packages with `package.scm` manifests in `packages/` and listed in `packages/registry.scm`):
+LiTorch keeps the **core runtime, PyTorch/autograd stack, and homoiconic compiler** lean inside `ylecun/litorch`, while domain ecosystems live in 5 official `lipip`-managed sibling repositories (indexed in `packages/registry.scm`):
 
 - **Core Libraries (`lib/`)**: `prelude`, `docs`, `compiler`, `pretty`, `infix`, `match`, `pkg`, `nnlib`, `data`, `audio`, `image`, `video`, `openvino`, `profile`, `remote`.
-- **Bundled Packages (`packages/`)**:
-  - **Applied Math & Optimization**: `nummath` (including `nummath.optim` for CG/BFGS/L-BFGS/Newton-CG)
-  - **GUI, IDE, Plotting & Remote Monitoring**: `gui`, `plot`, `ide`, `remote_session`
-  - **3D Graphics & CAD**: `gl3d`, `opencsg`, `cgal`
-  - **Simulation, Robotics, Control & Search**: `mujoco`, `raylib`, `control`, `faiss`
-  - **Music & Synthesizers**: `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`
-  - **Deep Learning & Research**: `jepa`, `diffusion`, `fixedpoint`, `llm`, `rl`
-  - **Applied Math, PDEs & Algorithms**: `nummath`, `pde`, `symreg`, `nevergrad`, `graph`, `sat`, `combopt`
-  - **Symbolic, PPL, SMT, GOFAI & Lean**: `sym`, `prob`, `z3`, `gofai`, `lean`, `proof_world_model`
-  - **Homoiconic DL Compiler & AD**: `dl_opt`, `shape_verify`, `ad_compile`
-  - **Code Synthesis, Translators, Tracing & OS**: `dwim`, `translate`, `py_compat`, `trace`, `os`, `vecmath`
+- **Core Bundled Packages (`packages/`, 14 packages)**:
+  - **Homoiconic DL Compiler & Symbolic/SMT**: `sym`, `z3`, `dl_opt`, `shape_verify`, `ad_compile`
+  - **Deep Learning Architectures**: `jepa`, `diffusion`, `fixedpoint`
+  - **Translators, Synthesis, Tracing & OS**: `translate`, `py_compat`, `trace`, `dwim`, `os`, `vecmath`
+- **Official Sibling Repositories (32 packages, installable via `./lipip install <pkg>` or `./lipip install gh:ylecun/<repo>`)**:
+  - [`ylecun/litorch-ide`](https://github.com/ylecun/litorch-ide) — `gui`, `plot`, `ide`, `remote_session`
+  - [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad) — `gl3d`, `opencsg`, `cgal`
+  - [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music) — `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`
+  - [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim) — `mujoco`, `raylib`, `control`, `rl`
+  - [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math) — `nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm`
 
-Every bundled package is immediately importable (`(import "gui")`, `(import "sym" as 'sym)`) and also installable/manageable with `(install-package "<name>")` or `./lipip install <name>`.
+Core bundled packages are immediately importable (`(import "sym" as 'sym)`). Sibling-repo packages are one command away (`./lipip install nummath`, `./lipip install gui --sys-deps`, or `./lipip install gh:ylecun/litorch-music`).
 
 ---
 
@@ -158,9 +157,13 @@ Every bundled package is immediately importable (`(import "gui")`, `(import "sym
 ### 1. Installing Subdirectories (`#subdir`) & Multi-Package Bundles
 
 ```bash
-# Install a single package living in a subdirectory of a Git repository
+# Install any official sibling package by name (resolved via packages/registry.scm)
+./lipip install nummath
+./lipip install gui --sys-deps
+
+# Install a single package directly from a Git subdirectory
 ./lipip install gh:ylecun/litorch-math#packages/nummath
-./lipip install gh:ylecun/litorch-math@v1.0#packages/nummath
+./lipip install gh:ylecun/litorch-math@main#packages/nummath
 
 # Install all subpackages declared in a bundle repo's root `package.scm`
 ./lipip install gh:ylecun/litorch-math
@@ -175,7 +178,7 @@ A multi-package bundle repository simply places a root `package.scm` declaring `
  (packages . ("packages/nummath" "packages/pde" "packages/sat" "packages/combopt")))
 ```
 
-Registry entries in `packages/registry.scm` can likewise point directly to a subpackage in an external Git repository:
+Registry entries in `packages/registry.scm` point directly to subpackages in external Git repositories:
 
 ```scheme
 ((name . "nummath")
@@ -190,7 +193,7 @@ Registry entries in `packages/registry.scm` can likewise point directly to a sub
 
 ### 2. Out-of-Tree C++ Native Extension Builds
 
-When a package's `package.scm` specifies a `(build . "...")` command string or `(build . ("make" ...))` argv list, `lipip` runs it via `exec-argv` inside the installed package directory with the following environment variables exported automatically:
+When a package's `package.scm` specifies a `(build . "...")` command string or `(build . ("bash" "build.sh"))` argv list, `lipip` runs it via `exec-argv` inside the installed package directory with the following environment variables exported automatically:
 
 | Variable | Value |
 |---|---|
@@ -201,7 +204,7 @@ When a package's `package.scm` specifies a `(build . "...")` command string or `
 | `LITORCH_CXX_STD` | Host binary C++ standard (`c++17` or `c++20`) |
 | `LITORCH_CXX11_ABI` | Host binary `_GLIBCXX_USE_CXX11_ABI` (`0` or `1`) |
 
-At runtime, an out-of-tree package can locate its own directory and compiled `.so`/`.dylib`/`.dll` cleanly using `(package-dir "my_pkg")`:
+At runtime, an out-of-tree package locates its own directory and compiled `.so`/`.dylib`/`.dll` cleanly using `(package-dir "my_pkg")`:
 
 ```scheme
 (ffi-load-extension (%path-join (package-dir "my_ext") "build/libmy_ext.so"))
@@ -209,13 +212,13 @@ At runtime, an out-of-tree package can locate its own directory and compiled `.s
 
 ### 3. External System Dependencies (`system-deps`)
 
-Native C/C++ packages can declare external OS library prerequisites in `package.scm` (or `packages/registry.scm`) using `(system-deps . (...))`:
+Native C/C++ packages declare external OS library prerequisites in `package.scm` and `packages/registry.scm` using `(system-deps . (...))`:
 
 ```scheme
 ((name . "my_audio_ext")
  (version . "0.1.0")
  (entry . "init.scm")
- (build . "make")
+ (build . ("bash" "build.sh"))
  (system-deps . (
    ((name . "ALSA sound headers")
     (os . (linux))
@@ -235,24 +238,22 @@ Native C/C++ packages can declare external OS library prerequisites in `package.
 
 # Install missing OS libraries (apt/brew/dnf/pacman/conda/pip) and build the native backend
 ./lipip install gui --sys-deps           # prompts [y/N] before invoking apt/brew/...
-./lipip install music --sys-deps -y      # non-interactive install + `make music`
+./lipip install music --sys-deps -y      # non-interactive install + out-of-tree build
 ./lipip install gl3d --no-sys-deps       # bypass system dependency check
 ```
 
 From Scheme, use `(check-system-deps "gui")`, `(install-system-deps! "gui" 'dry-run? #t)`, or `(install-package "gui" 'sys-deps 'install 'yes? #t)`.
 
-### 4. Planned Sibling-Repository Split Boundary
+### 4. Official Sibling-Repository Map
 
-As LiTorch matures, heavy optional domains can be moved cleanly out of the core repository into `lipip`-managed sibling repositories without changing user `import` code:
-
-| Repository | Owned Packages |
-|---|---|
-| `ylecun/litorch` (Core) | Runtime VM/GC/FFI/LibTorch (`src/`, `lib/`), `dl_opt`, `shape_verify`, `ad_compile`, `sym`, `z3`, `jepa`, `diffusion`, `fixedpoint`, `translate`, `py_compat`, `trace`, `dwim`, `os` |
-| `ylecun/litorch-music` | `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords` |
-| `ylecun/litorch-cad` | `gl3d`, `opencsg`, `cgal` |
-| `ylecun/litorch-sim` | `mujoco`, `raylib`, `control`, `rl` |
-| `ylecun/litorch-ide` | `gui`, `plot`, `ide`, `remote_session` |
-| `ylecun/litorch-math` | `nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm` |
+| Repository | Owned Packages | Install Bundle |
+|---|---|---|
+| [`ylecun/litorch`](https://github.com/ylecun/litorch) (Core) | Runtime VM/GC/FFI/LibTorch (`src/`, `lib/`), `dl_opt`, `shape_verify`, `ad_compile`, `sym`, `z3`, `jepa`, `diffusion`, `fixedpoint`, `translate`, `py_compat`, `trace`, `dwim`, `os`, `vecmath` | *(built-in)* |
+| [`ylecun/litorch-ide`](https://github.com/ylecun/litorch-ide) | `gui`, `plot`, `ide`, `remote_session` | `./lipip install gh:ylecun/litorch-ide --sys-deps` |
+| [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad) | `gl3d`, `opencsg`, `cgal` | `./lipip install gh:ylecun/litorch-cad --sys-deps` |
+| [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music) | `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords` | `./lipip install gh:ylecun/litorch-music --sys-deps` |
+| [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim) | `mujoco`, `raylib`, `control`, `rl` | `./lipip install gh:ylecun/litorch-sim` |
+| [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math) | `nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm` | `./lipip install gh:ylecun/litorch-math` |
 
 <!-- doc-nav -->
 ---

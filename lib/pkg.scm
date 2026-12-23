@@ -1235,11 +1235,16 @@ Options: `'yes? #f`, `'dry-run? #f`, `'manager #f`, `'quiet? #f`."
               (let* ((base-url (%pkg-alist-ref reg 'url ""))
                      (ref      (%pkg-alist-ref reg 'ref #f))
                      (subdir   (%pkg-alist-ref reg 'subdir #f))
+                     (reg-sd   (%pkg-alist-ref reg 'system-deps #f))
+                     (has-nat? (and (%pkg-alist-ref reg 'native-so #f) #t))
                      (spec-url (string-append
                                  base-url
                                  (if (and ref (> (string-length ref) 0)) (string-append "@" ref) "")
                                  (if (and subdir (> (string-length subdir) 0)) (string-append "#" subdir) ""))))
-                (%pkg-install-impl spec-url dest-root upgrade? #f no-deps? visited sys-deps-mode yes?)))
+                (when (and reg-sd (not (null? reg-sd)))
+                  (%pkg-ensure-sysdeps! s reg sys-deps-mode yes? has-nat?))
+                (%pkg-install-impl spec-url dest-root upgrade? #f no-deps? visited
+                                   (if (and reg-sd (not (null? reg-sd))) 'skip sys-deps-mode) yes?)))
              (else
               (error "install-package: unsupported registry kind:" kind)))))))))
 

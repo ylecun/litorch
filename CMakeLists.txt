@@ -228,26 +228,6 @@ if(LITORCH_HAS_TORCH)
     add_library(cpp_ext_sample SHARED examples/core/cpp_ext_sample.cpp)
     target_link_libraries(cpp_ext_sample PRIVATE litorch_core litorch_torch)
 
-    # Native Windows WinMM Audio & MIDI extension (zero external deps!)
-    if(WIN32)
-        add_library(litorch_music_win32 SHARED src/music_win32.cpp)
-        target_link_libraries(litorch_music_win32 PRIVATE litorch_core litorch_torch winmm)
-    endif()
-
-    # Optional Qt 6 GUI & 3D OpenGL extensions
-    find_package(Qt6 COMPONENTS Widgets OpenGLWidgets QUIET)
-    if(Qt6_FOUND)
-        message(STATUS "LiTorch: Found Qt 6 — enabling litorch_qt and litorch_gl3d")
-        add_library(litorch_qt SHARED src/gui_qt.cpp)
-        target_link_libraries(litorch_qt PRIVATE litorch_core litorch_torch Qt6::Widgets)
-
-        add_library(litorch_gl3d SHARED src/gl3d_qt.cpp)
-        target_link_libraries(litorch_gl3d PRIVATE litorch_core litorch_torch Qt6::Widgets Qt6::OpenGLWidgets)
-        if(WIN32)
-            target_link_libraries(litorch_gl3d PRIVATE opengl32)
-        endif()
-    endif()
-
     # Optional Windows FFmpeg Video extension (VideoReader / VideoWriter)
     if(WIN32)
         find_path(FFMPEG_INCLUDE_DIR NAMES libavformat/avformat.h)

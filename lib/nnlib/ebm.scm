@@ -1171,7 +1171,9 @@ Usage:
             init-std (dict-ref cfg 'init-std 1.0))))
 
   (method (infer-multi-info obs-list . opts)
-    (let* ((ng     (import-module "nevergrad"))
+    (let* ((ng     (try (import-module "nevergrad")
+                        (catch err
+                          (error (format "NevergradInfer: requires the 'nevergrad' package (run `./lipip install nevergrad`): ~a" err)))))
            (cfg    (%nn-parse-opts opts
                      (list (cons 'solver solver) (cons 'budget budget)
                            (cons 'y-shape y-shape) (cons 'y-init #f)

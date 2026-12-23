@@ -1,8 +1,0 @@
-((name . "faiss")
- (version . "1.0.0")
- (description . "Meta FAISS vector similarity search (Flat, IVF, SQ8, PQ, HNSW) & K-Means clustering")
- (author . "LiTorch")
- (entry . "init.scm")
- (dependencies . ())
- (native-so . "build/liblitorch_faiss.so")
- (setup-script . "scripts/setup_faiss.sh"))
