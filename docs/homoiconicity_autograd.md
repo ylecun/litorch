@@ -286,7 +286,7 @@ In `packages/prob`, generative models are ordinary LiTorch expressions backed by
          "  std ≈" (exp ((dict-ref (svi.params) 'q-log-std) 'item)))
 ```
 
-See [Symbolic Codegen, Control/MPC, PPL & Z3](advanced_libraries.md) for the full `packages/prob` guide.
+See [`packages/prob` (`ylecun/litorch-math`)](https://github.com/ylecun/litorch-math/blob/main/packages/prob/README.md) for the full probabilistic programming guide (`./lipip install prob`).
 
 ---
 
@@ -328,9 +328,9 @@ Run the full demos:
 ## Related Documentation
 
 - **[Homoiconic Deep Learning Compiler Suite](dl_compiler.md)** — `packages/dl_opt`, `packages/shape_verify`, and `packages/ad_compile`
-- **[Symbolic Codegen, Control/MPC, PPL & Z3](advanced_libraries.md)** — `packages/sym`, `packages/control`, `packages/prob`, and `packages/z3`
-- **[GOFAI Symbolic & Neuro-Symbolic Inference](gofai.md)** — Unification, Prolog, differentiable soft-logic, CSP, and STRIPS planning
-- **[Lean 4 Bridge & Proof World Model](lean.md)** — Persistent tactic server & JEPA proof search
+- **[Symbolic Codegen & Z3 SMT](advanced_libraries.md)** — `packages/sym` and `packages/z3`
+- **[GOFAI Symbolic & Neuro-Symbolic Inference (`litorch-math`)](https://github.com/ylecun/litorch-math/blob/main/packages/gofai/README.md)** — Unification, Prolog, differentiable soft-logic, CSP, and STRIPS planning
+- **[Lean 4 Bridge (`litorch-math`)](https://github.com/ylecun/litorch-math/blob/main/packages/lean/README.md) & [Proof World Model](https://github.com/ylecun/litorch-math/blob/main/packages/proof_world_model/README.md)** — Persistent tactic server & JEPA proof search
 - **[Execution Tracing for Code World Models](tracing.md)** — Zero-overhead C++ VM tracer
 
 <!-- doc-nav -->

@@ -827,18 +827,19 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   See docs/advanced_libraries.md.")
 
 (set-doc! 'control
-  "Trajectory Optimization & Model Predictive Control (packages/control):
+  "Trajectory Optimization & Model Predictive Control (`litorch-sim`, install via `./lipip install control`):
   Load via `(import \"control\")`.
-  Planners: cem-plan (Cross-Entropy Method), mppi-plan (MPPI), shooting-mpc (differentiable
-  gradient-based MPC), ilqr-solve (iterative LQR with exact/autodiff dynamics).
-  See docs/advanced_libraries.md.")
+  Planners: `CEMPlanner` (Cross-Entropy Method), `MPPIPlanner` (MPPI), `ShootingMPC`
+  (differentiable autograd MPC), and `ILQRPlanner` (iterative LQR).
+  See https://github.com/ylecun/litorch-sim/blob/main/packages/control/README.md")
 
 (set-doc! 'prob
-  "Differentiable Probabilistic Programming Language (packages/prob):
+  "Differentiable Probabilistic Programming Language (`litorch-math`, install via `./lipip install prob`):
   Load via `(import \"prob\")`.
-  9 PyTorch distributions (`Normal`, `Uniform`, `Bernoulli`, `Categorical`, `Beta`, `Gamma`,
-  `Exponential`, `Laplace`, `Poisson`) + inference engines (`prob-map`, `prob-svi`,
-  `prob-hmc`, `prob-importance`). See docs/advanced_libraries.md.")
+  9 PyTorch distributions (`Normal`, `HalfNormal`, `LogNormal`, `Laplace`, `Uniform`,
+  `Exponential`, `Bernoulli`, `Categorical`, `MultivariateNormal`) + inference engines
+  (`map-estimate`, `SVI`, `hmc-sample`, `importance-sample`).
+  See https://github.com/ylecun/litorch-math/blob/main/packages/prob/README.md")
 
 (set-doc! 'z3
   "Microsoft Z3 SMT Solver Dynamic FFI Bridge (packages/z3):

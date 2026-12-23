@@ -190,4 +190,4 @@ True compile-time **Source-to-Source Automatic Differentiation** (like Enzyme / 
 <!-- doc-nav -->
 ---
 
-← Previous: [Remote Interpreters & RPC](remote.md) · [Documentation Index](README.md) · Next: [Sym, Control/MPC, PPL & Z3](advanced_libraries.md) →
+← Previous: [Remote Interpreters & RPC](remote.md) · [Documentation Index](README.md) · Next: [Symbolic Codegen & Z3 SMT](advanced_libraries.md) →

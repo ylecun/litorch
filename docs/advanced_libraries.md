@@ -1,8 +1,8 @@
-# Symbolic Codegen, Control/MPC, PPL & Z3 SMT (`packages/sym`, `packages/control`, `packages/prob`, `packages/z3`)
+# Symbolic Codegen & Z3 SMT (`packages/sym`, `packages/z3`)
 
-This chapter documents four bundled scientific and neuro-symbolic packages in `packages/` (all immediately importable via `(import "<name>")` and manageable via `./lipip`).
+This chapter documents the two bundled symbolic algebra and SMT verification packages in `packages/` (immediately importable via `(import "<name>")` and manageable via `./lipip`).
 
-*(For standard library pattern matching, `PrefetchDataLoader`, AMP, OpenMP, and profiling in `lib/`, see [Pattern Matching & Deep Learning Systems](systems.md).)*
+*(For standard library pattern matching, `PrefetchDataLoader`, AMP, OpenMP, and profiling in `lib/`, see [Pattern Matching & Deep Learning Systems](systems.md). For sibling-repo packages previously grouped here, see [`packages/prob`](https://github.com/ylecun/litorch-math/blob/main/packages/prob/README.md) in `litorch-math` (`./lipip install prob`) and [`packages/control`](https://github.com/ylecun/litorch-sim/blob/main/packages/control/README.md) in `litorch-sim` (`./lipip install control`).)*
 
 ---
 
@@ -28,41 +28,7 @@ Test: `./litorch tests/test_sym.scm`
 
 ---
 
-## 2. Trajectory Optimization & Model Predictive Control (`packages/control`)
-
-Four unified MPC / trajectory optimizers on PyTorch Tensors (compatible with differentiable physics, CTP-JEPA predictors, EBMs, and MuJoCo):
-
-```scheme
-(import "control")
-```
-
-- **`CEMPlanner`**: Vectorized Cross-Entropy Method with elite refitting and warm-start shifting.
-- **`MPPIPlanner`**: Model Predictive Path Integral Control with temperature-weighted exponential importance weights.
-- **`ShootingMPC`**: Differentiable Direct Shooting via PyTorch autograd (Adam BPTT).
-- **`ILQRPlanner`**: Iterative LQR with central finite-difference Jacobians `(A_t, B_t)`, regularized Riccati backward pass, and backtracking line search.
-- Built-in differentiable environments: `pendulum-step`, `point-mass-2d-step`.
-
-Test: `./litorch tests/test_control.scm`
-
----
-
-## 3. Differentiable Probabilistic Programming (`packages/prob`)
-
-Pyro/Gen-inspired PPL powered by PyTorch autograd:
-
-```scheme
-(import "prob")
-```
-
-- **Distributions**: `Normal`, `HalfNormal`, `LogNormal`, `Laplace`, `Uniform`, `Exponential`, `Bernoulli`, `Categorical`, `MultivariateNormal`.
-- **Primitives**: `(sample name dist)`, `(observe name dist val)`, `(factor name log-weight)` (connects EBM energies directly!), `(param name init)`, `(prob-trace thunk)`.
-- **Inference**: `map-estimate`, `SVI` (reparameterized ELBO + Adam), `hmc-sample` (Hamiltonian Monte Carlo with leapfrog autograd + Metropolis-Hastings), and `importance-sample`.
-
-Test: `./litorch tests/test_prob.scm`
-
----
-
-## 4. Microsoft Z3 SMT Solver Bridge (`packages/z3`)
+## 2. Microsoft Z3 SMT Solver Bridge (`packages/z3`)
 
 Zero-compilation dynamic C FFI bridge (`ffi-open`) to Microsoft Z3 (`bash scripts/setup_z3.sh` installs `libz3.so` locally into `.opt/z3`):
 
@@ -86,4 +52,4 @@ Test: `./litorch tests/test_z3.scm`
 <!-- doc-nav -->
 ---
 
-← Previous: [Homoiconic DL Compiler](dl_compiler.md) · [Documentation Index](README.md) · Next: [GOFAI Symbolic & Neuro-Symbolic](gofai.md) →
+← Previous: [Homoiconic DL Compiler](dl_compiler.md) · [Documentation Index](README.md) · Next: [Execution Tracing for CWM](tracing.md) →
