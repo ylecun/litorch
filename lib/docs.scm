@@ -758,7 +758,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
     (module-dir nn) / (reload-module! nn) / (help nn) / :p nn
   Package Manager (inside LiTorch & via `./lipip`):
     (install-package \"vecmath\")      ; registry, GitHub (`gh:u/r[@ref][#subdir]`), Git URL, archive, or dir
-    (install-package \"gui\" 'sys-deps 'install) ; auto-install missing OS libs (apt/brew/dnf/pacman/conda/pip)
+    (install-package \"gui\" 'sys-deps 'install) ; auto-install missing OS libs (apt/brew/dnf/pacman/vcpkg/pip)
     (install-package \"./pkg\" 'editable? #t)
     (check-system-deps \"gui\") / (install-system-deps! \"gui\" 'dry-run? #t)
     (uninstall-package \"vecmath\") / (package-dir \"my_pkg\")

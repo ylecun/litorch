@@ -152,7 +152,7 @@ If LiTorch is installed in a read-only system path (e.g. `/usr/...`), or if you 
 
 ## 4. Core Libraries (`lib/`), Core Packages (`packages/`) & Official Sibling Repositories
 
-LiTorch keeps the **core runtime, PyTorch/autograd stack, Qt 6 GUI/plotting/IDE, and homoiconic compiler** inside `ylecun/litorch`, while specialized domain ecosystems live in 4 official `lipip`-managed sibling repositories (indexed in `packages/registry.scm`):
+LiTorch keeps the **core runtime, PyTorch/autograd stack, Qt 6 GUI/plotting/IDE, and homoiconic compiler** inside `ylecun/litorch`, while specialized domain ecosystems live in 5 official `lipip`-managed sibling repositories (indexed in `packages/registry.scm`):
 
 - **Core Libraries (`lib/`)**: `prelude`, `docs`, `compiler`, `pretty`, `infix`, `match`, `pkg`, `nnlib`, `data`, `audio`, `image`, `video`, `openvino`, `profile`, `remote`.
 - **Core Bundled Packages (`packages/`, 18 packages)**:
@@ -160,11 +160,12 @@ LiTorch keeps the **core runtime, PyTorch/autograd stack, Qt 6 GUI/plotting/IDE,
   - **Homoiconic DL Compiler & Symbolic/SMT**: `sym`, `z3`, `dl_opt`, `shape_verify`, `ad_compile`
   - **Deep Learning Architectures**: `jepa`, `diffusion`, `fixedpoint`
   - **Translators, Synthesis, Tracing & OS**: `translate`, `py_compat`, `trace`, `dwim`, `os`, `vecmath`
-- **Official Sibling Repositories (28 packages, installable via `./lipip install <pkg>` or `./lipip install gh:ylecun/<repo>`)**:
+- **Official Sibling Repositories (29 packages, installable via `./lipip install <pkg>` or `./lipip install gh:ylecun/<repo>`)**:
   - [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad) — `gl3d`, `opencsg`, `cgal`
   - [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music) — `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`
   - [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim) — `mujoco`, `raylib`, `control`, `rl`
-  - [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math) — `nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm`
+  - [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math) — `nummath`, `optim`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`
+  - [`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo) — `llm`
 
 Core bundled packages are immediately importable (`(import "gui")`, `(import "plot" as 'plt)`, `(import "sym" as 'sym)`). Sibling-repo packages are installed explicitly via `lipip` (`./lipip install nummath`, `./lipip install gl3d --sys-deps`, or `./lipip install gh:ylecun/litorch-music`).
 
@@ -256,7 +257,7 @@ Native C/C++ packages declare external OS library prerequisites in `package.scm`
 ./lipip sysdeps gui
 ./lipip sysdeps cgal --dry-run
 
-# Install missing OS libraries (apt/brew/dnf/pacman/conda/pip) and build the native backend
+# Install missing OS libraries (apt/brew/dnf/pacman/vcpkg/pip) and build the native backend
 ./lipip install gui --sys-deps           # prompts [y/N] before invoking apt/brew/...
 ./lipip install music --sys-deps -y      # non-interactive install + out-of-tree build
 ./lipip install gl3d --no-sys-deps       # bypass system dependency check
@@ -274,7 +275,8 @@ For full descriptions, aliases, system dependencies, and install commands for ev
 | [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad) | `gl3d`, `opencsg`, `cgal` | `./lipip install gh:ylecun/litorch-cad --sys-deps` |
 | [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music) | `music`, `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords` | `./lipip install gh:ylecun/litorch-music --sys-deps` |
 | [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim) | `mujoco`, `raylib`, `control`, `rl` | `./lipip install gh:ylecun/litorch-sim` |
-| [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math) | `nummath`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`, `llm` | `./lipip install gh:ylecun/litorch-math` |
+| [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math) | `nummath`, `optim`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss` | `./lipip install gh:ylecun/litorch-math` |
+| [`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo) | `llm` | `./lipip install gh:ylecun/litorch-modelzoo` |
 
 <!-- doc-nav -->
 ---

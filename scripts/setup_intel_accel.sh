@@ -18,13 +18,46 @@ cd "$ROOT_DIR"
 
 install_openvino() {
     echo "=== Installing optional OpenVINO C++ SDK into .opt/openvino ==="
-    if [ ! -f ".opt/openvino/include/openvino/openvino.hpp" ]; then
-        conda create -y -p "$ROOT_DIR/.opt/openvino" -c conda-forge --override-channels \
-            libopenvino libopenvino-dev \
-            libopenvino-intel-cpu-plugin libopenvino-intel-gpu-plugin libopenvino-intel-npu-plugin \
-            libopenvino-onnx-frontend libopenvino-ir-frontend
+    if [ -f ".opt/openvino/include/openvino/openvino.hpp" ] || \
+       [ -f ".opt/openvino/runtime/include/openvino/openvino.hpp" ] || \
+       [ -f "/opt/intel/openvino/runtime/include/openvino/openvino.hpp" ]; then
+        echo "  OpenVINO C++ headers already present"
     else
-        echo "  Already present at .opt/openvino"
+        local arch uname_s distro_tag ov_ver ov_build ov_url tmp_tgz
+        uname_s="$(uname -s)"
+        arch="$(uname -m)"
+        if [ "$uname_s" = "Darwin" ]; then
+            echo "On macOS, install OpenVINO via Homebrew: brew install openvino" >&2
+            exit 1
+        fi
+        if [ "$arch" != "x86_64" ]; then
+            echo "Unsupported architecture '$arch' for automatic OpenVINO Linux archive download." >&2
+            echo "Download the OpenVINO C++ runtime from https://docs.openvino.ai and set OPENVINO_PREFIX." >&2
+            exit 1
+        fi
+        distro_tag="ubuntu24"
+        if [ -r /etc/os-release ]; then
+            case "$(. /etc/os-release && echo "${VERSION_ID:-}")" in
+                26.*) distro_tag="ubuntu26" ;;
+                24.*) distro_tag="ubuntu24" ;;
+                22.*) distro_tag="ubuntu22" ;;
+            esac
+        fi
+        ov_ver="${OPENVINO_VERSION:-2026.5.1}"
+        ov_build="${OPENVINO_BUILD:-2026.5.1.23908.ab249a03430}"
+        ov_url="${OPENVINO_URL:-https://storage.openvinotoolkit.org/repositories/openvino/packages/${ov_ver}/linux/openvino_toolkit_${distro_tag}_${ov_build}_x86_64.tgz}"
+        mkdir -p "$ROOT_DIR/.opt/openvino"
+        tmp_tgz="$(mktemp /tmp/openvino_XXXXXX.tgz)"
+        echo "  Downloading $ov_url ..."
+        if ! curl -fL "$ov_url" -o "$tmp_tgz"; then
+            rm -f "$tmp_tgz"
+            echo "Error: Failed to download OpenVINO archive ($ov_url)." >&2
+            echo "Set OPENVINO_URL or install from https://docs.openvino.ai and pass OPENVINO_PREFIX=/path/to/runtime." >&2
+            exit 1
+        fi
+        tar -xzf "$tmp_tgz" -C "$ROOT_DIR/.opt/openvino" --strip-components=1
+        rm -f "$tmp_tgz"
+        echo "  Installed OpenVINO C++ SDK into $ROOT_DIR/.opt/openvino"
     fi
     echo "=== Building build/liblitorch_ov.so ==="
     make openvino
@@ -44,7 +77,8 @@ install_xpu() {
     echo "=== Rebuilding litorch with USE_XPU=1 ==="
     make clean
     make -j"$(nproc)" USE_XPU=1 all
-    if [ -f ".opt/openvino/include/openvino/openvino.hpp" ]; then
+    if [ -f ".opt/openvino/include/openvino/openvino.hpp" ] || \
+       [ -f ".opt/openvino/runtime/include/openvino/openvino.hpp" ]; then
         make USE_XPU=1 openvino
     fi
 }

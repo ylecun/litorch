@@ -4,12 +4,13 @@ ifeq ($(UNAME_S),Darwin)
   CXX ?= clang++
   BREW_PREFIX := $(shell brew --prefix 2>/dev/null || echo /opt/homebrew)
   SYS_PREFIX ?= $(BREW_PREFIX)
+  OPT_LIBTORCH  := $(if $(wildcard .opt/libtorch/include/torch/torch.h),.opt/libtorch,)
   PY_TORCH_PREFIX := $(shell python3 -c "import torch, os; print(os.path.dirname(torch.__file__))" 2>/dev/null)
-  TORCH_PREFIX ?= $(if $(PY_TORCH_PREFIX),$(PY_TORCH_PREFIX),$(SYS_PREFIX))
+  TORCH_PREFIX ?= $(if $(OPT_LIBTORCH),$(OPT_LIBTORCH),$(if $(PY_TORCH_PREFIX),$(PY_TORCH_PREFIX),$(SYS_PREFIX)))
   USE_XPU := 0
 else
   CXX ?= g++
-  SYS_PREFIX ?= $(if $(CONDA_PREFIX),$(CONDA_PREFIX),/usr)
+  SYS_PREFIX ?= /usr
   PY_TORCH_PREFIX := $(shell python3 -c "import torch, os; print(os.path.dirname(torch.__file__))" 2>/dev/null)
   PY_TORCH_ABI := $(shell python3 -c "import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI))" 2>/dev/null)
   # Switchable hardware acceleration options:
@@ -26,9 +27,9 @@ else
   OPT_XPU_TORCH := $(firstword $(wildcard .opt/torch-xpu/lib/python*/site-packages/torch))
   OPT_LIBTORCH  := $(if $(wildcard .opt/libtorch/include/torch/torch.h),.opt/libtorch,)
   ifeq ($(USE_XPU),1)
-    TORCH_PREFIX ?= $(if $(OPT_XPU_TORCH),$(OPT_XPU_TORCH),$(if $(PY_TORCH_PREFIX),$(PY_TORCH_PREFIX),$(if $(OPT_LIBTORCH),$(OPT_LIBTORCH),$(SYS_PREFIX))))
+    TORCH_PREFIX ?= $(if $(OPT_XPU_TORCH),$(OPT_XPU_TORCH),$(if $(OPT_LIBTORCH),$(OPT_LIBTORCH),$(if $(PY_TORCH_PREFIX),$(PY_TORCH_PREFIX),$(SYS_PREFIX))))
   else
-    TORCH_PREFIX ?= $(if $(PY_TORCH_PREFIX),$(PY_TORCH_PREFIX),$(if $(OPT_LIBTORCH),$(OPT_LIBTORCH),$(SYS_PREFIX)))
+    TORCH_PREFIX ?= $(if $(OPT_LIBTORCH),$(OPT_LIBTORCH),$(if $(PY_TORCH_PREFIX),$(PY_TORCH_PREFIX),$(SYS_PREFIX)))
   endif
   CXX11_ABI ?= $(if $(PY_TORCH_ABI),$(PY_TORCH_ABI),1)
 endif
@@ -99,15 +100,15 @@ ifeq ($(UNAME_S),Darwin)
                        $(if $(HAS_LIBJPEG),-ljpeg,) $(if $(HAS_FFMPEG),-lavformat -lavcodec -lavutil -lswscale,) -lpthread
   HAS_VIDEO         := 1
 else
-  OPENVINO_PREFIX ?= $(if $(wildcard .opt/openvino/include/openvino/openvino.hpp),.opt/openvino,$(if $(wildcard $(TORCH_PREFIX_ABS)/include/openvino/openvino.hpp),$(TORCH_PREFIX_ABS),/opt/intel/openvino/runtime))
+  OPENVINO_PREFIX ?= $(if $(wildcard .opt/openvino/include/openvino/openvino.hpp),.opt/openvino,$(if $(wildcard .opt/openvino/runtime/include/openvino/openvino.hpp),.opt/openvino/runtime,$(if $(wildcard $(TORCH_PREFIX_ABS)/include/openvino/openvino.hpp),$(TORCH_PREFIX_ABS),/opt/intel/openvino/runtime)))
 
   CXXFLAGS := -std=$(CXX_STD) $(if $(filter 1,$(SANITIZE)),-O1,-O3) $(SAN_FLAGS) -Wall -Wextra -Wno-unused-parameter -D_GLIBCXX_USE_CXX11_ABI=$(CXX11_ABI) -DLITORCH_TORCH_PREFIX=\"$(TORCH_PREFIX_ABS)\" -fPIC
   ifeq ($(NATIVE_ARCH),1)
     CXXFLAGS += -march=native
   endif
 
-  # Always bind to $(CXX)'s own libstdc++.so.6 via DT_RPATH (--disable-new-dtags) so neither
-  # Conda's SYS_PREFIX/lib nor a Conda-populated LD_LIBRARY_PATH can shadow system GCC's libstdc++.
+  # Always bind to $(CXX)'s own libstdc++.so.6 via DT_RPATH (--disable-new-dtags) so a custom
+  # SYS_PREFIX/lib or LD_LIBRARY_PATH cannot shadow the system compiler's libstdc++.
   CXX_STDLIB_SO    := $(shell $(CXX) -print-file-name=libstdc++.so 2>/dev/null)
   CXX_STDLIB_RT_SO := $(shell $(CXX) -print-file-name=libstdc++.so.6 2>/dev/null)
   CXX_STDLIB_DIR   := $(if $(wildcard $(CXX_STDLIB_SO)),$(patsubst %/,%,$(dir $(CXX_STDLIB_SO))),)

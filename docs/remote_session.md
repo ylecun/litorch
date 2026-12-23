@@ -22,7 +22,7 @@ Try the end-to-end interactive demo (remote neural network training + live 2D de
                       'cmd "./litorch"
                       'gpu 0                          ; sets CUDA_VISIBLE_DEVICES=0 / ZE_AFFINITY_MASK=0
                       'env '(("OMP_NUM_THREADS" . "8"))
-                      'setup "source ~/.bashrc"       ; optional conda / module load
+                      'setup "source ~/.bashrc"       ; optional venv / module load
                       'port 22
                       'identity "~/.ssh/id_ed25519"
                       'jump "user@bastion.lab.org"    ; optional SSH ProxyJump (-J)

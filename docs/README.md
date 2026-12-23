@@ -71,7 +71,8 @@ Self-contained core packages organized under `packages/` with `package.scm` mani
 
 Specialized domain packages and their docs/examples live in four official sibling repositories registered in [`packages/registry.scm`](../packages/registry.scm) — see the **[Installable Package Catalog](package_catalog.md)** for full descriptions and install commands:
 
-- **[`ylecun/litorch-math`](https://github.com/ylecun/litorch-math)** — `nummath` (+ `optim`), `pde`, `symreg`, `nevergrad`, `graph`, `sat`, `combopt`, `faiss`, `gofai`, `prob`, `lean`, `proof_world_model`, `llm`
+- **[`ylecun/litorch-math`](https://github.com/ylecun/litorch-math)** — `nummath`, `optim`, `pde`, `symreg`, `nevergrad`, `graph`, `sat`, `combopt`, `faiss`, `gofai`, `prob`, `lean`, `proof_world_model`
+- **[`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo)** — `llm`
 - **[`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad)** — `gl3d` (Qt 6 + OpenGL 3.3 Core), `opencsg` (OpenCSG 1.8.2), `cgal` (CGAL 6.x exact B-Rep CAD)
 - **[`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim)** — `mujoco` (MuJoCo robotics), `raylib` (raylib 5.5 2D/3D engine), `control` (CEM/MPPI/iLQR/MPC), `rl` (Bandits, DQN/PPO/TD3/SAC, MCTS)
 - **[`ylecun/litorch-music`](https://github.com/ylecun/litorch-music)** — `music` (PipeWire/ALSA & CoreAudio/CoreMIDI), `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`

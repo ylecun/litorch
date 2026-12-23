@@ -12,5 +12,4 @@
     (apt . ("qt6-base-dev"))
     (brew . ("qt@6"))
     (dnf . ("qt6-qtbase-devel"))
-    (pacman . ("qt6-base"))
-    (conda . ("qt6-main"))))))
+    (pacman . ("qt6-base"))))))

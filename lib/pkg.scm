@@ -87,7 +87,7 @@
   "Optional list of remote registry URLs or local `.scm` registry files searched by `install-package`.")
 
 (define *lipip-sys-pkg-manager* #f
-  "Optional override for the host system package manager used by `install-system-deps!` (`'apt`, `'brew`, `'dnf`, `'pacman`, `'conda`, `'pip`, or `#f` for auto-detect).")
+  "Optional override for the host system package manager used by `install-system-deps!` (`'apt`, `'brew`, `'dnf`, `'pacman`, `'vcpkg`, `'pip`, or `#f` for auto-detect).")
 
 (define *lipip-auto-install-sys-deps* #f
   "When `#t`, `install-package` automatically installs missing `system-deps` without requiring `'sys-deps 'install` / `--sys-deps`.")
@@ -720,7 +720,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
     ((eq? mgr 'brew)   (and (%pkg-find-exe "brew") #t))
     ((eq? mgr 'dnf)    (and (%pkg-find-exe "dnf") #t))
     ((eq? mgr 'pacman) (and (%pkg-find-exe "pacman") #t))
-    ((eq? mgr 'conda)  (and (%pkg-find-exe "conda") #t))
+    ((eq? mgr 'vcpkg)  (and (%pkg-find-exe "vcpkg") #t))
     ((eq? mgr 'pip)    (and (or (%pkg-find-exe "python3") (%pkg-find-exe "pip3") (%pkg-find-exe "pip")) #t))
     (else #f)))
 
@@ -728,9 +728,9 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
   (let* ((pref (if (and (pair? rest) (car rest)) (car rest) *lipip-sys-pkg-manager*))
          (plat (try (os-platform) (catch _ 'linux)))
          (base (cond
-                 ((eq? plat 'macos)   '(brew conda pip))
-                 ((eq? plat 'windows) '(conda pip))
-                 (else                '(apt dnf pacman brew conda pip))))
+                 ((eq? plat 'macos)   '(brew pip))
+                 ((eq? plat 'windows) '(vcpkg pip))
+                 (else                '(apt dnf pacman brew pip))))
          (avail (filter %pkg-manager-available? base)))
     (if pref
         (cons pref (filter (lambda (m) (not (eq? m pref))) avail))
@@ -753,16 +753,14 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
 (define (%pkg-include-search-dirs)
   (let* ((repo   (%pkg-repo-root))
          (sys-p  (or (getenv "LITORCH_SYS_PREFIX") (getenv "SYS_PREFIX")))
-         (conda  (getenv "CONDA_PREFIX"))
          (opt-subs '("cgal" "faiss" "ffmpeg" "mujoco" "raylib" "opencsg" "openvino"))
-         (opt-dirs (map (lambda (sub) (%path-join (%path-join (%path-join repo ".opt") sub) "include")) opt-subs)))
+         (opt-dirs (append
+                     (map (lambda (sub) (%path-join (%path-join (%path-join repo ".opt") sub) "include")) opt-subs)
+                     (list (%path-join repo ".opt/openvino/runtime/include")))))
     (%dedup-strings
       (append
         (if (and sys-p (> (string-length sys-p) 0))
             (list (%path-join sys-p "include") (%path-join sys-p "include/qt6"))
-            '())
-        (if (and conda (> (string-length conda) 0))
-            (list (%path-join conda "include") (%path-join conda "include/qt6"))
             '())
         opt-dirs
         (list "/opt/homebrew/include"
@@ -848,7 +846,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
       ((eq? mgr 'brew)   (append (list "brew" "install") clean))
       ((eq? mgr 'dnf)    (with-sudo (append (list "dnf" "install" "-y") clean)))
       ((eq? mgr 'pacman) (with-sudo (append (list "pacman" "-S" "--noconfirm" "--needed") clean)))
-      ((eq? mgr 'conda)  (append (list "conda" "install" "-y" "-c" "conda-forge") clean))
+      ((eq? mgr 'vcpkg)  (append (list "vcpkg" "install") clean))
       ((eq? mgr 'pip)    (append (list "python3" "-m" "pip" "install") clean))
       (else #f))))
 
@@ -944,7 +942,7 @@ can compile cleanly against the active LiTorch headers and LibTorch installation
 (define (check-system-deps target . opts)
   "Check external C/C++/system library prerequisites (`system-deps`) for `target`
 (a package name, directory path, or `package.scm` manifest alist).
-Options: `'quiet? #f`, `'manager #f` (e.g. `'apt`, `'brew`, `'dnf`, `'pacman`, `'conda`, `'pip`).
+Options: `'quiet? #f`, `'manager #f` (e.g. `'apt`, `'brew`, `'dnf`, `'pacman`, `'vcpkg`, `'pip`).
 Returns an alist with `'name`, `'present`, `'missing`, `'manager`, `'install-cmd`, `'install-cmds`, `'unmapped`, and `'ok?`."
   (let* ((cfg     (%pkg-parse-opts opts '((quiet? . #f) (manager . #f))))
          (quiet?  (dict-ref cfg 'quiet? #f))
@@ -1006,7 +1004,7 @@ Returns an alist with `'name`, `'present`, `'missing`, `'manager`, `'install-cmd
 
 (define (install-system-deps! target . opts)
   "Check and (with opt-in or confirmation) install missing external system dependencies for `target`
-using the host package manager (`apt-get`, `brew`, `dnf`, `pacman`, `conda`, or `pip`).
+using the host package manager (`apt-get`, `brew`, `dnf`, `pacman`, `vcpkg`, or `pip`).
 Options: `'yes? #f`, `'dry-run? #f`, `'manager #f`, `'quiet? #f`."
   (let* ((cfg      (%pkg-parse-opts opts '((yes? . #f) (dry-run? . #f) (manager . #f) (quiet? . #f))))
          (yes?     (or (dict-ref cfg 'yes? #f) *lipip-auto-install-sys-deps*))

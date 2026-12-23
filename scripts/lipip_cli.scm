@@ -18,7 +18,7 @@
   (println "  -U, --upgrade                     Reinstall / upgrade if already installed")
   (println "  -e, --editable                    Install local directory as editable symlink")
   (println "  --no-deps                         Skip installing package dependencies")
-  (println "  --sys-deps, --install-sys-deps    Auto-install missing OS/system libraries via apt/brew/dnf/pacman/conda")
+  (println "  --sys-deps, --install-sys-deps    Auto-install missing OS/system libraries via apt/brew/dnf/pacman/vcpkg")
   (println "  --no-sys-deps                     Skip checking external system library prerequisites")
   (println "  -y, --yes                         Skip confirmation prompt when installing system dependencies")
   (println "  --user                            Install into user-global ~/.litorch instead of <litorch-root>/local")
@@ -28,7 +28,7 @@
   (println "  --install                         Install missing system dependencies using the host package manager")
   (println "  --dry-run                         Print the resolved system install command(s) without executing")
   (println "  -y, --yes                         Skip confirmation prompt")
-  (println "  --manager MGR                     Force package manager (apt, brew, dnf, pacman, conda, pip)"))
+  (println "  --manager MGR                     Force package manager (apt, brew, dnf, pacman, vcpkg, pip)"))
 
 (define (strip-user-flag! args)
   (let loop ((xs args) (acc '()))

@@ -234,8 +234,8 @@ QApplication* ensure_app() {
             g_app = existing;
         } else {
 #ifdef __linux__
-            // Under Wayland with XWayland active (DISPLAY set), conda's qt6-main typically
-            // ships libqxcb.so without libqwayland*.so. Proactively select "xcb" when the
+            // Under Wayland with XWayland active (DISPLAY set), minimal Qt 6 installations may
+            // ship libqxcb.so without libqwayland*.so. Proactively select "xcb" when the
             // Wayland QPA plugin is absent so Qt does not emit a warning before falling back.
             if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM") &&
                 (qEnvironmentVariableIsSet("WAYLAND_DISPLAY") ||

@@ -44,16 +44,14 @@
       (apt . ("libavformat-dev" "libavcodec-dev" "libavutil-dev" "libswscale-dev"))
       (brew . ("ffmpeg"))
       (dnf . ("ffmpeg-free-devel"))
-      (pacman . ("ffmpeg"))
-      (conda . ("ffmpeg")))
+      (pacman . ("ffmpeg")))
      ((name . "libjpeg")
       (pkg-config . "libjpeg")
       (header . "jpeglib.h")
       (apt . ("libjpeg-dev"))
       (brew . ("jpeg-turbo"))
       (dnf . ("libjpeg-turbo-devel"))
-      (pacman . ("libjpeg-turbo"))
-      (conda . ("libjpeg-turbo")))))
+      (pacman . ("libjpeg-turbo")))))
    (description . "V4L2 (Linux) & AVFoundation (macOS) live camera capture & FFmpeg video I/O into PyTorch Tensors"))
 
   ((name . "data")
@@ -216,8 +214,7 @@
       (apt . ("qt6-base-dev"))
       (brew . ("qt@6"))
       (dnf . ("qt6-qtbase-devel"))
-      (pacman . ("qt6-base"))
-      (conda . ("qt6-main")))))
+      (pacman . ("qt6-base")))))
    (description . "Qt 6 OOP GUI toolkit with non-blocking Live REPL event multiplexing, Canvas, Sprites, Plots"))
 
   ((name . "plot")
@@ -233,8 +230,7 @@
       (apt . ("qt6-base-dev"))
       (brew . ("qt@6"))
       (dnf . ("qt6-qtbase-devel"))
-      (pacman . ("qt6-base"))
-      (conda . ("qt6-main")))))
+      (pacman . ("qt6-base")))))
    (description . "Matplotlib-style 2D/3D plotting package (line, scatter, bar, hist, imshow, contour, 3D surface, Qt 6 viewer & SVG/PNG export)"))
 
   ((name . "ide")
@@ -250,8 +246,7 @@
       (apt . ("qt6-base-dev"))
       (brew . ("qt@6"))
       (dnf . ("qt6-qtbase-devel"))
-      (pacman . ("qt6-base"))
-      (conda . ("qt6-main")))))
+      (pacman . ("qt6-base")))))
    (description . "Self-hosted LiTorch Qt 6 IDE with Emacs/Standard/Vim modes, live REPL, Preferences, Translator & Inspector"))
 
   ((name . "remote_session")
@@ -267,8 +262,7 @@
       (apt . ("qt6-base-dev"))
       (brew . ("qt@6"))
       (dnf . ("qt6-qtbase-devel"))
-      (pacman . ("qt6-base"))
-      (conda . ("qt6-main")))))
+      (pacman . ("qt6-base")))))
    (description . "Remote LiTorch GPU/cluster sessions over SSH, Slurm, or TCP controlled by a local Live REPL with Qt 6 live plots & sliders"))
 
   ;; ==================== Official Sibling Repository: ylecun/litorch-cad ====================
@@ -290,8 +284,7 @@
       (apt . ("qt6-base-dev"))
       (brew . ("qt@6"))
       (dnf . ("qt6-qtbase-devel"))
-      (pacman . ("qt6-base"))
-      (conda . ("qt6-main")))
+      (pacman . ("qt6-base")))
      ((name . "OpenGL headers")
       (os . (linux))
       (pkg-config . "gl")
@@ -318,8 +311,7 @@
       (apt . ("qt6-base-dev"))
       (brew . ("qt@6"))
       (dnf . ("qt6-qtbase-devel"))
-      (pacman . ("qt6-base"))
-      (conda . ("qt6-main")))
+      (pacman . ("qt6-base")))
      ((name . "OpenGL headers")
       (os . (linux))
       (pkg-config . "gl")
@@ -345,8 +337,7 @@
       (apt . ("libcgal-dev" "libeigen3-dev" "libgmp-dev" "libmpfr-dev"))
       (brew . ("cgal" "eigen" "gmp" "mpfr"))
       (dnf . ("CGAL-devel" "eigen3-devel" "gmp-devel" "mpfr-devel"))
-      (pacman . ("cgal" "eigen" "gmp" "mpfr"))
-      (conda . ("cgal-cpp" "eigen")))))
+      (pacman . ("cgal" "eigen" "gmp" "mpfr")))))
    (description . "CGAL 6.x exact B-Rep solid modeling: exact booleans, 3D Minkowski sum, Convex Hull, SDF, STL/OBJ"))
 
   ;; ==================== Official Sibling Repository: ylecun/litorch-music ====================
@@ -515,11 +506,21 @@
    (ref . "main")
    (subdir . "packages/nummath")
    (alias . "nm")
-   (examples . ("examples/applied-math/nummath_demo.scm"
-                "examples/applied-math/optim_demo.scm"
+   (examples . ("examples/applied-math/nummath_demo.scm"))
+   (docs . ("packages/nummath/README.md"))
+   (description . "Applied mathematics & numerical methods: ODEs, quadrature, roots, splines, special functions, iterative linalg, LP/QP/ADMM"))
+
+  ((name . "optim")
+   (version . "1.0.0")
+   (kind . git)
+   (url . "https://github.com/ylecun/litorch-math.git")
+   (ref . "main")
+   (subdir . "packages/optim")
+   (alias . "opt")
+   (examples . ("examples/applied-math/optim_demo.scm"
                 "examples/applied-math/optim_gui_demo.scm"))
-   (docs . ("docs/nummath.md" "docs/optim.md"))
-   (description . "Applied mathematics & numerical methods: ODEs, quadrature, roots, splines, special functions, iterative linalg, LP/QP/ADMM, L-BFGS"))
+   (docs . ("packages/optim/README.md"))
+   (description . "Numerical & scientific optimization: Strong-Wolfe line search, Nonlinear & Linear CG, BFGS, L-BFGS, Hessian-Free Newton-CG, Barzilai-Borwein, Nelder-Mead, and minimize"))
 
   ((name . "pde")
    (version . "1.0.0")
@@ -595,6 +596,8 @@
    (ref . "main")
    (subdir . "packages/prob")
    (alias . "prob")
+   (examples . ("examples/applied-math/prob_demo.scm"))
+   (docs . ("packages/prob/README.md"))
    (description . "Differentiable probabilistic programming: 9 distributions, MAP, SVI, HMC, and Importance Sampling"))
 
   ((name . "gofai")
@@ -644,19 +647,20 @@
      ((name . "Meta FAISS C++ library (libfaiss)")
       (header . "faiss/Index.h")
       (apt . ("libfaiss-dev"))
-      (brew . ("faiss"))
-      (conda . ("libfaiss")))))
+      (brew . ("faiss")))))
    (description . "Meta FAISS vector similarity search (Flat, IVF, SQ8, PQ, HNSW) & K-Means clustering"))
+
+  ;; ==================== Official Sibling Repository: ylecun/litorch-modelzoo ====================
 
   ((name . "llm")
    (version . "1.0.0")
    (kind . git)
-   (url . "https://github.com/ylecun/litorch-math.git")
+   (url . "https://github.com/ylecun/litorch-modelzoo.git")
    (ref . "main")
    (subdir . "packages/llm")
    (alias . "llm")
    (examples . ("examples/llm_generate_demo.scm"
                 "examples/llm_chatbot_demo.scm"))
-   (docs . ("docs/llm.md"))
+   (docs . ("packages/llm/README.md"))
    (description . "Native Hugging Face open-weights LLM runtime (Qwen3, Qwen2.5, Llama 3, Mistral): RoPE, GQA, SwiGLU, KV-cache, safetensors, C++17 BPE"))
 )
