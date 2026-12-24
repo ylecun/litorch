@@ -3,7 +3,7 @@
 This page lists every package registered in [`packages/registry.scm`](../packages/registry.scm) and manageable via **`./lipip`** (or `(install-package "<name>")` inside the LiTorch REPL).
 
 Packages are organized into three tiers:
-1. **[Installable Packages from Official Sibling Repositories](#1-installable-packages-from-official-sibling-repositories-29-packages)** — 29 specialized domain packages across 5 GitHub repositories (`litorch-math`, `litorch-cad`, `litorch-sim`, `litorch-music`, `litorch-modelzoo`), installed cleanly into `local/` via `./lipip install <pkg>`.
+1. **[Installable Packages from Official Sibling Repositories](#1-installable-packages-from-official-sibling-repositories-35-packages)** — 35 specialized domain packages across 5 GitHub repositories (`litorch-math`, `litorch-cad`, `litorch-sim`, `litorch-music`, `litorch-modelzoo`), installed cleanly into `local/` via `./lipip install <pkg>`.
 2. **[Core Bundled Packages (`packages/`)](#2-core-bundled-packages-packages-19-packages)** — 19 core packages included with LiTorch (immediately importable with `(import "<name>")`, with optional native builds via `./lipip`).
 3. **[Built-in Standard Libraries (`lib/`)](#3-built-in-standard-libraries-lib-8-libraries)** — 8 core standard libraries shipping in `lib/` (some with optional native extensions).
 
@@ -38,7 +38,7 @@ For full details on writing, publishing, and managing packages, see [Module & Pa
 
 ---
 
-## 1. Installable Packages from Official Sibling Repositories (29 Packages)
+## 1. Installable Packages from Official Sibling Repositories (35 Packages)
 
 Click any package name to open its full `README.md`. You can install individual packages (`./lipip install <pkg>`) or an entire repository bundle (`./lipip install gh:ylecun/<repo>`).
 
@@ -106,13 +106,19 @@ Install all 8 packages at once: `./lipip install gh:ylecun/litorch-music --sys-d
 
 ---
 
-### 1.5 Pretrained Model Zoo & Open-Weights LLMs — [`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo)
+### 1.5 Pretrained Model Zoo & Open-Weights Foundation Models — [`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo)
 
-Install the bundle: `./lipip install gh:ylecun/litorch-modelzoo`
+Install all 7 packages at once: `./lipip install gh:ylecun/litorch-modelzoo`
 
 | Package | Install | Description |
 | :--- | :--- | :--- |
-| [**`llm`**](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/llm/README.md) | `./lipip install llm` | Native Hugging Face open-weights LLM runtime (Qwen3, Qwen2.5, Llama 3, Mistral, Ministral 3, SmolLM2; alias `llm`): RoPE, GQA, QK-RMSNorm, SwiGLU, incremental KV-cache, sharded `.safetensors` loader/saver, zero-dependency C++17 BPE tokenizer, and streaming chat generation. |
+| [**`modelzoo`**](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/modelzoo/README.md) | `./lipip install modelzoo` | Unified Model Zoo hub & catalog (alias `zoo`): `zoo-list`/`zoo-search`/`zoo-info`/`zoo-load` cross-modality dispatcher, zero-dependency C++17 JSON parser & Hugging Face BPE tokenizer, sharded `.safetensors` hub I/O, precision-safe lazy layers, and 1D/2D/3D RoPE. |
+| [**`llm`**](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/llm/README.md) | `./lipip install llm` | Native Hugging Face open-weights LLM, Sparse MoE & SSM runtime (alias `llm`): Qwen3 / Qwen3-MoE, Qwen2/2.5, Llama 3, Mistral / Ministral 3, SmolLM2, Gemma 2/3 (GeGLU, `1+w` RMSNorm, softcap, alternating SWA), Phi-3/4 (LongRoPE, fused QKV/GateUp), DeepSeek-V3 MLA + shared/routed MoE, GPT-OSS, and Mamba S6 (O(1) recurrent SSM cache). *Deps: `modelzoo`.* |
+| [**`vision`**](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/vision/README.md) | `./lipip install vision` | Pretrained Vision Foundation Models (alias `vis`): DINOv2 (registers + bicubic PE interpolation), DINOv3 (2D RoPE + SwiGLU), CLIP & SigLIP/SigLIP-2 (MAP attention pooling & zero-shot), SAM / SAM-2 (promptable Two-Way Transformer segmentation), Depth Anything V2 (DPT neck), and V-JEPA 2 (3D tubelet + 3D RoPE video encoder & masked predictor). *Deps: `modelzoo`.* |
+| [**`vlm`**](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/vlm/README.md) | `./lipip install vlm` | Multimodal Vision-Language Models with KV-cached generation (alias `vlm`): LLaVA, Qwen2/2.5-VL (2D-RoPE ViT + 2×2 spatial patch merger), PaliGemma (SigLIP + Gemma), and InternVL (2×2 pixel-unshuffle + MLP projector). *Deps: `modelzoo`, `llm`, `vision`.* |
+| [**`speech`**](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/speech/README.md) | `./lipip install speech` | Audio & Speech Foundation Models (alias `speech`): Whisper encoder-decoder ASR (incremental encoder/decoder KV-cache + HF save/load), Wav2Vec 2.0 / HuBERT (7-layer waveform CNN + Transformer + CTC greedy decode), and EnCodec / DAC (SEANet + Residual Vector Quantizer neural codec). *Deps: `modelzoo`.* |
+| [**`genmodels`**](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/genmodels/README.md) | `./lipip install genmodels` | Generative Image & Video Models (alias `gen`): AutoencoderKL VAE (SD/SDXL 4-ch & FLUX 16-ch), DiT (AdaLN-Zero + CFG Rectified Flow sampler), FLUX / SD3 MMDiT (dual-stream joint attention + single-stream 2D-RoPE), and VideoDiT (3D patchify + 3D RoPE). *Deps: `modelzoo`.* |
+| [**`detection`**](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/detection/README.md) | `./lipip install detection` | Object Detection & Universal Segmentation (alias `det`): DETR (2D sinusoidal PE + Transformer + differentiable GIoU), YOLOv8 / YOLO11 (C2f + SPPF + PANet + anchor-free DFL head + NMS), and Mask2Former (FPN Pixel Decoder + masked-attention Transformer). *Deps: `modelzoo`.* |
 
 ---
 

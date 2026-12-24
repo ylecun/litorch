@@ -20,7 +20,9 @@
 ;; ==================== Native C++17 Safetensors Reader ====================
 
 (define-native-module
+  (c-include "<cmath>")
   (c-include "<filesystem>")
+  (c-include "<limits>")
   ((%st-open-and-keys (path string) -> string)
    "Internal C++17 safetensors header parser: opens file, caches header metadata, returns handle + keys."
    (c-inline
@@ -291,6 +293,62 @@
            throw litorch::LispError(\"safetensors: tensor key not found: \" + v_key);
        }
        const STMeta& m = ite->second;
+       if (m.dtype == \"F8_E4M3\" || m.dtype == \"F8_E5M2\") {
+           bool is_e4m3 = (m.dtype == \"F8_E4M3\");
+           static float lut_e4m3[256];
+           static float lut_e5m2[256];
+           static bool lut_ready = false;
+           if (!lut_ready) {
+               for (int b = 0; b < 256; ++b) {
+                   float sign = (b & 0x80) ? -1.0f : 1.0f;
+                   // OCP FP8 E4M3FN (bias=7, 0x7F/0xFF=NaN, no inf)
+                   int e4 = (b >> 3) & 0xF;
+                   int m3 = b & 0x7;
+                   if (e4 == 0) {
+                       lut_e4m3[b] = (m3 == 0) ? (sign * 0.0f) : (sign * std::ldexp(float(m3), -9));
+                   } else if (e4 == 15 && m3 == 7) {
+                       lut_e4m3[b] = std::numeric_limits<float>::quiet_NaN();
+                   } else {
+                       lut_e4m3[b] = sign * std::ldexp(1.0f + float(m3) * 0.125f, e4 - 7);
+                   }
+                   // IEEE/OCP FP8 E5M2 (bias=15)
+                   int e5 = (b >> 2) & 0x1F;
+                   int m2 = b & 0x3;
+                   if (e5 == 0) {
+                       lut_e5m2[b] = (m2 == 0) ? (sign * 0.0f) : (sign * std::ldexp(float(m2), -16));
+                   } else if (e5 == 31) {
+                       lut_e5m2[b] = (m2 == 0) ? (sign * std::numeric_limits<float>::infinity())
+                                               : std::numeric_limits<float>::quiet_NaN();
+                   } else {
+                       lut_e5m2[b] = sign * std::ldexp(1.0f + float(m2) * 0.25f, e5 - 15);
+                   }
+               }
+               lut_ready = true;
+           }
+           uint64_t nbytes = m.end - m.start;
+           auto t = torch::empty(m.shape, torch::TensorOptions().dtype(torch::kFloat32));
+           uint64_t numel = uint64_t(t.numel());
+           if (nbytes != numel) {
+               throw litorch::LispError(\"safetensors: byte size mismatch for FP8 tensor \" + v_key);
+           }
+           if (nbytes > 0) {
+               std::vector<uint8_t> raw(static_cast<size_t>(nbytes));
+               std::FILE* f = std::fopen(v_path.c_str(), \"rb\");
+               if (!f) throw litorch::LispError(\"safetensors: cannot open file: \" + v_path);
+               if (::fseeko(f, off_t(hc.data_base + m.start), SEEK_SET) != 0 ||
+                   std::fread(raw.data(), 1, size_t(nbytes), f) != size_t(nbytes)) {
+                   std::fclose(f);
+                   throw litorch::LispError(\"safetensors: read error for FP8 tensor \" + v_key);
+               }
+               std::fclose(f);
+               const float* lut = is_e4m3 ? lut_e4m3 : lut_e5m2;
+               float* dst = t.data_ptr<float>();
+               for (uint64_t i = 0; i < numel; ++i) {
+                   dst[i] = lut[raw[size_t(i)]];
+               }
+           }
+           return t;
+       }
        torch::ScalarType st = torch::kFloat32;
        if      (m.dtype == \"F32\")  st = torch::kFloat32;
        else if (m.dtype == \"F64\")  st = torch::kFloat64;
