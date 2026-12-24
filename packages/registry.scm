@@ -675,7 +675,7 @@
                 "examples/llm_generate_demo.scm"
                 "examples/llm_chatbot_demo.scm"))
    (docs . ("packages/llm/README.md"))
-   (description . "Native Hugging Face open-weights LLM, MoE & SSM runtime (Qwen3/Qwen3-MoE, Llama 3, Mistral/Ministral 3, Gemma 2/3, Phi-3/4, DeepSeek-V3 MLA, GPT-OSS, Mamba S6)"))
+   (description . "Native Hugging Face open-weights LLM, MoE & Hybrid SSM runtime (Qwen3/MoE, Llama 3, Mistral/Ministral 3, Gemma 2/3, Phi-3/4, DeepSeek-V3 MLA, GPT-OSS, Meta Muse Glimmer, NVIDIA Nemotron-H/3, Mamba S6)"))
 
   ((name . "vision")
    (version . "1.0.0")
@@ -699,7 +699,7 @@
    (dependencies . ("modelzoo" "llm" "vision"))
    (examples . ("examples/vlm_zoo_demo.scm"))
    (docs . ("packages/vlm/README.md"))
-   (description . "Multimodal Vision-Language Models: LLaVA, Qwen2/2.5-VL (2D-RoPE ViT + patch merger), PaliGemma (SigLIP + Gemma), and InternVL (pixel-unshuffle) with KV-cached generation"))
+   (description . "Multimodal Vision-Language Models: LLaVA, Qwen2/2.5-VL, PaliGemma, InternVL, and Meta Muse Glimmer (Perception ViT + 3:1 SWA/NoPE) with KV-cached generation"))
 
   ((name . "speech")
    (version . "1.0.0")
