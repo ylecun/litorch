@@ -126,8 +126,65 @@
     (visit root)))
 
 ;; ============================================================================
+;; Optional Lazy Triton GPU Kernel Dispatch (Zero Overhead on CPU)
+;; ============================================================================
+
+(define *nn-use-triton* 'auto
+  "Controls automatic Triton GPU kernel acceleration in `lib/nnlib` (`'auto` [default], `#t`, or `#f`).
+When enabled and a GPU (`xpu`/`cuda`) tensor enters `RMSNorm` or `SwiGLUMLP`, `nnlib` lazily loads
+`packages/triton` (if `build/liblitorch_triton.so` is present) and runs AOT-compiled fused GPU kernels.")
+
+(define %nn-triton-mod #f)
+(define %nn-triton-checked? #f)
+(define %nn-triton-rmsnorm-fn #f)
+(define %nn-triton-swiglu-fn #f)
+
+(define (%nn-gpu-tensor? t)
+  (and (tensor? t)
+       (let ((d (t 'device)))
+         (or (eq? d 'xpu)
+             (eq? d 'cuda)
+             (let* ((s (symbol->string d))
+                    (n (string-length s)))
+               (or (and (>= n 4) (string=? (substring s 0 4) "xpu:"))
+                   (and (>= n 5) (string=? (substring s 0 5) "cuda:"))))))))
+
+(define (%nn-ensure-triton!)
+  (cond
+    ((not *nn-use-triton*) #f)
+    (%nn-triton-mod %nn-triton-mod)
+    (%nn-triton-checked? #f)
+    (else
+     (set! %nn-triton-checked? #t)
+     (let ((m (try (import-module "triton") (catch _ #f))))
+       (if (and m (try ((module-ref m 'triton-available?)) (catch _ #f)))
+           (begin
+             (set! %nn-triton-mod m)
+             (set! %nn-triton-rmsnorm-fn (module-ref m 'triton-rmsnorm))
+             (set! %nn-triton-swiglu-fn  (module-ref m 'triton-swiglu))
+             m)
+           #f)))))
+
+(define (nn-enable-triton! . rest)
+  "Enable or disable automatic Triton GPU kernel dispatch in `lib/nnlib`.
+Usage: `(nn-enable-triton!)`, `(nn-enable-triton! #t)`, `(nn-enable-triton! #f)`, or `(nn-enable-triton! 'auto)`.
+Returns `#t` if Triton GPU acceleration is active, `#f` otherwise."
+  (let ((flag (if (pair? rest) (car rest) #t)))
+    (set! *nn-use-triton* flag)
+    (when flag (set! %nn-triton-checked? #f))
+    (if flag (not (not (%nn-ensure-triton!))) #f)))
+
+(define (nn-triton-active?)
+  "Return `#t` if automatic Triton GPU kernel dispatch in `lib/nnlib` is enabled and available."
+  (and (not (not *nn-use-triton*)) (not (not (%nn-ensure-triton!)))))
+
+;; ============================================================================
 ;; Module Base Class
 ;; ============================================================================
+
+(define *nn-forward-hook* #f
+  "Optional forward-pass instrumentation hook `(lambda (mod args invoke-fn) ...)` used by `profile-model`.
+When `#f` (default), `Module.call` dispatches directly to `forward` with zero hook overhead.")
 
 (define-class Module ()
   "Base class for all neural network modules in `lib/nnlib`.
@@ -144,7 +201,9 @@ Supports callable syntax `(mod x ...)`, recursive `(train!)` / `(eval!)`,
 
   (method (call . args)
     "Callable object protocol: `(mod x ...)` invokes `(mod 'forward x ...)`."
-    (apply send self 'forward args))
+    (if *nn-forward-hook*
+        (*nn-forward-hook* self args (lambda () (apply send self 'forward args)))
+        (apply send self 'forward args)))
 
   (method (forward x)
     "Default forward pass (identity); override in subclasses."
@@ -244,24 +303,97 @@ Default implementation automatically moves discovered non-grad tensor fields."
     (for-each (lambda (m) (m 'reset-parameters!)) (self 'submodules))
     self)
 
-  (method (save-weights! dir)
-    "Save all parameter tensors in deterministic order into directory `dir` via `tensor-save`."
-    (mkdir-p dir)
-    (let loop ((i 0) (ps (self 'parameters)))
-      (when (not (null? ps))
-        (tensor-save ((car ps) 'to 'cpu) (format "~a/param_~a.pt" dir i))
-        (loop (+ i 1) (cdr ps))))
-    #t)
+  (method (state-dict)
+    "Return a dict mapping deterministic dotted parameter & buffer names (e.g. \"conv1.weight\",
+\"bn1.running-mean\", \"layers.0.weight\") to live tensors across this module and all submodules."
+    (let ((sd (make-dict))
+          (visited '()))
+      (define (state-tensor? v)
+        (or (%nn-param-tensor? v) (%nn-buffer-tensor? v)))
+      (define (walk m pfx)
+        (when (and (%nn-module? m) (not (memq m visited)))
+          (set! visited (cons m visited))
+          (for-each
+            (lambda (f)
+              (unless (or (eq? f 'training?) (eq? f 'device))
+                (let* ((v   (field m f))
+                       (fn  (symbol->string f))
+                       (key (if (= (string-length pfx) 0) fn (string-append pfx "." fn))))
+                  (cond
+                    ((state-tensor? v)
+                     (dict-set! sd key v))
+                    ((%nn-module? v)
+                     (walk v key))
+                    ((list? v)
+                     (let loop ((xs v) (idx 0))
+                       (when (pair? xs)
+                         (let ((el   (car xs))
+                               (ekey (string-append key "." (number->string idx))))
+                           (cond ((state-tensor? el) (dict-set! sd ekey el))
+                                 ((%nn-module? el)   (walk el ekey))))
+                         (loop (cdr xs) (+ idx 1)))))
+                    ((vector? v)
+                     (let ((n (vector-length v)))
+                       (let loop ((idx 0))
+                         (when (< idx n)
+                           (let ((el   (vector-ref v idx))
+                                 (ekey (string-append key "." (number->string idx))))
+                             (cond ((state-tensor? el) (dict-set! sd ekey el))
+                                   ((%nn-module? el)   (walk el ekey))))
+                           (loop (+ idx 1))))))))))
+            (class-fields (class-of m)))))
+      (walk self "")
+      sd))
 
-  (method (load-weights! dir)
-    "Load saved parameter tensors from directory `dir` in place via `tensor-load`."
-    (no-grad
-      (let loop ((i 0) (ps (self 'parameters)))
-        (when (not (null? ps))
-          (let* ((p (car ps))
-                 (loaded (tensor-load (format "~a/param_~a.pt" dir i))))
-            (p 'copy! (loaded 'to (p 'device))))
-          (loop (+ i 1) (cdr ps)))))
+  (method (load-state-dict! sd . rest)
+    "Load tensors from `sd` (a dict of string-key -> tensor, e.g. from `state-dict` or `safetensors-load`)
+into this module's parameters and buffers in place. Optional `'strict #t|#f` (default `#t`)."
+    (let* ((cfg     (%nn-parse-opts rest '((strict . #t))))
+           (strict? (dict-ref cfg 'strict #t))
+           (cur     (self 'state-dict))
+           (missing '()))
+      (no-grad
+        (for-each
+          (lambda (k)
+            (let ((dst (dict-ref cur k)))
+              (if (dict-has? sd k)
+                  (let ((src (dict-ref sd k)))
+                    (dst 'copy! ((src 'to (dst 'device)) 'to (dst 'dtype))))
+                  (set! missing (cons k missing)))))
+          (dict-keys cur)))
+      (when (and strict? (pair? missing))
+        (error "load-state-dict!: missing keys:" (reverse missing)))
+      self))
+
+  (method (save-weights! path . rest)
+    "Save all parameters and buffers of this module as a single `.safetensors` file.
+If `path` ends with \".safetensors\", writes directly to `path`; otherwise treats `path` as a
+directory and writes `<path>/model.safetensors`. Optional 2nd arg: metadata dict."
+    (let* ((meta   (if (pair? rest) (car rest) #f))
+           (stfile (if (%path-ends-with? path ".safetensors")
+                       path
+                       (begin (mkdir-p path) (%path-join path "model.safetensors")))))
+      (safetensors-save stfile (self 'state-dict) meta)
+      #t))
+
+  (method (load-weights! path . rest)
+    "Load saved parameters and buffers from a `.safetensors` file, `<dir>/model.safetensors`,
+or legacy `<dir>/param_*.pt` directory. Optional `'strict #t|#f`."
+    (let* ((st-path (cond
+                      ((%path-ends-with? path ".safetensors") path)
+                      ((regular-file? (%path-join path "model.safetensors"))
+                       (%path-join path "model.safetensors"))
+                      (else #f))))
+      (if st-path
+          (apply send self 'load-state-dict! (safetensors-load st-path) rest)
+          ;; Legacy fallback: directory of param_0.pt, param_1.pt, ...
+          (no-grad
+            (let loop ((i 0) (ps (self 'parameters)))
+              (when (not (null? ps))
+                (let* ((p (car ps))
+                       (loaded (tensor-load (format "~a/param_~a.pt" path i))))
+                  (p 'copy! (loaded 'to (p 'device))))
+                (loop (+ i 1) (cdr ps)))))))
     self))
 
 ;; ============================================================================

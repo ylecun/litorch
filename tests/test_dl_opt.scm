@@ -108,6 +108,40 @@
 (chk "Conv2d+BatchNorm2d folded output matches original to < 1e-4"
      (< (((tensor-abs (- y-raw y-fcnn)) 'max) 'item) 1e-4))
 
+;; 6. Triton GPU Backend Integration in `dl_opt` (`'backend 'triton` & `dl-gpu-source 'triton`)
+(when (try (begin (import-module "triton") #t) (catch _ #f))
+  (let ((tr-srcs (dl-gpu-source '(+ (* (nn-silu x) y) (nn-gelu x)) 'triton)))
+    (chk "dl-gpu-source 'triton emits forward+backward @triton.jit kernels"
+         (and (pair? tr-srcs)
+              (string? (cdar tr-srcs))
+              (> (string-length (cdar tr-srcs)) 100))))
+  (let* ((opt-tr (dl-optimize '(+ (* (nn-silu x) y) (nn-gelu x)) 'backend 'triton)))
+    (chk "dl-optimize 'backend 'triton selects triton fusion backend"
+         (and (eq? (dict-ref opt-tr 'fusion-backend) 'triton)
+              (= (length (dict-ref opt-tr 'kernels)) 1))))
+  (define-optimized (dl-triton-block x y)
+    (+ (* (nn-silu x) y) (nn-gelu x))
+    'backend 'triton)
+  (let* ((dev (let ((tm (import-module "triton")))
+                (if ((module-ref tm 'triton-available?)) ((module-ref tm 'triton-backend)) 'cpu)))
+         (tx  (tensor-randn '(256) 'dtype 'float32 'device dev 'requires-grad #t))
+         (ty  (tensor-randn '(256) 'dtype 'float32 'device dev 'requires-grad #t))
+         (tw  (tensor-randn '(256) 'dtype 'float32 'device dev))
+         (out (dl-triton-block tx ty))
+         (rx  (tensor-detach tx))
+         (ry  (tensor-detach ty)))
+    ((tensor-sum (* out tw)) 'backward!)
+    (tensor-requires-grad! rx #t)
+    (tensor-requires-grad! ry #t)
+    (let ((ref (+ (* (nn-silu rx) ry) (nn-gelu rx))))
+      ((tensor-sum (* ref tw)) 'backward!)
+      (chk "define-optimized 'backend 'triton forward matches PyTorch (< 1e-5)"
+           (< (((tensor-abs (- out ref)) 'max) 'item) 1e-5))
+      (chk "define-optimized 'backend 'triton backward d/dx matches PyTorch (< 1e-4)"
+           (< (((tensor-abs (- (tx 'grad) (rx 'grad))) 'max) 'item) 1e-4))
+      (chk "define-optimized 'backend 'triton backward d/dy matches PyTorch (< 1e-4)"
+           (< (((tensor-abs (- (ty 'grad) (ry 'grad))) 'max) 'item) 1e-4)))))
+
 (println (format "  MatMul DP FLOPs: ~a -> ~a (~ax speedup)"
                  fl-before fl-after (/ (round (* (/ (* 1.0 fl-before) fl-after) 10)) 10.0)))
 (println (format "test_dl_opt.scm: ~a passed, ~a failed" *p* *f*))

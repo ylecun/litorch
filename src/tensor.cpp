@@ -2993,6 +2993,12 @@ static TorchHooksAutoInstaller g_torch_hooks_auto_installer;
 
 }  // namespace litorch
 
+extern "C" LITORCH_EXPORT const litorch::LitorchAbiInfo* litorch_abi_info() {
+    static const litorch::LitorchAbiInfo kInfo =
+        litorch::make_current_abi_info(litorch::kCurrentTorchBackend, litorch::kCurrentTorchPrefix);
+    return &kInfo;
+}
+
 extern "C" LITORCH_EXPORT void litorch_torch_register_hooks() {
     litorch::install_hooks_once();
 }

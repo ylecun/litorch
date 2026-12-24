@@ -1588,6 +1588,26 @@ void register_builtins(EnvObj* env) {
         return make_symbol(host_arch_name());
     });
 
+    def_builtin(env, "litorch-abi-fingerprint", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("litorch-abi-fingerprint", args, 0);
+        return make_string(litorch_abi_fingerprint_str());
+    });
+
+    def_builtin(env, "litorch-abi-info", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        check_arity("litorch-abi-info", args, 0);
+        const auto& h = host_abi_info();
+        Val d = make_dict();
+        DictObj* m = d.as_dict();
+        m->set_sym("version", Val::make_int(static_cast<int64_t>(h.abi_version)));
+        m->set_sym("backend", make_string(h.torch_backend ? h.torch_backend : "cpu"));
+        m->set_sym("torch-prefix", make_string(h.torch_prefix ? h.torch_prefix : ""));
+        m->set_sym("cxx11-abi", Val::make_int(static_cast<int64_t>(h.cxx11_abi)));
+        m->set_sym("val-size", Val::make_int(static_cast<int64_t>(h.val_size)));
+        m->set_sym("instance-size", Val::make_int(static_cast<int64_t>(h.instance_size)));
+        m->set_sym("fingerprint", make_string(litorch_abi_fingerprint_str()));
+        return d;
+    });
+
     def_builtin(env, "getenv", [](const std::vector<Val>& args, EnvObj*) -> Val {
         check_arity("getenv", args, 1);
         const char* val = std::getenv(args[0].as_string()->value().c_str());

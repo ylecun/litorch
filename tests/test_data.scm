@@ -48,5 +48,18 @@
      (< (abs (- (((car b1) 'mean) 'item) 2.0)) 1e-4))
 (dl2.close!)
 
+;; 4. Unified nn.DataLoader protocol ('shuffle, 'drop-last, next-batch!, for-each-batch, length)
+(define dl3 (PrefetchDataLoader X Y 'batch-size 64 'shuffle #t 'drop-last #f 'num-workers 2))
+(chk "unified length returns 200" (= (dl3.length) 200))
+(define seen3 0)
+(dl3.for-each-batch (lambda (bx _by) (setq seen3 (+ seen3 (car (bx 'shape))))))
+(chk "unified for-each-batch visits all 200 samples" (= seen3 200))
+(dl3.reset!)
+(let loop ((cnt 0))
+  (let ((b (dl3.next-batch!)))
+    (if b (loop (+ cnt 1))
+          (chk "unified next-batch! returns #f at EOF after 4 batches" (= cnt 4)))))
+(dl3.close!)
+
 (println (format "test_data.scm: ~a passed, ~a failed" *p* *f*))
 (when (> *f* 0) (error "test_data.scm failed"))

@@ -136,6 +136,20 @@ bool ensure_torch_loaded(EnvObj* env, const std::string& explicit_path) {
                 throw LispError("torch-load!: failed to load '" + chosen + "': " + dl_err +
                                 " (build the torch extension with `make torch` or CMake)");
             }
+            // Validate ABI fingerprint before registering hooks (catches CPU vs XPU/CUDA or struct-size skew).
+            {
+                using AbiFn = const LitorchAbiInfo* (*)();
+                std::string abi_err;
+                auto abi_fn = reinterpret_cast<AbiFn>(dl_find_sym(handle, "litorch_abi_info", abi_err));
+                if (abi_fn) {
+                    try {
+                        validate_extension_abi(abi_fn(), chosen);
+                    } catch (...) {
+                        dl_close_lib(handle);
+                        throw;
+                    }
+                }
+            }
             g_torch_handle = handle;
             g_torch_path = chosen;
 

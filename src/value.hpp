@@ -90,6 +90,49 @@ struct ErrorFrame {
     std::string source_expr;
 };
 
+// ---------------- Runtime Binary ABI Fingerprint ----------------
+// Exported automatically by every native extension (.so/.dylib/.dll) via
+// `litorch_abi_info()` and verified at dlopen time by `ffi-load-extension`
+// and `torch-load!` to prevent silent crashes from mismatched headers or
+// mixed CPU/XPU/CUDA libtorch builds.
+
+constexpr uint32_t kLitorchAbiVersion = 3;
+
+#if defined(LITORCH_WITH_XPU) && LITORCH_WITH_XPU
+inline constexpr const char* kCurrentTorchBackend = "xpu";
+#elif defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+inline constexpr const char* kCurrentTorchBackend = "cuda";
+#elif defined(__APPLE__)
+inline constexpr const char* kCurrentTorchBackend = "mps";
+#else
+inline constexpr const char* kCurrentTorchBackend = "cpu";
+#endif
+
+#ifdef LITORCH_TORCH_PREFIX
+inline constexpr const char* kCurrentTorchPrefix = LITORCH_TORCH_PREFIX;
+#else
+inline constexpr const char* kCurrentTorchPrefix = "";
+#endif
+
+struct LitorchAbiInfo {
+    uint32_t abi_version;
+    uint32_t val_size;
+    uint32_t cons_size;
+    uint32_t dict_size;
+    uint32_t instance_size;
+    uint32_t valkind_builtin;
+    uint32_t valkind_tensor;
+    uint32_t valkind_vm_closure;
+    uint32_t cxx11_abi;
+    const char* torch_backend;  // "xpu", "cuda", "mps", "cpu", or "core" (non-torch ext)
+    const char* torch_prefix;   // LITORCH_TORCH_PREFIX or ""
+};
+
+// Implemented in value.cpp (host) and inline helper make_current_abi_info() below.
+const LitorchAbiInfo& host_abi_info();
+std::string litorch_abi_fingerprint_str();
+void validate_extension_abi(const LitorchAbiInfo* ext_info, const std::string& path);
+
 class LispError : public std::runtime_error {
 public:
     explicit LispError(const std::string& msg) : std::runtime_error(msg) {}
@@ -778,7 +821,8 @@ public:
           name_(std::move(name)),
           parent_(std::move(parent)),
           doc_(std::move(doc)),
-          source_file_(std::move(source_file)) {}
+          source_file_(std::move(source_file)),
+          layout_id_(next_layout_id()) {}
 
     const std::string& name() const { return name_; }
     ClassObj* parent() const { return parent_.get(); }
@@ -793,6 +837,25 @@ public:
 
     const std::vector<FieldSpec>& own_fields() const { return fields_; }
     const std::unordered_map<SymbolObj*, MethodEntry>& own_methods() const { return methods_; }
+
+    // Cached flat field layout (superclass first, deduplicated; subclass overrides default).
+    const std::vector<FieldSpec>& resolved_fields() const {
+        if (layout_dirty_) rebuild_layout();
+        return resolved_fields_;
+    }
+    size_t num_fields() const {
+        if (layout_dirty_) rebuild_layout();
+        return resolved_fields_.size();
+    }
+    int32_t find_field_slot(SymbolObj* sym) const {
+        if (layout_dirty_) rebuild_layout();
+        auto it = field_index_.find(sym);
+        return (it != field_index_.end()) ? static_cast<int32_t>(it->second) : -1;
+    }
+    uint64_t layout_id() const {
+        if (layout_dirty_) rebuild_layout();
+        return layout_id_;
+    }
 
     // All fields in inheritance order (superclass first, deduplicated; subclass overrides default).
     std::vector<FieldSpec> all_fields() const;
@@ -811,6 +874,9 @@ public:
         for (const auto& f : fields_) {
             if (f.default_thunk.is_heap()) fn(f.default_thunk.as_heap());
         }
+        for (const auto& f : resolved_fields_) {
+            if (f.default_thunk.is_heap()) fn(f.default_thunk.as_heap());
+        }
         for (const auto& kv : methods_) {
             if (kv.second.proc.is_heap()) fn(kv.second.proc.as_heap());
         }
@@ -818,45 +884,99 @@ public:
     void clear_children() override {
         parent_.reset();
         fields_.clear();
+        resolved_fields_.clear();
+        field_index_.clear();
         methods_.clear();
+        layout_dirty_ = true;
     }
 
     std::string type_name() const override { return "class"; }
     std::string to_repr() const override { return "#<class:" + name_ + ">"; }
 
 private:
+    static uint64_t next_layout_id();
+    void rebuild_layout() const;
+
     std::string name_;
     Rc<ClassObj> parent_;
     std::string doc_;
     std::string source_file_;
     std::vector<FieldSpec> fields_;
     std::unordered_map<SymbolObj*, MethodEntry> methods_;
+    mutable std::vector<FieldSpec> resolved_fields_;
+    mutable std::unordered_map<SymbolObj*, uint32_t> field_index_;
+    mutable uint64_t layout_id_ = 0;
+    mutable bool layout_dirty_ = true;
 };
 
 class InstanceObj : public HeapObject {
 public:
     explicit InstanceObj(Rc<ClassObj> cls)
-        : HeapObject(ValKind::Instance), cls_(std::move(cls)) {}
+        : HeapObject(ValKind::Instance), cls_(std::move(cls)) {
+        if (cls_) {
+            slots_.resize(cls_->num_fields(), Val::nil());
+        }
+    }
 
     ClassObj* cls() const { return cls_.get(); }
     const Rc<ClassObj>& cls_rc() const { return cls_; }
 
-    bool has_field(SymbolObj* sym) const { return fields_.count(sym) > 0; }
+    inline const Val& slot_get(uint32_t idx) const {
+        if (idx < slots_.size()) return slots_[idx];
+        static const Val kNil;
+        return kNil;
+    }
+    inline void slot_set(uint32_t idx, Val val) {
+        if (idx >= slots_.size()) slots_.resize(idx + 1, Val::nil());
+        slots_[idx] = std::move(val);
+    }
+
+    bool has_extra_field(SymbolObj* sym) const {
+        return extra_fields_ && extra_fields_->count(sym) > 0;
+    }
+    bool has_field(SymbolObj* sym) const {
+        if (cls_ && cls_->find_field_slot(sym) >= 0) return true;
+        return has_extra_field(sym);
+    }
     Val get_field(SymbolObj* sym) const;
-    void set_field(SymbolObj* sym, Val val) { fields_[sym] = std::move(val); }
-    const std::unordered_map<SymbolObj*, Val>& fields() const { return fields_; }
+    void set_field(SymbolObj* sym, Val val);
+    size_t field_count() const {
+        return slots_.size() + (extra_fields_ ? extra_fields_->size() : 0);
+    }
+
+    template <typename Fn>
+    void for_each_field(Fn&& fn) const {
+        if (cls_) {
+            const auto& rf = cls_->resolved_fields();
+            size_t n = std::min(rf.size(), slots_.size());
+            for (size_t i = 0; i < n; ++i) {
+                fn(rf[i].name, slots_[i]);
+            }
+        }
+        if (extra_fields_) {
+            for (const auto& kv : *extra_fields_) {
+                fn(kv.first, kv.second);
+            }
+        }
+    }
 
     bool is_a(const ClassObj* target) const { return cls_ && cls_->is_subclass_of(target); }
 
     bool is_cyclic_container() const override { return true; }
     void trace_children(const std::function<void(RcObject*)>& fn) const override {
         if (cls_) fn(cls_.get());
-        for (const auto& kv : fields_) {
-            if (kv.second.is_heap()) fn(kv.second.as_heap());
+        for (const auto& v : slots_) {
+            if (v.is_heap()) fn(v.as_heap());
+        }
+        if (extra_fields_) {
+            for (const auto& kv : *extra_fields_) {
+                if (kv.second.is_heap()) fn(kv.second.as_heap());
+            }
         }
     }
     void clear_children() override {
-        fields_.clear();
+        slots_.clear();
+        if (extra_fields_) extra_fields_->clear();
         cls_.reset();
     }
 
@@ -866,7 +986,8 @@ public:
 
 private:
     Rc<ClassObj> cls_;
-    std::unordered_map<SymbolObj*, Val> fields_;
+    std::vector<Val> slots_;
+    std::unique_ptr<std::unordered_map<SymbolObj*, Val>> extra_fields_;
 };
 
 // Super-method dispatcher bound to a specific instance and superclass starting point.
@@ -921,6 +1042,27 @@ public:
 private:
     std::string prev_;
 };
+
+inline LitorchAbiInfo make_current_abi_info(const char* torch_backend = kCurrentTorchBackend,
+                                            const char* torch_prefix  = kCurrentTorchPrefix) {
+    return LitorchAbiInfo{
+        kLitorchAbiVersion,
+        static_cast<uint32_t>(sizeof(Val)),
+        static_cast<uint32_t>(sizeof(ConsObj)),
+        static_cast<uint32_t>(sizeof(DictObj)),
+        static_cast<uint32_t>(sizeof(InstanceObj)),
+        static_cast<uint32_t>(ValKind::Builtin),
+        static_cast<uint32_t>(ValKind::Tensor),
+        static_cast<uint32_t>(ValKind::VmClosure),
+#ifdef _GLIBCXX_USE_CXX11_ABI
+        static_cast<uint32_t>(_GLIBCXX_USE_CXX11_ABI),
+#else
+        1u,
+#endif
+        torch_backend,
+        torch_prefix
+    };
+}
 
 }  // namespace litorch
 

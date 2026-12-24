@@ -303,7 +303,11 @@ Checks `<dir>/<pkg>/package.scm` (`entry`), `<dir>/<pkg>/init.scm`,
         #f
         (begin
           (dict-set! *loaded-files* resolved #t)
-          (%raw-load resolved)
+          (try
+            (%raw-load resolved)
+            (catch err
+              (dict-delete! *loaded-files* resolved)
+              (error err)))
           #t))))
 
 ;; ==================== Module Namespace Runtime ====================

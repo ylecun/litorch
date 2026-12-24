@@ -16,6 +16,10 @@
 (import "nnlib")
 (torch-manual-seed! 42)
 
+(define *has-faiss?*
+  (try (begin (import "faiss") #t)
+       (catch _ #f)))
+
 (define (pad-right s width)
   (let loop ((cur s))
     (if (>= (string-length cur) width) cur
@@ -75,17 +79,22 @@
     configs))
 
 ;; ============================================================================
-;; 2. End-to-End Differentiable Training with FAISS Top-m Retrieval
+;; 2. End-to-End Differentiable Training with Top-m Retrieval (FAISS or PyTorch topk)
 ;; ============================================================================
 (println "")
-(println "=== 2. Training Encoder + Learnable FAISS Top-m AssociativeMemory ===")
+(println (if *has-faiss?*
+             "=== 2. Training Encoder + Learnable FAISS Top-m AssociativeMemory ==="
+             "=== 2. Training Encoder + Learnable Top-m AssociativeMemory (PyTorch topk fallback) ==="))
+(when (not *has-faiss?*)
+  (println "  [note] Optional `faiss` package not installed; using exact PyTorch topk.")
+  (println "         Install FAISS with `./lipip install faiss --sys-deps` for ANN indexing."))
 (let* ((B 128) (Din 8) (Dk 16) (Dv 4) (N 256) (m 16)
        ;; Synthetic nonlinear regression task in R^8 -> R^4
        (X (tensor-randn (list B Din)))
        (W1 (tensor-randn (list Din 4)))
        (W2 (tensor-randn (list Din 4)))
        (Y (+ (tensor-sin (@ X W1)) (* 0.5 (tensor-cos (@ X W2)))))
-       ;; Pipeline: Linear(8->16) -> GELU -> AssociativeMemory(256 slots, top-16 via FAISS, learnable temp)
+       ;; Pipeline: Linear(8->16) -> GELU -> AssociativeMemory(256 slots, top-16, learnable temp)
        (model (Sequential
                 (Linear Din Dk)
                 (GELU)
@@ -95,7 +104,7 @@
                   'temperature 0.3
                   'learnable-temp #t
                   'top-m m
-                  'use-faiss #t
+                  'use-faiss 'auto
                   'faiss-factory "Flat"
                   'sync-every 15)))
        (mem (model 'ref 2))
@@ -112,13 +121,16 @@
                        (pad-right (format "~a" epoch) 3)
                        (fmt-num ((nn-mse-loss (model X) Y) 'item) 5)
                        (fmt-num ((mem 'effective-temperature) 'item) 4)))))
-  (mem 'rebuild-index!)
+  (when (mem 'faiss-active?)
+    (mem 'rebuild-index!))
   (let ((loss1 ((nn-mse-loss (model X) Y) 'item)))
-    (println (format "Trained ~a params: MSE ~a -> ~a"
-                     (model 'num-parameters) (fmt-num loss0 5) (fmt-num loss1 5)))))
+    (println (format "Trained ~a params (~a): MSE ~a -> ~a"
+                     (model 'num-parameters)
+                     (if (mem 'faiss-active?) "FAISS Flat" "PyTorch topk")
+                     (fmt-num loss0 5) (fmt-num loss1 5)))))
 
 ;; ============================================================================
-;; 3. Large-Scale 50,000-Slot Memory Benchmark: Dense vs FAISS Top-m
+;; 3. Large-Scale 50,000-Slot Memory Benchmark: Dense vs Top-m (PyTorch & FAISS)
 ;; ============================================================================
 (println "")
 (println "=== 3. Large-Scale Memory Benchmark (N=50,000 x 64-D, Dv=32, Q=64, top-m=32) ===")
@@ -140,6 +152,16 @@
        (y-exact (mem-dense queries))
        (t-dense (- (time-ms) t0))
        (y-norm  ((tensor-sqrt ((* y-exact y-exact) 'sum)) 'item))
+       ;; Exact PyTorch top-m baseline (no FAISS required)
+       (mem-topk (AssociativeMemory 'from-tensors K V
+                   'similarity 'neg-l2-sq 'normalization 'softmax 'temperature tau
+                   'top-m m 'use-faiss #f))
+       (_        (mem-topk queries))
+       (ttk0     (time-ms))
+       (y-topk   (mem-topk queries))
+       (t-topk   (- (time-ms) ttk0))
+       (err-topk (/ ((tensor-sqrt ((* (- y-topk y-exact) (- y-topk y-exact)) 'sum)) 'item)
+                    (+ y-norm 1e-8)))
        (specs   (list
                   (list "FAISS Flat (top-32)      " "Flat"        16 64)
                   (list "FAISS IVF128,Flat (np=16)" "IVF128,Flat" 16 64)
@@ -151,30 +173,38 @@
                    (pad-right "0.0" 10)
                    (pad-right (fmt-num t-dense 2) 10)
                    (pad-right "1.0x" 7)))
-  (for-each
-    (lambda (sp)
-      (let* ((name    (car sp))
-             (factory (cadr sp))
-             (np      (caddr sp))
-             (efs     (cadddr sp))
-             (tb0     (time-ms))
-             (mem-f   (AssociativeMemory 'from-tensors K V
-                        'similarity 'neg-l2-sq 'normalization 'softmax 'temperature tau
-                        'top-m m 'use-faiss #t
-                        'faiss-factory factory 'faiss-nprobe np 'faiss-ef-search efs))
-             (t-build (- (time-ms) tb0))
-             ;; Warmup + timed forward (including PyTorch gather & softmax)
-             (_       (mem-f queries))
-             (tq0     (time-ms))
-             (y-f     (mem-f queries))
-             (t-query (- (time-ms) tq0))
-             (err     (/ ((tensor-sqrt ((* (- y-f y-exact) (- y-f y-exact)) 'sum)) 'item)
-                         (+ y-norm 1e-8)))
-             (speedup (/ t-dense (max t-query 0.01))))
-        (println (format "~a | ~a | ~a | ~a | ~a"
-                         (pad-right name 25)
-                         (pad-right (fmt-num t-build 1) 10)
-                         (pad-right (fmt-num t-query 2) 10)
-                         (pad-right (string-append (fmt-num speedup 1) "x") 7)
-                         (fmt-num err 5)))))
-    specs))
+  (println (format "~a | ~a | ~a | ~a | ~a"
+                   (pad-right "PyTorch topk (top-32)" 25)
+                   (pad-right "0.0" 10)
+                   (pad-right (fmt-num t-topk 2) 10)
+                   (pad-right (string-append (fmt-num (/ t-dense (max t-topk 0.01)) 1) "x") 7)
+                   (fmt-num err-topk 5)))
+  (if *has-faiss?*
+      (for-each
+        (lambda (sp)
+          (let* ((name    (car sp))
+                 (factory (cadr sp))
+                 (np      (caddr sp))
+                 (efs     (cadddr sp))
+                 (tb0     (time-ms))
+                 (mem-f   (AssociativeMemory 'from-tensors K V
+                            'similarity 'neg-l2-sq 'normalization 'softmax 'temperature tau
+                            'top-m m 'use-faiss #t
+                            'faiss-factory factory 'faiss-nprobe np 'faiss-ef-search efs))
+                 (t-build (- (time-ms) tb0))
+                 ;; Warmup + timed forward (including PyTorch gather & softmax)
+                 (_       (mem-f queries))
+                 (tq0     (time-ms))
+                 (y-f     (mem-f queries))
+                 (t-query (- (time-ms) tq0))
+                 (err     (/ ((tensor-sqrt ((* (- y-f y-exact) (- y-f y-exact)) 'sum)) 'item)
+                             (+ y-norm 1e-8)))
+                 (speedup (/ t-dense (max t-query 0.01))))
+            (println (format "~a | ~a | ~a | ~a | ~a"
+                             (pad-right name 25)
+                             (pad-right (fmt-num t-build 1) 10)
+                             (pad-right (fmt-num t-query 2) 10)
+                             (pad-right (string-append (fmt-num speedup 1) "x") 7)
+                             (fmt-num err 5)))))
+        specs)
+      (println "  [note] Skipped FAISS Flat / IVF128,Flat / HNSW32 rows (install with `./lipip install faiss --sys-deps`).")))

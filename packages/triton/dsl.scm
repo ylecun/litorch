@@ -16,6 +16,8 @@
           (let ((c (string-ref s i)))
             (cond
               ((eq? c #\-) (loop (+ i 1) (cons "_" acc)))
+              ((eq? c #\%) (loop (+ i 1) (cons "_" acc)))
+              ((eq? c #\*) (loop (+ i 1) (cons "_" acc)))
               ((eq? c #\?) (loop (+ i 1) (cons "_p" acc)))
               ((eq? c #\!) (loop (+ i 1) (cons "_bang" acc)))
               (else        (loop (+ i 1) (cons (substring s i (+ i 1)) acc)))))))))

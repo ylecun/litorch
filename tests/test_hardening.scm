@@ -281,5 +281,40 @@
                          (%vm-test-double 21)))
                 42))
 
+;; ---- 15. Runtime Binary ABI Fingerprint & Extension Load Guard ----
+(let ((fp (litorch-abi-fingerprint))
+      (info (litorch-abi-info)))
+  (assert-true "litorch-abi-fingerprint returns non-empty v3 string"
+               (and (string? fp) (> (string-length fp) 10)
+                    (equal? (substring fp 0 3) "v3-")))
+  (assert-true "litorch-abi-info returns structured dict with matching fingerprint"
+               (and (dict? info)
+                    (= (dict-ref info 'version) 3)
+                    (string? (dict-ref info 'backend))
+                    (equal? (dict-ref info 'fingerprint) fp))))
+
+;; Compile a tiny temporary .so with a deliberately mismatched ABI version and verify
+;; ffi-load-extension rejects it cleanly with "ABI mismatch" instead of crashing.
+(let* ((plat (try (os-platform) (catch _ 'linux)))
+       (tmp-dir (system-temp-dir))
+       (bad-cpp (%path-join tmp-dir "lt_bad_abi_test.cpp"))
+       (bad-so  (%path-join tmp-dir (if (eq? plat 'macos) "lt_bad_abi_test.dylib" "lt_bad_abi_test.so"))))
+  (when (or (eq? plat 'linux) (eq? plat 'macos))
+    (write-file bad-cpp
+      "#include <cstdint>\nextern \"C\" {\nstruct BadAbi { uint32_t v, a, b, c, d, e, f, g, h; const char* be; const char* pfx; };\nstatic const BadAbi kBad = { 999u, 0, 0, 0, 0, 0, 0, 0, 1u, \"core\", \"\" };\nconst BadAbi* litorch_abi_info() { return &kBad; }\nvoid litorch_init(void*) {}\n}\n")
+    (let* ((cmd (if (eq? plat 'macos)
+                    (list "clang++" "-std=c++17" "-fPIC" "-shared" "-undefined" "dynamic_lookup" bad-cpp "-o" bad-so)
+                    (list "g++" "-std=c++17" "-fPIC" "-shared" bad-cpp "-o" bad-so)))
+           (res (exec-argv cmd)))
+      (when (= (car res) 0)
+        (let ((err-msg (try
+                         (begin (ffi-load-extension bad-so) "")
+                         (catch e (if (string? e) e (format "~a" e))))))
+          (assert-true "ffi-load-extension rejects mismatched litorch_abi_info cleanly"
+                       (and (> (string-length err-msg) 0)
+                            (str-has? err-msg "ABI mismatch")))))
+      (remove-path! bad-cpp)
+      (remove-path! bad-so))))
+
 (println (format "Hardening tests: ~a passed, ~a failed" pass-count fail-count))
 (unless (= fail-count 0) (error "Hardening tests failed"))

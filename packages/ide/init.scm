@@ -764,7 +764,7 @@ end
 
 (define (%ide-translate-via-llm src lang-label)
   (%ide-ensure-dwim-loaded!)
-  (let* ((live-docs (%dwim-collect-live-docs src))
+  (let* ((live-docs (%dwim-collect-live-docs src '()))
          (extra-ctx (if (and (string? *dwim-extra-context*) (> (string-length *dwim-extra-context*) 0))
                         (string-append "\nEXTRA CONTEXT:\n" *dwim-extra-context* "\n")
                         ""))

@@ -9,20 +9,29 @@
 ;; with ZERO Python at runtime.
 ;;
 ;; Public API:
-;;   (define-triton (name (x *fp32) ... (BLOCK constexpr 256)) body...)
-;;   (define-triton-py name (params...) python-source)
-;;   (define-triton-autograd name fwd-fn bwd-fn)
-;;   (define-triton-fused (name x y ...) expr)
-;;   (triton-cdiv n d)
-;;   (triton-available?)
-;;   (triton-backend)
-;;   (triton-sync!)
-;;   (triton-source fn)
-;;   (triton-fused-source name params expr)
-;;   (triton-clear-cache!)
-;;   (triton-stats)
+;;   Effortless High-Level Fusion & Built-in Ops:
+;;     (triton-map (lambda (x y ...) expr) arg1 arg2 ...)
+;;     (triton-fuse (x y ...) expr)
+;;     (define-triton-fused (name x y ...) expr)   ; supports tensors, scalars & 1D broadcasts!
+;;     (triton-rmsnorm x weight [eps=1e-6])
+;;     (triton-add-rmsnorm x residual weight [eps=1e-6])
+;;     (triton-layernorm x weight bias [eps=1e-5])
+;;     (triton-softmax x)
+;;     (triton-swiglu gate up)
+;;     (triton-geglu gate up)
+;;     (triton-cross-entropy logits targets)
+;;
+;;   Custom GPU Kernels & Autotuning:
+;;     (define-triton (name (x ptr) ... (BLOCK constexpr 256)) body...)
+;;     (define-triton-py name (params...) python-source)
+;;     (define-triton-autograd name fwd-fn bwd-fn)
+;;     (triton-autotune kernel grid-fn configs)
+;;     (triton-cdiv n d) / (triton-next-pow2 n)
+;;     (triton-available?) / (triton-backend) / (triton-sync!)
+;;     (triton-source fn) / (triton-fused-source name params expr [modes])
+;;     (triton-clear-cache!) / (triton-stats)
 
-(define __doc__ "Zero-Python-at-runtime AOT Triton GPU kernels for Intel Arc XPU (SPIR-V via SYCL/Level Zero) and NVIDIA CUDA (CUBIN/PTX). Provides homoiconic S-expression Triton DSL (`define-triton`), inline Python `@triton.jit` (`define-triton-py`), differentiable custom ops (`define-triton-autograd`), and automatic fused forward+backward elementwise GPU kernel synthesis (`define-triton-fused`).")
+(define __doc__ "Zero-Python-at-runtime AOT Triton GPU kernels for Intel Arc XPU (SPIR-V via SYCL/Level Zero) and NVIDIA CUDA (CUBIN/PTX). Provides effortless inline fusion (`triton-map`, `triton-fuse`, `define-triton-fused` with scalar & 1D broadcast autograd), ready-made differentiable GPU ops (`triton-rmsnorm`, `triton-add-rmsnorm`, `triton-layernorm`, `triton-softmax`, `triton-swiglu`, `triton-geglu`, `triton-cross-entropy`), persistent kernel autotuning (`triton-autotune`), homoiconic S-expression DSL (`define-triton`), inline Python `@triton.jit` (`define-triton-py`), and custom `define-triton-autograd`.")
 
 ;; Ensure LibTorch is loaded first so XPU/CUDA streams are initialized cleanly
 (torch-devices)
@@ -37,13 +46,16 @@
                  (error "packages/triton: build/liblitorch_triton.so not found — run `make USE_XPU=1 triton` (or `make USE_CUDA=1 triton`)"))))
     (ffi-load-extension so)))
 
-;; Load DSL & homoiconic fuser submodules from the same directory
-(let ((pkg-dir (let ((p (resolve-load-path "packages/triton/dsl.scm")))
-                 (if p
-                     (substring p 0 (- (string-length p) (string-length "/dsl.scm")))
-                     "packages/triton"))))
-  (load (string-append pkg-dir "/dsl.scm"))
-  (load (string-append pkg-dir "/fuse.scm")))
+;; Locate sibling files in packages/triton/
+(define %triton-pkg-dir
+  (let ((p (resolve-load-path "packages/triton/dsl.scm")))
+    (if p
+        (substring p 0 (- (string-length p) (string-length "/dsl.scm")))
+        "packages/triton")))
+
+;; Load DSL & homoiconic fuser submodules
+(load (string-append %triton-pkg-dir "/dsl.scm"))
+(load (string-append %triton-pkg-dir "/fuse.scm"))
 
 ;; ==================== Configuration & Runtime State ====================
 
@@ -56,6 +68,8 @@
 (define *triton-verbose* #f)
 (define *triton-handle-cache* (make-dict))
 (define *triton-source-registry* (make-dict))
+(define *triton-fused-op-cache* (make-dict))
+(define *triton-autotune-cache* (make-dict))
 (define *triton-compile-count* 0)
 (define *triton-disk-hits* 0)
 (define *triton-mem-hits* 0)
@@ -72,6 +86,21 @@
   "Ceiling integer division `(n + d - 1) // d` for computing Triton 1D/2D/3D launch grids."
   (quotient (+ n (- d 1)) d))
 
+(define (triton-next-pow2 n)
+  "Return the smallest power of two >= `n` (minimum 16), useful for Triton `BLOCK` sizes."
+  (let loop ((p 16))
+    (if (>= p n) p (loop (* p 2)))))
+
+(define (%triton-auto-block n)
+  (cond ((<= n 4096)  128)
+        ((<= n 65536) 256)
+        (else         512)))
+
+(define (%triton-row-num-warps block)
+  (cond ((<= block 128)  2)
+        ((<= block 1024) 4)
+        (else            8)))
+
 (define (triton-stats)
   "Return a dict with AOT compilation and cache statistics (`'compiles`, `'disk-hits`, `'mem-hits`, `'cache-dir`, `'backend`)."
   (let ((d (make-dict)))
@@ -83,8 +112,10 @@
     d))
 
 (define (triton-clear-cache!)
-  "Clear both the in-memory Triton kernel handle cache and the on-disk AOT cache directory."
+  "Clear both the in-memory Triton kernel/autotune caches and the on-disk AOT cache directory."
   (set! *triton-handle-cache* (make-dict))
+  (set! *triton-fused-op-cache* (make-dict))
+  (set! *triton-autotune-cache* (make-dict))
   (when (file-exists? *triton-cache-dir*)
     (remove-path! *triton-cache-dir*))
   (mkdir-p *triton-cache-dir*)
@@ -92,14 +123,12 @@
 
 (define (triton-source fn-or-name)
   "Return the generated `@triton.jit` Python source string for a `define-triton` / `define-triton-py` / `define-triton-fused` function."
-  (let ((key (if (symbol? fn-or-name) fn-or-name fn-or-name)))
-    (or (dict-ref *triton-source-registry* key #f)
-        (error "triton-source: no registered Triton source for" fn-or-name))))
+  (or (dict-ref *triton-source-registry* fn-or-name #f)
+      (error "triton-source: no registered Triton source for" fn-or-name)))
 
 ;; ==================== Self-Contained Hash & Minimal JSON Parser ====================
 
 (define (%triton-fnv1a-hex str)
-  ;; Fast C++ FNV-1a hash from core LiTorch (`hash-string`)
   (hash-string str))
 
 (define (%triton-digit-char? c)
@@ -192,16 +221,6 @@
 
 ;; ==================== Compile-Time-Only AOT Compiler Driver ====================
 
-(define (%triton-shell-quote s)
-  (let ((n (string-length s)))
-    (let loop ((i 0) (acc (list "'")))
-      (if (>= i n)
-          (string-join (reverse (cons "'" acc)) "")
-          (let ((c (string-ref s i)))
-            (if (eq? c #\')
-                (loop (+ i 1) (cons "'\\''" acc))
-                (loop (+ i 1) (cons (substring s i (+ i 1)) acc))))))))
-
 (define (%triton-find-python)
   (let* ((env-py (getenv "LITORCH_TRITON_PYTHON"))
          (exe-dir (executable-dir))
@@ -279,32 +298,30 @@
           (if (file-exists? meta-path)
               (set! *triton-disk-hits* (+ *triton-disk-hits* 1))
               (begin
-                ;; Cache miss: invoke Python + Triton AOT compiler ONCE
+                ;; Cache miss: invoke Python + Triton AOT compiler ONCE via shell-free exec-argv
                 (write-file src-path py-src)
                 (let* ((py (%triton-find-python))
                        (script (%triton-find-aot-script))
                        (sys-libstd "/usr/lib/x86_64-linux-gnu/libstdc++.so.6")
-                       (preload (if (file-exists? sys-libstd)
-                                    (string-append "LD_PRELOAD=" (%triton-shell-quote sys-libstd) " ")
-                                    ""))
-                       (cmd (string-append
-                              preload
-                              (%triton-shell-quote py) " "
-                              (%triton-shell-quote script)
-                              " --src " (%triton-shell-quote src-path)
-                              " --kernel " (%triton-shell-quote py-kernel-name)
-                              " --sig " (%triton-shell-quote sig-str)
-                              (if (> (string-length ce-str) 0)
-                                  (string-append " --constexprs " (%triton-shell-quote ce-str))
-                                  "")
-                              " --out-prefix " (%triton-shell-quote prefix)
-                              " --backend " backend
-                              " --num-warps " (number->string num-warps)
-                              " --num-stages " (number->string num-stages)))
+                       (base-argv (if (file-exists? sys-libstd)
+                                      (list "env" (string-append "LD_PRELOAD=" sys-libstd) py script)
+                                      (list py script)))
+                       (opt-args (append
+                                   (list "--src" src-path
+                                         "--kernel" py-kernel-name
+                                         "--sig" sig-str)
+                                   (if (> (string-length ce-str) 0)
+                                       (list "--constexprs" ce-str)
+                                       '())
+                                   (list "--out-prefix" prefix
+                                         "--backend" backend
+                                         "--num-warps" (number->string num-warps)
+                                         "--num-stages" (number->string num-stages))))
+                       (argv (append base-argv opt-args))
                        (res (begin
                               (when *triton-verbose*
                                 (println "[triton] AOT compiling" py-kernel-name "(" backend ") ->" prefix))
-                              (shell-exec cmd)))
+                              (exec-argv argv)))
                        (code (car res))
                        (out (cadr res)))
                   (unless (= code 0)
@@ -335,8 +352,6 @@
     (else (error "triton: invalid grid specification (expected int or 1-3 element list)" g))))
 
 (define (%triton-split-call-args n-rt all-args)
-  ;; First `n-rt` elements are positional runtime kernel args; trailing pairs are keyword options
-  ;; (`'num-warps`, `'num-stages`, or constexpr overrides like `'BLOCK 512`).
   (let loop ((i 0) (xs all-args) (pos '()))
     (cond
       ((= i n-rt) (list (reverse pos) xs))
@@ -383,17 +398,110 @@
     (dict-set! *triton-source-registry* fn py-src)
     fn))
 
+;; ==================== Persistent GPU Kernel Autotuner ====================
+
+(define (%triton-config->kv-list cfg)
+  ;; Convert alist `((BLOCK . 256) (num-warps . 4))` into flat `'BLOCK 256 'num-warps 4`
+  (let loop ((xs cfg) (acc '()))
+    (if (null? xs)
+        (reverse acc)
+        (loop (cdr xs) (cons (cdar xs) (cons (caar xs) acc))))))
+
+(define (%triton-cfg-key-str cfg)
+  (string-join (map (lambda (kv) (format "~a=~a" (car kv) (cdr kv))) cfg) ","))
+
+(define (%triton-args-shape-key args)
+  (string-join
+    (map (lambda (a)
+           (cond ((tensor? a) (format "T:~a:~a" (tensor-dtype a) (tensor-shape a)))
+                 ((integer? a) (format "I:~a" a))
+                 ((number? a) "F")
+                 (else "O")))
+         args)
+    "|"))
+
+(define (triton-autotune kernel grid-fn configs . rest)
+  "Wrap a Triton `kernel` with persistent GPU autotuning over `configs`.
+Each config in `configs` is an alist of constexpr/launch overrides, e.g.:
+  '(((BLOCK . 128) (num-warps . 4))
+    ((BLOCK . 256) (num-warps . 4))
+    ((BLOCK . 512) (num-warps . 8)))
+`grid-fn` is `(lambda (cfg args) -> grid-int-or-list)`.
+Optional keyword args: `'warmup 3`, `'iters 10`, `'key-fn (lambda (args) ...)`.
+On the first call for a given shape key, benchmarks each config, caches the winning
+config index to RAM + `build/triton_cache/autotune_*.json`, and launches the winner
+with zero overhead on every subsequent call (including across restarts)."
+  (let ((warmup 3)
+        (iters  10)
+        (key-fn %triton-args-shape-key)
+        (k-src  (dict-ref *triton-source-registry* kernel "")))
+    (let lp ((xs rest))
+      (when (and (pair? xs) (pair? (cdr xs)))
+        (cond ((eq? (car xs) 'warmup) (set! warmup (cadr xs)))
+              ((eq? (car xs) 'iters)  (set! iters  (cadr xs)))
+              ((eq? (car xs) 'key-fn) (set! key-fn (cadr xs))))
+        (lp (cddr xs))))
+    (let ((cfgs-str (string-join (map %triton-cfg-key-str configs) ";")))
+      (lambda args
+        (let* ((backend  (symbol->string (triton-runtime-backend)))
+               (akey     (key-fn args))
+               (full-key (%triton-fnv1a-hex (string-append backend "|" k-src "|" cfgs-str "|" akey)))
+               (best-idx (dict-ref *triton-autotune-cache* full-key #f)))
+          (unless best-idx
+            (let ((disk-path (string-append *triton-cache-dir* "/autotune_" full-key ".json")))
+              (mkdir-p *triton-cache-dir*)
+              (if (file-exists? disk-path)
+                  (let* ((j (%triton-parse-json (read-file disk-path)))
+                         (idx (dict-ref j "best_index" 0)))
+                    (set! best-idx idx)
+                    (dict-set! *triton-autotune-cache* full-key idx))
+                  (let ((best-ms 1e30)
+                        (win-i   0))
+                    (let loop ((cs configs) (i 0))
+                      (when (pair? cs)
+                        (let* ((cfg  (car cs))
+                               (g    (grid-fn cfg args))
+                               (opts (%triton-config->kv-list cfg))
+                               (call-all (append (list g) args opts)))
+                          ;; Warmup (also compiles & loads SPIR-V/CUBIN)
+                          (let wlp ((w 0))
+                            (when (< w warmup)
+                              (apply kernel call-all)
+                              (wlp (+ w 1))))
+                          (triton-sync!)
+                          (let ((t0 (time-ms)))
+                            (let tlp ((k 0))
+                              (when (< k iters)
+                                (apply kernel call-all)
+                                (tlp (+ k 1))))
+                            (triton-sync!)
+                            (let ((ms (/ (- (time-ms) t0) (* 1.0 iters))))
+                              (when *triton-verbose*
+                                (println "[triton-autotune] config" i (%triton-cfg-key-str cfg) "->" ms "ms"))
+                              (when (< ms best-ms)
+                                (set! best-ms ms)
+                                (set! win-i i)))))
+                        (loop (cdr cs) (+ i 1))))
+                    (set! best-idx win-i)
+                    (dict-set! *triton-autotune-cache* full-key win-i)
+                    (write-file disk-path
+                                (format "{\"best_index\": ~a, \"best_ms\": ~a}\n" win-i best-ms))))))
+          (let* ((cfg (list-ref configs best-idx))
+                 (g   (grid-fn cfg args))
+                 (opts (%triton-config->kv-list cfg)))
+            (apply kernel (append (list g) args opts))))))))
+
 ;; ==================== Public User-Facing Macros ====================
 
 (define-macro (define-triton header . body)
   "Define a homoiconic S-expression Triton GPU kernel compiled AOT to SPIR-V/CUBIN.
 Usage:
-  (define-triton (vec-add (x *fp32) (y *fp32) (out *fp32) (n i32) (BLOCK constexpr 256))
+  (define-triton (vec-add (x-ptr ptr) (y-ptr ptr) (out-ptr ptr) (n i32) (BLOCK constexpr 256))
     (let* ((pid  (tl-program-id 0))
            (offs (+ (* pid BLOCK) (tl-arange 0 BLOCK)))
            (mask (< offs n)))
-      (tl-store (+ out offs) (+ (tl-load (+ x offs) 'mask mask)
-                                (tl-load (+ y offs) 'mask mask))
+      (tl-store (+ out-ptr offs) (+ (tl-load (+ x-ptr offs) 'mask mask)
+                                    (tl-load (+ y-ptr offs) 'mask mask))
                 'mask mask)))"
   (let* ((kname (car header))
          (params (cdr header))
@@ -405,10 +513,7 @@ Usage:
        (,%triton-make-kernel-callable ',kname ,py-src ',rt-specs ',ce-specs))))
 
 (define-macro (define-triton-py name params py-source)
-  "Define a Triton GPU kernel from raw inline `@triton.jit` Python source, compiled AOT and cached.
-Usage:
-  (define-triton-py my-kernel ((x *fp32) (out *fp32) (n i32) (BLOCK constexpr 256))
-    \"import triton\\nimport triton.language as tl\\n@triton.jit\\ndef my_kernel(...): ...\")"
+  "Define a Triton GPU kernel from raw inline `@triton.jit` Python source, compiled AOT and cached."
   (let* ((parsed (triton-parse-param-specs params))
          (rt-specs (car parsed))
          (ce-specs (cadr parsed)))
@@ -419,84 +524,264 @@ Usage:
   "Bind `name` to a differentiable PyTorch `autograd-function` backed by Triton forward & backward closures."
   `(define ,name (autograd-function ,fwd-fn ,bwd-fn)))
 
+;; ==================== Upgraded Fused Elementwise + Broadcast + Scalar Op ====================
+
 (define (%triton-gpu-tensor? t)
   (and (tensor? t)
        (let ((dev (symbol->string (tensor-device t))))
          (or (%triton-string-starts-with? dev "xpu")
              (%triton-string-starts-with? dev "cuda")))))
 
-(define (%triton-same-shape? tensors)
-  (if (or (null? tensors) (null? (cdr tensors)))
-      #t
-      (let ((s0 (tensor-shape (car tensors))))
-        (let loop ((xs (cdr tensors)))
-          (cond ((null? xs) #t)
-                ((not (equal? (tensor-shape (car xs)) s0)) #f)
-                (else (loop (cdr xs))))))))
+(define (%triton-last-elem lst)
+  (if (null? (cdr lst)) (car lst) (%triton-last-elem (cdr lst))))
 
-(define (%triton-make-fused-op name params expr fallback-fn)
-  (let* ((srcs (triton-fused-source name params expr))
-         (fwd-src (car srcs))
-         (bwd-src (cadr srcs))
-         (base (%triton-ident name))
-         (fwd-rt-specs (append (map (lambda (p) (cons (string->symbol (string-append (%triton-ident p) "_ptr")) 'auto)) params)
-                               (list (cons 'out_ptr 'auto) (cons 'n_elements "i32"))))
-         (bwd-rt-specs (append (map (lambda (p) (cons (string->symbol (string-append (%triton-ident p) "_ptr")) 'auto)) params)
-                               (list (cons 'grad_out_ptr 'auto))
-                               (map (lambda (p) (cons (string->symbol (string-append "grad_" (%triton-ident p) "_ptr")) 'auto)) params)
-                               (list (cons 'n_elements "i32"))))
+(define (%triton-classify-fused-args args)
+  ;; Classify runtime arguments into `(list ref-shape ref-cols modes)` where each mode is
+  ;; `'full` (matches ref-shape), `'row` (1D [ref-cols] broadcast), or `'scalar` (number),
+  ;; OR `#f` if arguments cannot run on Triton (CPU tensor, unsupported broadcast, no GPU tensor).
+  (let ((ref-t #f)
+        (ref-shape #f)
+        (ref-ndim 0))
+    ;; Find primary (highest-rank / largest) GPU tensor
+    (let lp ((xs args))
+      (when (pair? xs)
+        (let ((a (car xs)))
+          (when (%triton-gpu-tensor? a)
+            (let* ((sh (tensor-shape a))
+                   (nd (length sh)))
+              (when (or (not ref-t) (> nd ref-ndim)
+                        (and (= nd ref-ndim) (> (tensor-numel a) (tensor-numel ref-t))))
+                (set! ref-t a)
+                (set! ref-shape sh)
+                (set! ref-ndim nd)))))
+        (lp (cdr xs))))
+    (if (or (not ref-t) (null? ref-shape))
+        #f
+        (let ((ref-cols (%triton-last-elem ref-shape))
+              (ref-dev  (tensor-device ref-t)))
+          (let loop ((xs args) (modes '()))
+            (if (null? xs)
+                (list ref-shape ref-cols (reverse modes))
+                (let ((a (car xs)))
+                  (cond
+                    ((number? a)
+                     (loop (cdr xs) (cons 'scalar modes)))
+                    ((and (%triton-gpu-tensor? a) (eq? (tensor-device a) ref-dev))
+                     (let ((sh (tensor-shape a)))
+                       (cond
+                         ((equal? sh ref-shape)
+                          (loop (cdr xs) (cons 'full modes)))
+                         ((and (= (length sh) 1) (> ref-ndim 1) (= (car sh) ref-cols))
+                          (loop (cdr xs) (cons 'row modes)))
+                         (else #f))))
+                    (else #f)))))))))
+
+(define (%triton-build-fused-variant name params expr modes)
+  (let* ((has-row? (any (lambda (m) (eq? m 'row)) modes))
+         (mode-tag (string-join (map (lambda (m)
+                                       (cond ((eq? m 'full) "f")
+                                             ((eq? m 'row)  "r")
+                                             (else          "s")))
+                                     modes) ""))
+         (vname    (string->symbol (string-append (%triton-ident name) "_" mode-tag)))
+         (srcs     (triton-fused-source vname params expr modes))
+         (fwd-src  (car srcs))
+         (bwd-src  (cadr srcs))
+         (base     (%triton-ident vname))
+         (in-rt-specs
+           (map (lambda (p m)
+                  (if (eq? m 'scalar)
+                      (cons (string->symbol (string-append (%triton-ident p) "_val")) "fp32")
+                      (cons (string->symbol (string-append (%triton-ident p) "_ptr")) 'auto)))
+                params modes))
+         (grad-rt-specs
+           (let loop ((ps params) (ms modes) (acc '()))
+             (if (null? ps)
+                 (reverse acc)
+                 (if (eq? (car ms) 'scalar)
+                     (loop (cdr ps) (cdr ms) acc)
+                     (loop (cdr ps) (cdr ms)
+                           (cons (cons (string->symbol (string-append "grad_" (%triton-ident (car ps)) "_ptr")) 'auto)
+                                 acc))))))
+         (tail-specs (if has-row?
+                         (list (cons 'n_elements "i32") (cons 'n_cols "i32"))
+                         (list (cons 'n_elements "i32"))))
+         (fwd-rt-specs (append in-rt-specs (list (cons 'out_ptr 'auto)) tail-specs))
+         (bwd-rt-specs (append in-rt-specs (list (cons 'grad_out_ptr 'auto)) grad-rt-specs tail-specs))
          (ce-specs (list (cons 'BLOCK 256)))
          (fwd-kernel (%triton-make-kernel-callable (string->symbol (string-append base "_fwd"))
                                                    fwd-src fwd-rt-specs ce-specs))
          (bwd-kernel (%triton-make-kernel-callable (string->symbol (string-append base "_bwd"))
                                                    bwd-src bwd-rt-specs ce-specs))
-         (n-params (length params))
          (ag-fn
            (autograd-function
              (lambda (ctx . inputs)
-               (let* ((c-inputs (map tensor-contiguous inputs))
-                      (t0 (car c-inputs))
-                      (shape (tensor-shape t0))
-                      (dt (tensor-dtype t0))
-                      (dev (tensor-device t0))
-                      (n (tensor-numel t0))
-                      (out (tensor-empty shape 'dtype dt 'device dev))
-                      (grid (triton-cdiv n 256)))
-                 (apply autograd-save! (cons ctx c-inputs))
-                 (apply fwd-kernel (append (list grid) c-inputs (list out n)))
-                 out))
+               (let* ((ref-shape #f)
+                      (ref-dt    #f)
+                      (ref-dev   #f)
+                      (ref-n     0)
+                      (ref-cols  1)
+                      (prep-args '())
+                      (to-save   '())
+                      (saved-scalars '()))
+                 ;; Prepare contiguous tensors & capture scalar args
+                 (let loop ((xs inputs) (ms modes))
+                   (when (pair? xs)
+                     (let ((a (car xs)) (m (car ms)))
+                       (if (eq? m 'scalar)
+                           (let ((fv (* 1.0 a)))
+                             (set! prep-args (cons fv prep-args))
+                             (set! saved-scalars (cons fv saved-scalars)))
+                           (let ((ca (tensor-contiguous a)))
+                             (set! prep-args (cons ca prep-args))
+                             (set! to-save (cons ca to-save))
+                             (when (and (eq? m 'full) (not ref-shape))
+                               (set! ref-shape (tensor-shape ca))
+                               (set! ref-dt    (tensor-dtype ca))
+                               (set! ref-dev   (tensor-device ca))
+                               (set! ref-n     (tensor-numel ca))
+                               (set! ref-cols  (%triton-last-elem ref-shape))))))
+                     (loop (cdr xs) (cdr ms))))
+                 (let* ((prep-args (reverse prep-args))
+                        (to-save   (reverse to-save))
+                        (saved-scalars (reverse saved-scalars))
+                        (blk  (%triton-auto-block ref-n))
+                        (grid (triton-cdiv ref-n blk))
+                        (out  (tensor-empty ref-shape 'dtype ref-dt 'device ref-dev))
+                        (tail (if has-row? (list ref-n ref-cols 'BLOCK blk) (list ref-n 'BLOCK blk))))
+                   (apply autograd-save! (cons ctx to-save))
+                   (dict-set! ctx 'scalars saved-scalars)
+                   (dict-set! ctx 'ref-shape ref-shape)
+                   (dict-set! ctx 'ref-dt ref-dt)
+                   (dict-set! ctx 'ref-dev ref-dev)
+                   (dict-set! ctx 'ref-n ref-n)
+                   (dict-set! ctx 'ref-cols ref-cols)
+                   (dict-set! ctx 'blk blk)
+                   (apply fwd-kernel (append (list grid) prep-args (list out) tail))
+                   out)))
              (lambda (ctx grad-out)
-               (let* ((saved (autograd-saved ctx))
-                      (g-out (tensor-contiguous grad-out))
-                      (t0 (car saved))
-                      (shape (tensor-shape t0))
-                      (dt (tensor-dtype t0))
-                      (dev (tensor-device t0))
-                      (n (tensor-numel t0))
-                      (grads (map (lambda (_) (tensor-empty shape 'dtype dt 'device dev)) saved))
-                      (grid (triton-cdiv n 256)))
-                 (apply bwd-kernel (append (list grid) saved (list g-out) grads (list n)))
-                 (if (= n-params 1) (car grads) grads)))))
+               (let* ((saved-ts  (autograd-saved ctx))
+                      (saved-sc  (dict-ref ctx 'scalars '()))
+                      (ref-shape (dict-ref ctx 'ref-shape))
+                      (ref-dt    (dict-ref ctx 'ref-dt))
+                      (ref-dev   (dict-ref ctx 'ref-dev))
+                      (ref-n     (dict-ref ctx 'ref-n))
+                      (ref-cols  (dict-ref ctx 'ref-cols))
+                      (blk       (dict-ref ctx 'blk 256))
+                      (g-out     (tensor-contiguous grad-out))
+                      (grid      (triton-cdiv ref-n blk))
+                      (bwd-in    '())
+                      (grad-bufs '())
+                      (grad-dts  '())
+                      (grad-modes '()))
+                 ;; Reconstruct bwd input list (tensors + scalars) and allocate grad buffers
+                 (let loop ((ms modes) (ts saved-ts) (scs saved-sc))
+                   (when (pair? ms)
+                     (let ((m (car ms)))
+                       (if (eq? m 'scalar)
+                           (begin
+                             (set! bwd-in (cons (car scs) bwd-in))
+                             (loop (cdr ms) ts (cdr scs)))
+                           (let* ((t  (car ts))
+                                  (dt (tensor-dtype t))
+                                  (gb (if (eq? m 'row)
+                                          ;; atomic_add accumulates in fp32
+                                          (tensor-zeros (list ref-cols) 'dtype 'float32 'device ref-dev)
+                                          (tensor-empty ref-shape 'dtype dt 'device ref-dev))))
+                             (set! bwd-in (cons t bwd-in))
+                             (set! grad-bufs (cons gb grad-bufs))
+                             (set! grad-dts  (cons dt grad-dts))
+                             (set! grad-modes (cons m grad-modes))
+                             (loop (cdr ms) (cdr ts) scs))))))
+                 (let* ((bwd-in     (reverse bwd-in))
+                        (grad-bufs  (reverse grad-bufs))
+                        (grad-dts   (reverse grad-dts))
+                        (grad-modes (reverse grad-modes))
+                        (tail (if has-row? (list ref-n ref-cols 'BLOCK blk) (list ref-n 'BLOCK blk))))
+                   (apply bwd-kernel (append (list grid) bwd-in (list g-out) grad-bufs tail))
+                   ;; Cast fp32 atomic buffers back to original tensor dtype when needed
+                   (let ((final-grads
+                           (map (lambda (gb dt m)
+                                  (if (and (eq? m 'row) (not (eq? dt 'float32)))
+                                      (tensor-to gb dt)
+                                      gb))
+                                grad-bufs grad-dts grad-modes)))
+                     (if (= (length final-grads) 1)
+                         (car final-grads)
+                         final-grads))))))))
+    (list ag-fn fwd-src bwd-src)))
+
+(define (%triton-make-fused-op name params expr fallback-fn)
+  (let* ((n-params (length params))
+         (variant-cache (make-dict))
+         ;; Pre-generate default all-full source for `(triton-source fn)` inspection
+         (default-srcs (triton-fused-source name params expr))
+         (default-src-str (string-append "# === FORWARD ===\n" (car default-srcs)
+                                         "\n# === BACKWARD ===\n" (cadr default-srcs)))
          (wrapper
            (lambda args
-             (if (and (triton-available?)
-                      (= (length args) n-params)
-                      (every %triton-gpu-tensor? args)
-                      (%triton-same-shape? args))
-                 (apply ag-fn args)
-                 (apply fallback-fn args)))))
-    (dict-set! *triton-source-registry* name (string-append "# === FORWARD ===\n" fwd-src "\n# === BACKWARD ===\n" bwd-src))
-    (dict-set! *triton-source-registry* wrapper (string-append "# === FORWARD ===\n" fwd-src "\n# === BACKWARD ===\n" bwd-src))
+             (let ((cls (and (triton-available?)
+                             (= (length args) n-params)
+                             (%triton-classify-fused-args args))))
+               (if (not cls)
+                   (apply fallback-fn args)
+                   (let* ((modes (caddr cls))
+                          (mkey  (string-join (map symbol->string modes) ","))
+                          (var   (dict-ref variant-cache mkey #f)))
+                     (unless var
+                       (set! var (%triton-build-fused-variant name params expr modes))
+                       (dict-set! variant-cache mkey var))
+                     (apply (car var) args)))))))
+    (dict-set! *triton-source-registry* name default-src-str)
+    (dict-set! *triton-source-registry* wrapper default-src-str)
     wrapper))
 
 (define-macro (define-triton-fused header expr)
   "Automatically synthesize BOTH forward and exact analytical backward fused Triton GPU kernels
-from a plain LiTorch elementwise expression, AOT-compiled to SPIR-V/CUBIN and wrapped in PyTorch autograd.
+from a plain LiTorch elementwise expression (supporting tensors, scalar arguments, and 1D last-dim
+broadcasting!), AOT-compiled to SPIR-V/CUBIN and wrapped in PyTorch autograd.
 Usage:
-  (define-triton-fused (fused-act x y)
-    (+ (* (nn-sigmoid (+ x y)) (tanh x)) (* 0.5 y)))"
+  (define-triton-fused (fused-act x y bias alpha)
+    (+ (* (nn-sigmoid (+ x y)) (tanh x)) (* alpha bias)))"
   (let ((fname (car header))
         (params (cdr header)))
     `(define ,fname
        (,%triton-make-fused-op ',fname ',params ',expr
                                (lambda ,params ,expr)))))
+
+(define-macro (triton-fuse params expr)
+  "Create an anonymous differentiable fused Triton GPU op (forward + exact backward, CPU fallback).
+Cached by expression hash so repeated evaluations reuse the same compiled kernel.
+Usage:
+  (define f (triton-fuse (x y) (+ (* (nn-silu x) y) (tanh x))))
+  (f A B)"
+  (let* ((h (hash-string (format "~s|~s" params expr)))
+         (aname (string->symbol (string-append "triton_anon_" h))))
+    `(let ((hit (dict-ref ,*triton-fused-op-cache* ,h #f)))
+       (if hit
+           hit
+           (let ((op (,%triton-make-fused-op ',aname ',params ',expr
+                                             (lambda ,params ,expr))))
+             (dict-set! ,*triton-fused-op-cache* ,h op)
+             op)))))
+
+(define-macro (triton-map fn-form . arg-exprs)
+  "Effortless 1-line inline GPU kernel fusion: fuse `(lambda (x y ...) expr)` and apply it to `arg-exprs`!
+Automatically synthesizes forward + backward Triton kernels (cached by AST hash), supports scalars
+and 1D last-dim broadcasts, and falls back seamlessly on CPU tensors.
+Usage:
+  (triton-map (lambda (x y) (+ (* (nn-sigmoid x) y) (tanh x))) A B)
+  (triton-map (lambda (x b s) (+ (* s (nn-silu x)) b)) X bias 0.5)"
+  (unless (and (pair? fn-form)
+               (or (eq? (car fn-form) 'lambda) (eq? (car fn-form) 'λ))
+               (pair? (cdr fn-form))
+               (pair? (cddr fn-form)))
+    (error "triton-map: first argument must be a `(lambda (args...) expr)` form"))
+  (let* ((params (cadr fn-form))
+         (body   (cddr fn-form))
+         (expr   (if (null? (cdr body)) (car body) (cons 'begin body))))
+    `((triton-fuse ,params ,expr) ,@arg-exprs)))
+
+;; Load ready-made differentiable GPU ops library (`triton-rmsnorm`, `triton-swiglu`,
+;; `triton-geglu`, `triton-softmax`, `triton-layernorm`, `triton-cross-entropy`, `triton-add-rmsnorm`)
+(load (string-append %triton-pkg-dir "/ops.scm"))

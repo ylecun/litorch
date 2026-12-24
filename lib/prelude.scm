@@ -95,7 +95,7 @@
         ((pair? (car lst)) (append (flatten (car lst)) (flatten (cdr lst))))
         (else (cons (car lst) (flatten (cdr lst))))))
 
-;; PyTorch autograd convenience macros: (no-grad body...) and (enable-grad body...)
+;; PyTorch autograd & AMP convenience macros: (no-grad body...), (enable-grad body...), (with-autocast dev dtype body...)
 (define-macro (no-grad . body)
   "Evaluate body... inside a PyTorch NoGradGuard (disabling autograd tracking)."
   `(with-no-grad (lambda () ,@body)))
@@ -103,6 +103,11 @@
 (define-macro (enable-grad . body)
   "Evaluate body... with PyTorch autograd explicitly enabled (even inside a no-grad block)."
   `(with-enable-grad (lambda () ,@body)))
+
+(define-macro (with-autocast device dtype . body)
+  "Evaluate `body...` inside a PyTorch Automatic Mixed Precision (AMP) autocast guard
+on `device` (`'cpu`, `'xpu`, `'cuda`, `'mps`) with `dtype` (`'bfloat16` or `'float16`)."
+  `(torch-autocast-call ,device ,dtype (lambda () ,@body)))
 
 ;; ==================== Lush-Style Loop Constructs & Gensym ====================
 
@@ -390,7 +395,11 @@ Automatically appends `.scm` if omitted."
         #f
         (begin
           (dict-set! *loaded-files* resolved #t)
-          (%raw-load resolved)
+          (try
+            (%raw-load resolved)
+            (catch err
+              (dict-delete! *loaded-files* resolved)
+              (error err)))
           #t))))
 
 (define import libload

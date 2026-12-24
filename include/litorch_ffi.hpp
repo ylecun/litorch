@@ -13,6 +13,9 @@
 //           [](const torch::Tensor& t, double s) { return t * s; });
 //   }
 
+#ifndef LITORCH_FFI_HAS_TORCH
+#  define LITORCH_FFI_HAS_TORCH 1
+#endif
 #include "litorch_ffi_core.hpp"
 #include "../src/tensor.hpp"
 

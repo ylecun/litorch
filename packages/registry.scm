@@ -506,7 +506,7 @@
    (ref . "main")
    (subdir . "packages/nummath")
    (alias . "nm")
-   (examples . ("examples/applied-math/nummath_demo.scm"))
+   (examples . ("examples/nummath_demo.scm"))
    (docs . ("packages/nummath/README.md"))
    (description . "Applied mathematics & numerical methods: ODEs, quadrature, roots, splines, special functions, iterative linalg, LP/QP/ADMM"))
 
@@ -517,8 +517,8 @@
    (ref . "main")
    (subdir . "packages/optim")
    (alias . "opt")
-   (examples . ("examples/applied-math/optim_demo.scm"
-                "examples/applied-math/optim_gui_demo.scm"))
+   (examples . ("examples/optim_demo.scm"
+                "examples/optim_gui_demo.scm"))
    (docs . ("packages/optim/README.md"))
    (description . "Numerical & scientific optimization: Strong-Wolfe line search, Nonlinear & Linear CG, BFGS, L-BFGS, Hessian-Free Newton-CG, Barzilai-Borwein, Nelder-Mead, and minimize"))
 
@@ -529,8 +529,8 @@
    (ref . "main")
    (subdir . "packages/pde")
    (alias . "pde")
-   (examples . ("examples/applied-math/pde_demo.scm"
-                "examples/applied-math/pde_gui_demo.scm"))
+   (examples . ("examples/pde_demo.scm"
+                "examples/pde_gui_demo.scm"))
    (docs . ("docs/pde.md"))
    (description . "Multi-paradigm PDE solving suite: Spectral/FFT & Multigrid, ADI heat, MUSCL-TVD Euler, Navier-Stokes, P1 FEM, and PINNs"))
 
@@ -541,7 +541,7 @@
    (ref . "main")
    (subdir . "packages/sat")
    (alias . "sat")
-   (examples . ("examples/algorithms/sat_demo.scm"))
+   (examples . ("examples/sat_demo.scm"))
    (docs . ("docs/sat.md"))
    (description . "CDCL SAT, MaxSAT & Constraint Encoding Suite: 2-watched literals, 1-UIP, VSIDS, Tseitin compiler, DIMACS CNF/WCNF"))
 
@@ -552,7 +552,7 @@
    (ref . "main")
    (subdir . "packages/combopt")
    (alias . "co")
-   (examples . ("examples/algorithms/combopt_demo.scm"))
+   (examples . ("examples/combopt_demo.scm"))
    (docs . ("docs/combopt.md"))
    (description . "Combinatorial Optimization Suite: Simplex LP, Branch-and-Cut MILP, QUBO/Ising SA, Hungarian, Knapsack, TSP, CVRP, Algorithm X"))
 
@@ -563,7 +563,7 @@
    (ref . "main")
    (subdir . "packages/graph")
    (alias . "gr")
-   (examples . ("examples/algorithms/graph_demo.scm"))
+   (examples . ("examples/graph_demo.scm"))
    (docs . ("docs/graph.md"))
    (description . "NetworkX-style graph library: Graph/DiGraph, BFS/DFS, Tarjan SCC, Dijkstra/A*, MST, Max-Flow, PageRank, Spectral Clustering"))
 
@@ -574,7 +574,7 @@
    (ref . "main")
    (subdir . "packages/nevergrad")
    (alias . "ng")
-   (examples . ("examples/applied-math/nevergrad_demo.scm"))
+   (examples . ("examples/nevergrad_demo.scm"))
    (docs . ("docs/nevergrad.md"))
    (description . "Nevergrad-inspired zeroth-order optimization suite: CMA-ES, DE, PSO, SPSA, Nelder-Mead, Powell, GP BO, NGOpt & BBOB benchmarks"))
 
@@ -585,7 +585,7 @@
    (ref . "main")
    (subdir . "packages/symreg")
    (alias . "sr")
-   (examples . ("examples/applied-math/symreg_demo.scm"))
+   (examples . ("examples/symreg_demo.scm"))
    (docs . ("docs/symreg.md"))
    (description . "Homoiconic symbolic regression suite: Evolutionary GP + PyTorch Autograd, SINDy ODE discovery, EQL, Pareto front"))
 
@@ -596,7 +596,7 @@
    (ref . "main")
    (subdir . "packages/prob")
    (alias . "prob")
-   (examples . ("examples/applied-math/prob_demo.scm"))
+   (examples . ("examples/prob_demo.scm"))
    (docs . ("packages/prob/README.md"))
    (description . "Differentiable probabilistic programming: 9 distributions, MAP, SVI, HMC, and Importance Sampling"))
 
@@ -607,7 +607,7 @@
    (ref . "main")
    (subdir . "packages/gofai")
    (alias . "gofai")
-   (examples . ("examples/algorithms/gofai_demo.scm"))
+   (examples . ("examples/gofai_demo.scm"))
    (docs . ("docs/gofai.md"))
    (description . "Symbolic GOFAI & neuro-symbolic inference engine: Unification, Prolog, MYCIN, soft-logic, CSP, STRIPS, Frames"))
 
@@ -641,7 +641,7 @@
    (subdir . "packages/faiss")
    (alias . "faiss")
    (native-so . "build/liblitorch_faiss.so")
-   (examples . ("examples/algorithms/faiss_demo.scm"))
+   (examples . ("examples/faiss_demo.scm"))
    (docs . ("docs/faiss.md"))
    (system-deps . (
      ((name . "Meta FAISS C++ library (libfaiss)")

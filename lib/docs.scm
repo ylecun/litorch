@@ -477,6 +477,25 @@ Optional opts dict supports 'stdin (string), 'cwd (directory), and 'env (dict of
 (set-doc! 'torch-prefix "(torch-prefix) — Return the libtorch installation prefix (TORCH_PREFIX env var or compiled-in prefix).")
 (set-doc! 'torch-cxx11-abi "(torch-cxx11-abi) — Return _GLIBCXX_USE_CXX11_ABI (0 or 1) compiled into litorch.")
 (set-doc! 'torch-cxx-std "(torch-cxx-std) — Return C++ standard string (\"c++17\" or \"c++20\") compiled into litorch.")
+(set-doc! 'litorch-abi-fingerprint "(litorch-abi-fingerprint) — Return the binary ABI fingerprint string (version, torch backend, object layout sizes, C++11 ABI) used to guard native extension loading and `define-native` caches.")
+(set-doc! 'ov-export-module
+  "(ov-export-module mod input-shape-or-tensor ['device dev] ['dtype dt] ['name str] ['compile? #t] ['save path] ['fp16? #f] ['config dict])
+1-line export and compilation of a trained `nnlib` `Module` to OpenVINO (Intel NPU / Arc GPU / CPU).
+Supports `Sequential`, `Residual`, `Linear`, `Conv2d`, `BatchNorm2d`/`1d`, activations, pooling, `MLP`,
+`SwiGLUMLP`, `ResBlock2d`, `ResNet`, `VGG`, `LeNet5`, and custom modules implementing `(ov-forward node)`.")
+(set-doc! 'ov-model-from-module
+  "(ov-model-from-module mod input-shape-or-tensor [dtype] [name])
+Build an uncompiled OpenVINO `ov::Model` graph directly from an `nnlib` `Module`.")
+(set-doc! 'torch-synchronize!
+  "(torch-synchronize! [dev-or-tensor]) — Synchronize the active GPU stream (XPU, CUDA, or MPS) for accurate wall-clock timing.")
+(set-doc! 'async-eval
+  "(async-eval remote-or-pool expr-or-str) — Non-blocking remote eval returning a `RemoteFuture` (resolve with `(await f)` or `(f 'result)`).")
+(set-doc! 'async-call
+  "(async-call remote-or-pool 'fn args...) — Non-blocking remote call returning a `RemoteFuture`.")
+(set-doc! 'await
+  "(await future-or-list) — Resolve a `RemoteFuture`, `PoolFuture`, or list of futures.")
+
+(set-doc! 'litorch-abi-info "(litorch-abi-info) — Return a dict describing the host binary ABI (`'version`, `'backend`, `'torch-prefix`, `'cxx11-abi`, `'val-size`, `'instance-size`, `'fingerprint`).")
 (set-doc! 'tensor-is-leaf? "(tensor-is-leaf? t) / (t 'is-leaf?) — Return #t if tensor t is an autograd leaf tensor.")
 (set-doc! 'torch-loaded? "(torch-loaded?) — Return #t if the on-demand PyTorch backend (build/liblitorch_torch.so) is currently loaded, else #f.")
 (set-doc! 'torch-load! "(torch-load! [path]) — Explicitly load the on-demand PyTorch backend (build/liblitorch_torch.so, including XPU/CUDA if built with it) and register all tensor/torch builtins. Called automatically by the prelude on first use of any PyTorch primitive.")
@@ -568,6 +587,7 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
 (set-doc! 'autograd-saved "(autograd-saved ctx) — Retrieve list of tensors saved by autograd-save! during backward.")
 (set-doc! 'with-no-grad "(with-no-grad thunk) — Run thunk inside torch::NoGradGuard (see also macro no-grad).")
 (set-doc! 'with-enable-grad "(with-enable-grad thunk) — Run thunk with PyTorch autograd explicitly enabled (see also macro enable-grad).")
+(set-doc! 'with-autocast "(with-autocast device dtype body...) — Run body... inside a PyTorch AMP autocast guard ('cpu|'xpu|'cuda|'mps, 'bfloat16|'float16).")
 (set-doc! 'linalg-solve "(linalg-solve A B) — Solve linear system AX = B.")
 (set-doc! 'linalg-svd "(linalg-svd A [full-matrices?]) — Singular value decomposition returning (U S Vh).")
 (set-doc! 'linalg-eigh "(linalg-eigh A) — Symmetric eigendecomposition returning (eigenvalues eigenvectors).")
@@ -627,7 +647,9 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Associative Memory:   AssociativeMemory (KeyValueMemory), mem-similarity-dense,
                         mem-similarity-batched, mem-normalize, mem-sparsemax, mem-entmax15
   Hugging Face Hub:     hf-load-pretrained, hf-download, hf-list-pretrained, hf-preproc-stats,
-                        hf-renormalize-from-imagenet, safetensors-load, safetensors-keys
+                        hf-renormalize-from-imagenet, safetensors-load, safetensors-save,
+                        safetensors-keys, safetensors-metadata
+  Triton Auto-Dispatch: nn-enable-triton!, nn-triton-active? (*nn-use-triton*)
   Try: (import \"nnlib\") then (help AssociativeMemory), (help EBM), (help Trainer), or (help GPT)")
 (set-doc! 'nn-scaled-dot-product-attention
   "(nn-scaled-dot-product-attention q k v [attn-mask] [is-causal?]) — Transformer SDPA.")
@@ -994,7 +1016,11 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Load via `(import \"triton\")` (build with `make USE_XPU=1 triton` for Intel Arc XPU or `make USE_CUDA=1 triton` for CUDA).
   Compiles Triton kernels AOT to native SPIR-V (XPU) or CUBIN/PTX (CUDA) once per content hash into `build/triton_cache/`,
   then launches directly on PyTorch's active SYCL/CUDA stream with zero Python overhead at runtime.
-  Macros & functions: define-triton, define-triton-py, define-triton-autograd, define-triton-fused,
-  triton-cdiv, triton-available?, triton-backend, triton-sync!, triton-source, triton-fused-source,
+  Effortless APIs: triton-map, triton-fuse, define-triton-fused (with scalar & 1D broadcast autograd),
+  triton-rmsnorm, triton-add-rmsnorm, triton-layernorm, triton-softmax, triton-swiglu, triton-geglu,
+  triton-cross-entropy, triton-autotune.
+  Auto-integrated in `lib/nnlib` (RMSNorm, SwiGLUMLP via `nn-enable-triton!`) and `packages/dl_opt` (`'backend 'triton`).
+  Low-level DSL & tools: define-triton, define-triton-py, define-triton-autograd, triton-cdiv,
+  triton-next-pow2, triton-available?, triton-backend, triton-sync!, triton-source, triton-fused-source,
   triton-clear-cache!, triton-stats.
   See docs/triton.md and examples/homoiconic-ai/triton_gpu_demo.scm.")

@@ -124,10 +124,13 @@ struct LocalDebugInfo {
 };
 
 struct GlobalCache {
+    static constexpr uint32_t kNoFieldSlot = 0xFFFFFFFFu;
     SymbolObj* sym = nullptr;
     EnvObj* cached_env = nullptr;
     Val* slot_ptr = nullptr;
     uint64_t shape_epoch = 0;
+    uint64_t cached_cls_id = 0;
+    uint32_t cached_field_slot = 0;
 };
 
 // Compiled immutable bytecode prototype for a function, lambda, method, or thunk.
@@ -149,6 +152,7 @@ public:
     uint16_t num_locals = 0;
     bool has_rest = false;
     bool is_method = false;
+    bool uses_super = false;
 
     std::string name;
     std::string doc;

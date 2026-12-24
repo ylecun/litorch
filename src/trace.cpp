@@ -201,14 +201,14 @@ std::string val_to_json_impl(const Val& v,
         seen.insert(ptr);
         std::string out = "{\"_obj\":" + json_escape(inst->cls()->name()) + ",\"fields\":{";
         size_t count = 0;
-        for (const auto& kv : inst->fields()) {
-            if (count >= cfg.max_list_len) break;
+        inst->for_each_field([&](SymbolObj* name, const Val& val) {
+            if (count >= cfg.max_list_len) return;
             if (count > 0) out.push_back(',');
-            out += json_escape(kv.first->name());
+            out += json_escape(name->name());
             out.push_back(':');
-            out += val_to_json_impl(kv.second, cfg, depth + 1, seen);
+            out += val_to_json_impl(val, cfg, depth + 1, seen);
             ++count;
-        }
+        });
         out += "}}";
         seen.erase(ptr);
         return out;

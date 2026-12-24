@@ -656,6 +656,28 @@ void register_ffi(EnvObj* env) {
         if (!handle) {
             throw LispError("ffi-load-extension: failed to load '" + path + "': " + dl_err);
         }
+        // Validate runtime binary ABI fingerprint before invoking any symbol in the extension.
+        {
+            using AbiFn = const LitorchAbiInfo* (*)();
+            std::string abi_err;
+            auto abi_fn = reinterpret_cast<AbiFn>(dl_find_sym(handle, "litorch_abi_info", abi_err));
+            if (abi_fn) {
+                try {
+                    validate_extension_abi(abi_fn(), path);
+                } catch (...) {
+                    dl_close_lib(handle);
+                    throw;
+                }
+            } else {
+                const char* strict = std::getenv("LITORCH_STRICT_ABI");
+                if (strict && std::string(strict) == "1") {
+                    dl_close_lib(handle);
+                    throw LispError("ABI mismatch loading '" + path +
+                                    "': extension does not export litorch_abi_info (LITORCH_STRICT_ABI=1). "
+                                    "Rebuild against current LiTorch headers.");
+                }
+            }
+        }
         using InitFn = void (*)(EnvObj*);
         std::string sym_err;
         auto init_fn = reinterpret_cast<InitFn>(dl_find_sym(handle, "litorch_init", sym_err));

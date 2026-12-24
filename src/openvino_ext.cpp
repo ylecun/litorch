@@ -470,6 +470,26 @@ extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
                                                                 expect_node("ov-mul", args[1])));
     });
 
+    def("ov-const", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("ov-const: expects 1 tensor");
+        return wrap_node(torch_to_ov_const(expect_tensor("ov-const", args[0])));
+    });
+
+    def("ov-silu", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("ov-silu: expects 1 node");
+        auto x = expect_node("ov-silu", args[0]);
+        auto sig = std::make_shared<ov::op::v0::Sigmoid>(x);
+        return wrap_node(std::make_shared<ov::op::v1::Multiply>(x, sig));
+    });
+
+    def("ov-global-avg-pool2d", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("ov-global-avg-pool2d: expects 1 NCHW node");
+        auto inp = expect_node("ov-global-avg-pool2d", args[0]);
+        int64_t axes_data[2] = {2, 3};
+        auto axes = std::make_shared<ov::op::v0::Constant>(ov::element::i64, ov::Shape{2}, axes_data);
+        return wrap_node(std::make_shared<ov::op::v1::ReduceMean>(inp, axes, /*keep_dims=*/true));
+    });
+
     def("ov-build-model", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (args.size() < 2 || args.size() > 3) {
             throw LispError("ov-build-model: expects (inputs outputs [name])");

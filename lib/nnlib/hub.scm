@@ -20,6 +20,7 @@
 ;; ==================== Native C++17 Safetensors Reader ====================
 
 (define-native-module
+  (c-include "<filesystem>")
   ((%st-open-and-keys (path string) -> string)
    "Internal C++17 safetensors header parser: opens file, caches header metadata, returns handle + keys."
    (c-inline
@@ -144,11 +145,26 @@
        };
        struct STHeaderCache {
            uint64_t data_base = 0;
+           uint64_t file_size = 0;
+           int64_t mtime_tick = 0;
            std::unordered_map<std::string, STMeta> entries;
        };
        static std::unordered_map<std::string, STHeaderCache> cache;
 
+       uint64_t cur_sz = 0;
+       int64_t cur_mt = 0;
+       {
+           std::error_code ec;
+           cur_sz = uint64_t(std::filesystem::file_size(v_path, ec));
+           auto wt = std::filesystem::last_write_time(v_path, ec);
+           if (!ec) cur_mt = wt.time_since_epoch().count();
+       }
+
        auto itc = cache.find(v_path);
+       if (itc != cache.end() && (itc->second.file_size != cur_sz || itc->second.mtime_tick != cur_mt)) {
+           cache.erase(itc);
+           itc = cache.end();
+       }
        if (itc == cache.end()) {
            std::FILE* f = std::fopen(v_path.c_str(), \"rb\");
            if (!f) throw litorch::LispError(\"safetensors: cannot open file: \" + v_path);
@@ -166,6 +182,8 @@
 
            STHeaderCache hc;
            hc.data_base = 8ULL + hlen;
+           hc.file_size = cur_sz;
+           hc.mtime_tick = cur_mt;
 
            size_t pos = 0;
            auto skip_ws = [&]() {
@@ -303,6 +321,208 @@
            std::fclose(f);
        }
        return t;
+     }()"))
+
+  ((%st-write-op (op int64) (path string) (key string) (t tensor) -> int64)
+   "Internal C++17 safetensors writer: op=0 begin(path, meta_json), op=1 add(path, key, tensor), op=2 finish(path)."
+   (c-inline
+     "[&]() -> int64_t {
+       struct STWriteBuf {
+           std::string meta_json;
+           std::vector<std::pair<std::string, torch::Tensor>> items;
+       };
+       static std::unordered_map<std::string, STWriteBuf> bufs;
+       auto json_esc = [](const std::string& s) -> std::string {
+           std::string out;
+           out.reserve(s.size() + 2);
+           out.push_back('\"');
+           for (unsigned char c : s) {
+               if (c == '\"') out += \"\\\\\\\"\";
+               else if (c == '\\\\') out += \"\\\\\\\\\";
+               else if (c == '\\n') out += \"\\\\n\";
+               else if (c == '\\r') out += \"\\\\r\";
+               else if (c == '\\t') out += \"\\\\t\";
+               else out.push_back(char(c));
+           }
+           out.push_back('\"');
+           return out;
+       };
+       auto st_dtype = [](torch::ScalarType st) -> const char* {
+           switch (st) {
+               case torch::kFloat32:  return \"F32\";
+               case torch::kFloat64:  return \"F64\";
+               case torch::kFloat16:  return \"F16\";
+               case torch::kBFloat16: return \"BF16\";
+               case torch::kInt64:    return \"I64\";
+               case torch::kInt32:    return \"I32\";
+               case torch::kInt16:    return \"I16\";
+               case torch::kInt8:     return \"I8\";
+               case torch::kUInt8:    return \"U8\";
+               case torch::kBool:     return \"BOOL\";
+               default:
+                   throw litorch::LispError(\"safetensors-save: unsupported tensor dtype\");
+           }
+       };
+       if (v_op == 0) {
+           STWriteBuf wb;
+           wb.meta_json = v_key;
+           bufs[v_path] = std::move(wb);
+           return 0;
+       }
+       auto it = bufs.find(v_path);
+       if (it == bufs.end()) {
+           throw litorch::LispError(\"safetensors-save: writer not initialized for \" + v_path);
+       }
+       if (v_op == 1) {
+           it->second.items.emplace_back(v_key, v_t.detach().cpu().contiguous());
+           return int64_t(it->second.items.size());
+       }
+       if (v_op == 2) {
+           STWriteBuf wb = std::move(it->second);
+           bufs.erase(it);
+           std::sort(wb.items.begin(), wb.items.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+           std::string hdr = \"{\";
+           bool first = true;
+           if (!wb.meta_json.empty()) {
+               hdr += \"\\\"__metadata__\\\":\" + wb.meta_json;
+               first = false;
+           }
+           uint64_t off = 0;
+           for (const auto& kv : wb.items) {
+               const auto& ten = kv.second;
+               uint64_t nbytes = uint64_t(ten.numel()) * uint64_t(ten.element_size());
+               if (!first) hdr.push_back(',');
+               first = false;
+               hdr += json_esc(kv.first) + \":{\\\"dtype\\\":\\\"\" + st_dtype(ten.scalar_type()) + \"\\\",\\\"shape\\\":[\";
+               for (int64_t d = 0; d < ten.dim(); ++d) {
+                   if (d > 0) hdr.push_back(',');
+                   hdr += std::to_string(ten.size(d));
+               }
+               hdr += \"],\\\"data_offsets\\\":[\" + std::to_string(off) + \",\" + std::to_string(off + nbytes) + \"]}\";
+               off += nbytes;
+           }
+           hdr.push_back('}');
+           std::string tmp_path = v_path + \".tmp\";
+           std::FILE* f = std::fopen(tmp_path.c_str(), \"wb\");
+           if (!f) throw litorch::LispError(\"safetensors-save: cannot open file for writing: \" + v_path);
+           uint64_t hlen = uint64_t(hdr.size());
+           bool ok = (std::fwrite(&hlen, 8, 1, f) == 1) &&
+                     (std::fwrite(hdr.data(), 1, hdr.size(), f) == hdr.size());
+           for (const auto& kv : wb.items) {
+               if (!ok) break;
+               const auto& ten = kv.second;
+               uint64_t nbytes = uint64_t(ten.numel()) * uint64_t(ten.element_size());
+               if (nbytes > 0) {
+                   ok = (std::fwrite(ten.data_ptr(), 1, size_t(nbytes), f) == size_t(nbytes));
+               }
+           }
+           if (std::fclose(f) != 0) ok = false;
+           if (!ok) {
+               std::remove(tmp_path.c_str());
+               throw litorch::LispError(\"safetensors-save: write error for \" + v_path);
+           }
+           std::error_code ec;
+           std::filesystem::rename(tmp_path, v_path, ec);
+           if (ec) {
+               std::remove(tmp_path.c_str());
+               throw litorch::LispError(\"safetensors-save: failed to rename temp file to \" + v_path);
+           }
+           return int64_t(wb.items.size());
+       }
+       throw litorch::LispError(\"safetensors-save: unknown op\");
+     }()"))
+
+  ((%st-read-metadata (path string) -> string)
+   "Internal C++17 safetensors `__metadata__` reader returning newline-separated `key\\tvalue` pairs."
+   (c-inline
+     "[&]() -> std::string {
+       std::FILE* f = std::fopen(v_path.c_str(), \"rb\");
+       if (!f) throw litorch::LispError(\"safetensors: cannot open file: \" + v_path);
+       uint64_t hlen = 0;
+       if (std::fread(&hlen, 8, 1, f) != 1 || hlen == 0 || hlen > (1ULL << 28)) {
+           std::fclose(f);
+           throw litorch::LispError(\"safetensors: invalid header length in \" + v_path);
+       }
+       std::string hdr(hlen, '\\0');
+       if (std::fread(&hdr[0], 1, hlen, f) != hlen) {
+           std::fclose(f);
+           throw litorch::LispError(\"safetensors: truncated JSON header in \" + v_path);
+       }
+       std::fclose(f);
+       size_t pos = 0;
+       auto skip_ws = [&]() {
+           while (pos < hdr.size() && (hdr[pos] == ' ' || hdr[pos] == '\\t' || hdr[pos] == '\\n' || hdr[pos] == '\\r')) ++pos;
+       };
+       auto parse_str = [&]() -> std::string {
+           skip_ws();
+           if (pos >= hdr.size() || hdr[pos] != '\"') throw litorch::LispError(\"safetensors: expected JSON string\");
+           ++pos;
+           std::string out;
+           while (pos < hdr.size() && hdr[pos] != '\"') {
+               if (hdr[pos] == '\\\\' && pos + 1 < hdr.size()) {
+                   ++pos;
+                   char c = hdr[pos++];
+                   if (c == 'n') out.push_back('\\n');
+                   else if (c == 't') out.push_back('\\t');
+                   else if (c == 'r') out.push_back('\\r');
+                   else out.push_back(c);
+               } else {
+                   out.push_back(hdr[pos++]);
+               }
+           }
+           if (pos < hdr.size()) ++pos;
+           return out;
+       };
+       std::function<void()> skip_val = [&]() {
+           skip_ws();
+           if (pos >= hdr.size()) return;
+           char c = hdr[pos];
+           if (c == '\"') { (void)parse_str(); }
+           else if (c == '{') {
+               ++pos; skip_ws();
+               while (pos < hdr.size() && hdr[pos] != '}') {
+                   (void)parse_str(); skip_ws(); if (pos < hdr.size() && hdr[pos] == ':') ++pos;
+                   skip_val(); skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+               }
+               if (pos < hdr.size()) ++pos;
+           } else if (c == '[') {
+               ++pos; skip_ws();
+               while (pos < hdr.size() && hdr[pos] != ']') {
+                   skip_val(); skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+               }
+               if (pos < hdr.size()) ++pos;
+           } else {
+               while (pos < hdr.size() && hdr[pos] != ',' && hdr[pos] != '}' && hdr[pos] != ']' &&
+                      hdr[pos] != ' ' && hdr[pos] != '\\n' && hdr[pos] != '\\r' && hdr[pos] != '\\t') ++pos;
+           }
+       };
+       skip_ws();
+       if (pos >= hdr.size() || hdr[pos] != '{') return \"\";
+       ++pos; skip_ws();
+       std::string out;
+       while (pos < hdr.size() && hdr[pos] != '}') {
+           std::string k = parse_str();
+           skip_ws(); if (pos < hdr.size() && hdr[pos] == ':') ++pos;
+           skip_ws();
+           if (k == \"__metadata__\" && pos < hdr.size() && hdr[pos] == '{') {
+               ++pos; skip_ws();
+               while (pos < hdr.size() && hdr[pos] != '}') {
+                   std::string mk = parse_str();
+                   skip_ws(); if (pos < hdr.size() && hdr[pos] == ':') ++pos;
+                   std::string mv = parse_str();
+                   if (!out.empty()) out.push_back('\\n');
+                   out += mk + \"\\t\" + mv;
+                   skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+               }
+               if (pos < hdr.size()) ++pos;
+               return out;
+           } else {
+               skip_val();
+           }
+           skip_ws(); if (pos < hdr.size() && hdr[pos] == ',') ++pos; skip_ws();
+       }
+       return out;
      }()")))
 
 ;; ==================== Public Safetensors API ====================
@@ -332,6 +552,86 @@
   (let ((keys (if (null? rest) (safetensors-keys path) (car rest)))
         (d    (make-dict)))
     (for-each (lambda (k) (dict-set! d k (%st-read-tensor path k))) keys)
+    d))
+
+(define (%hub-json-escape-str s)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (acc (list "\"")))
+      (if (>= i n)
+          (string-join (reverse (cons "\"" acc)) "")
+          (let ((c (string-ref s i)))
+            (loop (+ i 1)
+                  (cons (cond ((eq? c #\") "\\\"")
+                              ((eq? c #\\) "\\\\")
+                              ((eq? c #\newline) "\\n")
+                              ((eq? c #\return) "\\r")
+                              ((eq? c #\tab) "\\t")
+                              (else (substring s i (+ i 1))))
+                        acc)))))))
+
+(define (%hub-meta->json meta)
+  (let ((pairs (cond
+                 ((not meta) '())
+                 ((dict? meta)
+                  (map (lambda (k) (cons k (dict-ref meta k))) (dict-keys meta)))
+                 ((list? meta) meta)
+                 (else '()))))
+    (if (null? pairs)
+        ""
+        (string-append
+          "{"
+          (string-join
+            (map (lambda (kv)
+                   (let ((k (if (symbol? (car kv)) (symbol->string (car kv)) (format "~a" (car kv))))
+                         (v (format "~a" (cdr kv))))
+                     (string-append (%hub-json-escape-str k) ":" (%hub-json-escape-str v))))
+                 pairs)
+            ",")
+          "}"))))
+
+(define (safetensors-save path tensors . rest)
+  "Save a dict (or alist) of `name -> tensor` pairs to a standard Hugging Face `.safetensors` file.
+Optional 3rd arg `metadata`: dict or alist of string/symbol keys to values stored in `__metadata__`.
+Writes atomically via a temp file + rename. Returns number of tensors saved."
+  (let* ((meta (if (pair? rest) (car rest) #f))
+         (meta-json (%hub-meta->json meta))
+         (dummy (tensor-zeros '(1)))
+         (parent (%path-dirname path)))
+    (when (and (> (string-length parent) 0) (not (string=? parent ".")))
+      (mkdir-p parent))
+    (%st-write-op 0 path meta-json dummy)
+    (cond
+      ((dict? tensors)
+       (for-each (lambda (k)
+                   (let ((ks (if (symbol? k) (symbol->string k) (format "~a" k)))
+                         (v  (dict-ref tensors k)))
+                     (when (tensor? v)
+                       (%st-write-op 1 path ks v))))
+                 (dict-keys tensors)))
+      ((list? tensors)
+       (for-each (lambda (kv)
+                   (let ((ks (if (symbol? (car kv)) (symbol->string (car kv)) (format "~a" (car kv))))
+                         (v  (cdr kv)))
+                     (when (tensor? v)
+                       (%st-write-op 1 path ks v))))
+                 tensors))
+      (else (error "safetensors-save: expected dict or alist of tensors")))
+    (%st-write-op 2 path "" dummy)))
+
+(define (safetensors-metadata path)
+  "Read the `__metadata__` string-to-string dict from `.safetensors` file `path` (empty dict if absent)."
+  (let ((raw (%st-read-metadata path))
+        (d   (make-dict)))
+    (when (> (string-length raw) 0)
+      (for-each
+        (lambda (line)
+          (let ((n (string-length line)))
+            (let loop ((i 0))
+              (when (< i n)
+                (if (eq? (string-ref line i) #\tab)
+                    (dict-set! d (substring line 0 i) (substring line (+ i 1) n))
+                    (loop (+ i 1)))))))
+        (%hub-split-lines raw)))
     d))
 
 ;; ==================== Hugging Face Hub Downloader ====================

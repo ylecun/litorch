@@ -119,7 +119,11 @@ Usage: (SwiGLUMLP embed-dim ['hidden-dim ...] ['n-layer 1] ['dropout 0.0] ['devi
   (method (submodules)
     (list w-gate w-up w-down drop))
   (method (forward x)
-    (let ((gated ((nn-silu (w-gate x)) 'mul (w-up x))))
+    (let* ((g (w-gate x))
+           (u (w-up x))
+           (gated (if (and *nn-use-triton* (%nn-gpu-tensor? g) (%nn-ensure-triton!))
+                      (%nn-triton-swiglu-fn g u)
+                      ((nn-silu g) 'mul u))))
       (drop (w-down gated)))))
 
 (define-class TransformerBlock (Module)

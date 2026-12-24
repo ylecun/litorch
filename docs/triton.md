@@ -55,9 +55,78 @@ make -j$(nproc) USE_CUDA=1 torch triton
 
 ---
 
-## 2. Four Ways to Write Triton GPU Kernels in LiTorch
+## 2. Effortless High-Level APIs (Start Here!)
 
-### 2.1 Homoiconic S-Expression Triton DSL (`define-triton`)
+You rarely need to write low-level pointer arithmetic to get Triton GPU speedups in LiTorch:
+
+### 2.1 Automatic Acceleration in `lib/nnlib` (Zero Code Changes)
+
+`lib/nnlib` lazily loads `packages/triton` the first time a GPU (`xpu`/`cuda`) tensor enters an accelerated layer (preserving fast CPU startup when running on CPU):
+
+- **`RMSNorm`** automatically dispatches to fused `triton-rmsnorm` (forward + exact backward, ~2.5× faster than 6 eager ops).
+- **`SwiGLUMLP`** automatically dispatches to fused `triton-swiglu` (forward + exact backward).
+- Toggle anytime with `(nn-enable-triton! #t|#f|'auto)` or inspect with `(nn-triton-active?)`.
+
+### 2.2 Ready-Made Differentiable GPU Ops (`packages/triton/ops.scm`)
+
+All built-in ops support arbitrary `[..., C]` batch shapes, `float32`/`bfloat16`/`float16`, automatic `BLOCK` sizing, exact PyTorch autograd backward, and transparent CPU fallback:
+
+```scheme
+(import "triton")
+
+(triton-rmsnorm x weight 1e-6)              ; Fused RMSNorm (fwd + exact dx/dw)
+(triton-add-rmsnorm x residual weight 1e-6) ; Fused Residual-Add + RMSNorm
+(triton-layernorm x weight bias 1e-5)       ; Fused LayerNorm (fwd + exact dx/dw/db)
+(triton-softmax x)                          ; Fused Softmax over last dim
+(triton-swiglu gate up)                     ; Fused SiLU(gate) * up
+(triton-geglu gate up)                      ; Fused GELU(gate) * up
+(triton-cross-entropy logits targets)       ; Tiled streaming Cross-Entropy (any vocab size, zero [N,V] softmax tensor!)
+```
+
+### 2.3 1-Line Inline Fusion (`triton-map` & `triton-fuse`)
+
+Fuse any plain elementwise expression — including **mixed tensors, scalar arguments, and 1D last-dimension broadcasts** (like bias/scale vectors) — with automatic forward + backward autograd and AST-hash caching:
+
+```scheme
+(import "triton")
+
+;; 1-line inline fused GPU kernel (with scalar + 1D bias broadcast & full autograd!)
+(define y (triton-map (lambda (u bias s) (+ (* s (nn-silu u)) bias)) x bias 0.5))
+
+;; Or create an anonymous reusable differentiable fused op:
+(define gated-act (triton-fuse (x y) (+ (* (nn-sigmoid (+ x y)) (tanh x)) (* 0.5 y))))
+```
+
+### 2.4 Automatic GPU Fusion in `packages/dl_opt` (`define-optimized`)
+
+`dl-optimize`, `dl-fuse-kernels`, and `define-optimized` automatically select `'triton` as the fusion backend whenever a Triton GPU (XPU/CUDA) is available (override with `'backend 'triton` or `'backend 'native`, and inspect generated kernels with `(dl-gpu-source expr 'triton)`):
+
+```scheme
+(import "dl_opt")
+
+(define-optimized (my-block x y)
+  (+ (* (nn-silu x) y) (nn-gelu x)))
+```
+
+### 2.5 Persistent GPU Autotuning (`triton-autotune`)
+
+Benchmark candidate `(BLOCK, num-warps)` configs once per shape, cache the fastest winner in `build/triton_cache/autotune_*.json`, and launch it with zero overhead thereafter:
+
+```scheme
+(define fast-add
+  (triton-autotune vec-add
+    (lambda (cfg args) (triton-cdiv (list-ref args 3) (cdr (assq 'BLOCK cfg))))
+    '(((BLOCK . 128) (num-warps . 4))
+      ((BLOCK . 256) (num-warps . 4))
+      ((BLOCK . 512) (num-warps . 8)))))
+(fast-add x y out n)
+```
+
+---
+
+## 3. Authoring Custom Triton GPU Kernels
+
+### 3.1 Homoiconic S-Expression Triton DSL (`define-triton`)
 
 Write GPU kernels in clean Lisp S-expressions with full lexical `let*`, `if`/`when`, `for`, `tl-*` intrinsics, and automatic dtype specialization (`ptr` infers `*fp32`, `*bf16`, `*fp16`, `*fp64`, `*i32`, `*i64` from the live tensor arguments):
 
@@ -111,7 +180,7 @@ Supported DSL constructs:
 
 ---
 
-### 2.2 Raw Inline `@triton.jit` Python (`define-triton-py`)
+### 3.2 Raw Inline `@triton.jit` Python (`define-triton-py`)
 
 Paste any existing Triton kernel verbatim and have LiTorch AOT-compile, cache, and launch it natively with zero Python at runtime:
 
@@ -138,7 +207,7 @@ def softmax_row(out_ptr, in_ptr, row_stride, n_cols, BLOCK: tl.constexpr):
 
 ---
 
-### 2.3 Differentiable Custom GPU Ops (`define-triton-autograd`)
+### 3.3 Differentiable Custom GPU Ops (`define-triton-autograd`)
 
 Connect custom forward and backward Triton kernels directly into PyTorch's native autograd engine via `autograd-function`:
 
@@ -156,9 +225,9 @@ Connect custom forward and backward Triton kernels directly into PyTorch's nativ
 
 ---
 
-### 2.4 Automatic Homoiconic Forward + Backward GPU Fusion (`define-triton-fused`)
+### 3.4 Named Homoiconic Forward + Backward GPU Fusion (`define-triton-fused`)
 
-Because LiTorch code is homoiconic S-expressions, `define-triton-fused` inspects any plain LiTorch elementwise math expression, builds an SSA tape, performs **source-to-source reverse-mode automatic differentiation**, and synthesizes **both** a fused forward Triton kernel and a fused register-recomputing analytical backward Triton kernel — wrapped automatically in PyTorch `autograd-function`:
+Because LiTorch code is homoiconic S-expressions, `define-triton-fused` inspects any plain LiTorch elementwise math expression (including mixed tensors, scalar parameters, and 1D last-dim broadcasts), builds an SSA tape, performs **source-to-source reverse-mode automatic differentiation**, and synthesizes **both** a fused forward Triton kernel and a fused register-recomputing analytical backward Triton kernel — wrapped automatically in PyTorch `autograd-function`:
 
 ```scheme
 (define-triton-fused (fused-swiglu-gate x y)
@@ -178,26 +247,34 @@ Because LiTorch code is homoiconic S-expressions, `define-triton-fused` inspects
 
 ---
 
-## 3. Verified Live Benchmark (Intel Arc 140V XPU)
+## 4. Verified Live Benchmarks (Intel Arc 140V XPU)
 
-Measured on Intel Core Ultra 200V (**Intel Arc Graphics 140V**, 64 EUs, Lunar Lake) with `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` (4,194,304 `float32` elements, 40 iterations after warmup):
+Measured on Intel Core Ultra 200V (**Intel Arc Graphics 140V**, 64 EUs, Lunar Lake) with `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` (zero Python at runtime):
 
-| Implementation | Latency (ms/iter) | Speedup | Python at Runtime |
-|---|---:|---:|---|
-| Eager PyTorch XPU (`fused-swiglu-gate`, 9 kernel launches) | 3.61 ms | 1.0× | None |
-| **`define-triton-fused` AOT SPIR-V (1 fused kernel launch)** | **0.50 ms** | **7.17×** | **Zero** |
+| Workload | Eager PyTorch XPU | Fused AOT Triton SPIR-V | Speedup |
+|---|---:|---:|---:|
+| `nnlib` `RMSNorm` (`[4096 × 1024]`, auto-dispatched) | 1.60 ms | **0.64 ms** | **2.49×** |
+| Streaming `triton-cross-entropy` (`N=512, V=32000` LLM vocab) | 1.60 ms | **0.66 ms** | **2.41×** |
+| `dl_opt` `define-optimized` (9-op gated block, 4M floats) | 3.74 ms | **0.81 ms** | **4.62×** |
 
 ---
 
-## 4. API & Cache Management
+## 5. API & Cache Management
 
 | Symbol | Description |
 |---|---|
-| `(triton-backend)` | Active GPU backend symbol: `'xpu`, `'cuda`, or `'none` |
-| `(triton-available?)` | `#t` if an XPU or CUDA GPU is available |
-| `(triton-cdiv n d)` | Ceiling integer division `(n + d - 1) // d` for launch grids |
+| `(triton-map (lambda (x ...) expr) args...)` | 1-line inline fused GPU execution (forward+backward, scalar & 1D broadcast) |
+| `(triton-fuse (x ...) expr)` | Anonymous cached differentiable fused GPU op |
+| `(triton-rmsnorm x w [eps])` / `(triton-add-rmsnorm x r w [eps])` | Fused differentiable RMSNorm & Residual+RMSNorm |
+| `(triton-layernorm x w b [eps])` / `(triton-softmax x)` | Fused differentiable LayerNorm & Softmax |
+| `(triton-swiglu g u)` / `(triton-geglu g u)` | Fused differentiable SwiGLU & GeGLU |
+| `(triton-cross-entropy logits targets)` | Tiled streaming Cross-Entropy (any vocab size, zero `[N,V]` softmax tensor) |
+| `(triton-autotune kernel grid-fn configs ...)` | Persistent GPU autotuner cached in `build/triton_cache/` |
+| `(nn-enable-triton! #t\|#f\|'auto)` / `(nn-triton-active?)` | Control automatic Triton dispatch in `lib/nnlib` |
+| `(triton-backend)` / `(triton-available?)` | Active GPU backend (`'xpu`, `'cuda`, or `'none`) and availability check |
+| `(triton-cdiv n d)` / `(triton-next-pow2 n)` | Launch grid ceiling division & power-of-2 block sizing |
 | `(triton-sync!)` | Synchronize active XPU/CUDA stream |
-| `(triton-source fn)` | Return generated `@triton.jit` Python source for a defined kernel or fused op |
+| `(triton-source fn)` / `(triton-fused-source name params expr [modes])` | Inspect generated `@triton.jit` Python source |
 | `(triton-fused-source name params expr)` | Return `(list fwd-py bwd-py)` source strings for a fused expression |
 | `(triton-stats)` | Return dict with `'backend`, `'cache-dir`, `'compiles`, `'disk-hits`, `'mem-hits` |
 | `(triton-clear-cache!)` | Clear both in-memory kernel handles and `build/triton_cache/` on disk |

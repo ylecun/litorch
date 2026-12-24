@@ -1,6 +1,8 @@
 #include "value.hpp"
 
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <iomanip>
 #include <sstream>
 #include <unordered_set>
@@ -590,14 +592,44 @@ void EnvObj::clear_children() {
 
 // ---------------- ClassObj & InstanceObj ----------------
 
+uint64_t ClassObj::next_layout_id() {
+    static uint64_t seq = 1;
+    return seq++;
+}
+
+void ClassObj::rebuild_layout() const {
+    std::vector<const ClassObj*> chain;
+    for (const ClassObj* c = this; c != nullptr; c = c->parent_.get()) {
+        chain.push_back(c);
+    }
+    resolved_fields_.clear();
+    field_index_.clear();
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        for (const auto& f : (*it)->fields_) {
+            auto found = field_index_.find(f.name);
+            if (found != field_index_.end()) {
+                resolved_fields_[found->second].default_thunk = f.default_thunk;
+            } else {
+                field_index_[f.name] = static_cast<uint32_t>(resolved_fields_.size());
+                resolved_fields_.push_back(f);
+            }
+        }
+    }
+    layout_dirty_ = false;
+}
+
 void ClassObj::add_field(SymbolObj* sym, Val default_thunk) {
     for (auto& f : fields_) {
         if (f.name == sym) {
             f.default_thunk = std::move(default_thunk);
+            layout_dirty_ = true;
+            layout_id_ = next_layout_id();
             return;
         }
     }
     fields_.push_back(FieldSpec{sym, std::move(default_thunk)});
+    layout_dirty_ = true;
+    layout_id_ = next_layout_id();
 }
 
 void ClassObj::add_method(SymbolObj* sym, Val proc, bool inject_super) {
@@ -605,24 +637,7 @@ void ClassObj::add_method(SymbolObj* sym, Val proc, bool inject_super) {
 }
 
 std::vector<FieldSpec> ClassObj::all_fields() const {
-    std::vector<const ClassObj*> chain;
-    for (const ClassObj* c = this; c != nullptr; c = c->parent_.get()) {
-        chain.push_back(c);
-    }
-    std::vector<FieldSpec> result;
-    std::unordered_map<SymbolObj*, size_t> index;
-    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        for (const auto& f : (*it)->fields_) {
-            auto found = index.find(f.name);
-            if (found != index.end()) {
-                result[found->second].default_thunk = f.default_thunk;
-            } else {
-                index[f.name] = result.size();
-                result.push_back(f);
-            }
-        }
-    }
-    return result;
+    return resolved_fields();
 }
 
 std::vector<SymbolObj*> ClassObj::all_method_names() const {
@@ -658,12 +673,32 @@ bool ClassObj::is_subclass_of(const ClassObj* ancestor) const {
 }
 
 Val InstanceObj::get_field(SymbolObj* sym) const {
-    auto it = fields_.find(sym);
-    if (it == fields_.end()) {
-        throw LispError("instance of " + (cls_ ? cls_->name() : "<unknown>") +
-                        " has no field '" + sym->name() + "'");
+    if (cls_) {
+        int32_t slot = cls_->find_field_slot(sym);
+        if (slot >= 0) {
+            return slot_get(static_cast<uint32_t>(slot));
+        }
     }
-    return it->second;
+    if (extra_fields_) {
+        auto it = extra_fields_->find(sym);
+        if (it != extra_fields_->end()) return it->second;
+    }
+    throw LispError("instance of " + (cls_ ? cls_->name() : "<unknown>") +
+                    " has no field '" + sym->name() + "'");
+}
+
+void InstanceObj::set_field(SymbolObj* sym, Val val) {
+    if (cls_) {
+        int32_t slot = cls_->find_field_slot(sym);
+        if (slot >= 0) {
+            slot_set(static_cast<uint32_t>(slot), std::move(val));
+            return;
+        }
+    }
+    if (!extra_fields_) {
+        extra_fields_ = std::make_unique<std::unordered_map<SymbolObj*, Val>>();
+    }
+    (*extra_fields_)[sym] = std::move(val);
 }
 
 std::string InstanceObj::to_repr() const {
@@ -678,22 +713,9 @@ std::string InstanceObj::to_repr() const {
     } guard{this};
 
     std::string out = "#<" + (cls_ ? cls_->name() : "instance");
-    if (cls_) {
-        auto all_f = cls_->all_fields();
-        std::unordered_set<SymbolObj*> shown;
-        for (const auto& f : all_f) {
-            auto it = fields_.find(f.name);
-            if (it != fields_.end()) {
-                out += " " + f.name->name() + "=" + it->second.to_repr();
-                shown.insert(f.name);
-            }
-        }
-        for (const auto& kv : fields_) {
-            if (!shown.count(kv.first)) {
-                out += " " + kv.first->name() + "=" + kv.second.to_repr();
-            }
-        }
-    }
+    for_each_field([&](SymbolObj* name, const Val& val) {
+        out += " " + name->name() + "=" + val.to_repr();
+    });
     out += ">";
     return out;
 }
@@ -703,7 +725,7 @@ bool InstanceObj::equal_to(const HeapObject* other) const {
     const auto* o = static_cast<const InstanceObj*>(other);
     if (this == o) return true;
     if (cls_.get() != o->cls_.get()) return false;
-    if (fields_.size() != o->fields_.size()) return false;
+    if (field_count() != o->field_count()) return false;
     static thread_local std::unordered_set<const InstanceObj*> comparing;
     if (comparing.count(this)) return true;
     comparing.insert(this);
@@ -711,11 +733,99 @@ bool InstanceObj::equal_to(const HeapObject* other) const {
         const InstanceObj* p;
         ~Guard() { comparing.erase(p); }
     } guard{this};
-    for (const auto& kv : fields_) {
-        auto it = o->fields_.find(kv.first);
-        if (it == o->fields_.end() || !kv.second.equal(it->second)) return false;
+    size_t n = std::min(slots_.size(), o->slots_.size());
+    for (size_t i = 0; i < n; ++i) {
+        if (!slots_[i].equal(o->slots_[i])) return false;
+    }
+    if (slots_.size() != o->slots_.size()) return false;
+    if (extra_fields_ || o->extra_fields_) {
+        size_t ea = extra_fields_ ? extra_fields_->size() : 0;
+        size_t eb = o->extra_fields_ ? o->extra_fields_->size() : 0;
+        if (ea != eb) return false;
+        if (extra_fields_) {
+            for (const auto& kv : *extra_fields_) {
+                auto it = o->extra_fields_->find(kv.first);
+                if (it == o->extra_fields_->end() || !kv.second.equal(it->second)) return false;
+            }
+        }
     }
     return true;
+}
+
+// ---------------- Runtime ABI Fingerprint & Extension Guard ----------------
+
+const LitorchAbiInfo& host_abi_info() {
+    static const LitorchAbiInfo kHost = make_current_abi_info(kCurrentTorchBackend, kCurrentTorchPrefix);
+    return kHost;
+}
+
+std::string litorch_abi_fingerprint_str() {
+    const auto& h = host_abi_info();
+    auto fnv_mix = [](uint64_t hash, const void* data, size_t len) -> uint64_t {
+        const auto* p = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < len; ++i) {
+            hash ^= p[i];
+            hash *= 1099511628211ULL;
+        }
+        return hash;
+    };
+    uint64_t hash = 14695981039346656037ULL;
+    uint32_t nums[] = {
+        h.abi_version, h.val_size, h.cons_size, h.dict_size, h.instance_size,
+        h.valkind_builtin, h.valkind_tensor, h.valkind_vm_closure, h.cxx11_abi
+    };
+    hash = fnv_mix(hash, nums, sizeof(nums));
+    if (h.torch_backend) hash = fnv_mix(hash, h.torch_backend, std::strlen(h.torch_backend));
+    if (h.torch_prefix)  hash = fnv_mix(hash, h.torch_prefix,  std::strlen(h.torch_prefix));
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "v%u-%s-%016llx",
+                  h.abi_version,
+                  h.torch_backend ? h.torch_backend : "cpu",
+                  static_cast<unsigned long long>(hash));
+    return std::string(buf);
+}
+
+void validate_extension_abi(const LitorchAbiInfo* ext, const std::string& path) {
+    if (!ext) return;
+    const auto& h = host_abi_info();
+    auto fail = [&](const std::string& reason) {
+        throw LispError("ABI mismatch loading '" + path + "': " + reason +
+                        ". Rebuild the extension with matching LiTorch headers and USE_XPU/USE_CUDA flags.");
+    };
+    if (ext->abi_version != h.abi_version) {
+        fail("extension ABI v" + std::to_string(ext->abi_version) +
+             " != host ABI v" + std::to_string(h.abi_version));
+    }
+    if (ext->val_size != h.val_size || ext->cons_size != h.cons_size ||
+        ext->dict_size != h.dict_size || ext->instance_size != h.instance_size) {
+        fail("core object layout sizes differ (Val=" + std::to_string(ext->val_size) + "/" + std::to_string(h.val_size) +
+             ", Cons=" + std::to_string(ext->cons_size) + "/" + std::to_string(h.cons_size) +
+             ", Dict=" + std::to_string(ext->dict_size) + "/" + std::to_string(h.dict_size) +
+             ", Instance=" + std::to_string(ext->instance_size) + "/" + std::to_string(h.instance_size) + ")");
+    }
+    if (ext->valkind_builtin != h.valkind_builtin ||
+        ext->valkind_tensor != h.valkind_tensor ||
+        ext->valkind_vm_closure != h.valkind_vm_closure) {
+        fail("ValKind enum discriminants differ");
+    }
+    if (ext->cxx11_abi != h.cxx11_abi) {
+        fail("_GLIBCXX_USE_CXX11_ABI=" + std::to_string(ext->cxx11_abi) +
+             " != host " + std::to_string(h.cxx11_abi));
+    }
+    std::string ext_be = ext->torch_backend ? ext->torch_backend : "core";
+    if (ext_be != "core") {
+        std::string host_be = h.torch_backend ? h.torch_backend : "cpu";
+        std::string ext_pfx = ext->torch_prefix ? ext->torch_prefix : "";
+        std::string host_pfx = h.torch_prefix ? h.torch_prefix : "";
+        if (ext_be != host_be) {
+            fail("extension was built for torch backend '" + ext_be +
+                 "' while host litorch expects '" + host_be + "'");
+        }
+        if (!ext_pfx.empty() && !host_pfx.empty() && ext_pfx != host_pfx) {
+            fail("extension was built against TORCH_PREFIX='" + ext_pfx +
+                 "' while host litorch expects '" + host_pfx + "'");
+        }
+    }
 }
 
 // ---------------- List Utilities ----------------

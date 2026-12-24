@@ -74,6 +74,8 @@ struct Syms {
     SymbolObj* doc = intern_symbol("doc");
     SymbolObj* eval_s = intern_symbol("eval");
     SymbolObj* load_s = intern_symbol("load");
+    SymbolObj* super_s = intern_symbol("super");
+    SymbolObj* break_s = intern_symbol("break");
     SymbolObj* add = intern_symbol("+");
     SymbolObj* sub = intern_symbol("-");
     SymbolObj* mul = intern_symbol("*");
@@ -664,7 +666,7 @@ private:
         for (size_t i = 0; i < proto_->global_caches.size(); ++i) {
             if (proto_->global_caches[i].sym == sym) return static_cast<uint16_t>(i);
         }
-        proto_->global_caches.push_back(GlobalCache{sym, nullptr, nullptr});
+        proto_->global_caches.push_back(GlobalCache{sym, nullptr, nullptr, 0, 0, 0});
         return static_cast<uint16_t>(proto_->global_caches.size() - 1);
     }
 
@@ -673,6 +675,15 @@ private:
             if (c->proto_->is_method) return true;
         }
         return false;
+    }
+
+    void mark_enclosing_method_uses_super() {
+        for (Compiler* c = this; c != nullptr; c = c->parent_) {
+            if (c->proto_->is_method) {
+                c->proto_->uses_super = true;
+                return;
+            }
+        }
     }
 
     size_t emit(Op op, uint16_t b = 0, uint8_t a = 0) {
@@ -734,6 +745,10 @@ private:
     }
 
     void emit_var_get(SymbolObj* sym) {
+        const auto& S = syms();
+        if (sym == S.super_s || sym == S.eval_s || sym == S.break_s) {
+            mark_enclosing_method_uses_super();
+        }
         int loc = find_local(sym);
         if (loc >= 0) {
             const auto& l = locals_[loc];
@@ -751,6 +766,10 @@ private:
     }
 
     void emit_var_set(SymbolObj* sym, bool pop_after) {
+        const auto& S = syms();
+        if (sym == S.super_s) {
+            mark_enclosing_method_uses_super();
+        }
         int loc = find_local(sym);
         if (loc >= 0) {
             const auto& l = locals_[loc];
@@ -919,6 +938,7 @@ private:
     void emit_internal_def_init(const InternalDef& d) {
         SourceScope src_scope(*this, d.raw_form);
         if (d.is_class) {
+            if (is_in_method_scope()) mark_enclosing_method_uses_super();
             // a = 3: bit 0 = return defined ClassObj, bit 1 = build frame env for lexical captures
             emit(Op::EXEC_SPECIAL, add_const(d.raw_form), 3);
             emit(Op::SET_LOCAL_BOX_POP, d.slot);
@@ -1254,6 +1274,7 @@ private:
 
             if ((h == S.define_class || h == S.define_method || h == S.define_macro ||
                  h == S.help || h == S.doc) && is_unshadowed_syntax(h)) {
+                if (is_in_method_scope()) mark_enclosing_method_uses_super();
                 uint8_t flags = (is_local_scope() || !locals_.empty() || is_in_method_scope()) ? 2 : 0;
                 emit(Op::EXEC_SPECIAL, add_const(expr), flags);
                 return;
@@ -2467,10 +2488,31 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
             VM_CASE(GET_METHOD_VAR) {
                 auto& cache = proto->global_caches[decode_b(instr)];
                 InstanceObj* bself = frame->bound_self.get();
-                if (bself && bself->has_field(cache.sym)) {
-                    stack[sp++] = bself->get_field(cache.sym);
-                } else if (cache.cached_env == env && cache.slot_ptr != nullptr &&
-                           cache.shape_epoch == EnvObj::global_shape_epoch()) {
+                if (__builtin_expect(bself != nullptr, 1)) {
+                    ClassObj* bcls = bself->cls();
+                    uint64_t lid = bcls->layout_id();
+                    if (__builtin_expect(cache.cached_cls_id == lid, 1)) {
+                        if (cache.cached_field_slot != GlobalCache::kNoFieldSlot) {
+                            stack[sp++] = bself->slot_get(cache.cached_field_slot);
+                            VM_DISPATCH_FAST();
+                        }
+                    } else {
+                        int32_t slot = bcls->find_field_slot(cache.sym);
+                        cache.cached_cls_id = lid;
+                        if (slot >= 0) {
+                            cache.cached_field_slot = static_cast<uint32_t>(slot);
+                            stack[sp++] = bself->slot_get(static_cast<uint32_t>(slot));
+                            VM_DISPATCH_FAST();
+                        }
+                        cache.cached_field_slot = GlobalCache::kNoFieldSlot;
+                    }
+                    if (__builtin_expect(bself->has_extra_field(cache.sym), 0)) {
+                        stack[sp++] = bself->get_field(cache.sym);
+                        VM_DISPATCH_FAST();
+                    }
+                }
+                if (__builtin_expect(cache.cached_env == env && cache.slot_ptr != nullptr &&
+                                     cache.shape_epoch == EnvObj::global_shape_epoch(), 1)) {
                     stack[sp++] = *cache.slot_ptr;
                 } else {
                     sync_to_vm();
@@ -2481,12 +2523,31 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
             VM_CASE(SET_METHOD_VAR) {
                 auto& cache = proto->global_caches[decode_b(instr)];
                 InstanceObj* bself = frame->bound_self.get();
-                if (bself && bself->has_field(cache.sym)) {
-                    bself->set_field(cache.sym, stack[sp - 1]);
-                } else {
-                    sync_to_vm();
-                    vm_set_global(cache, env, stack[sp - 1]);
+                if (__builtin_expect(bself != nullptr, 1)) {
+                    ClassObj* bcls = bself->cls();
+                    uint64_t lid = bcls->layout_id();
+                    if (__builtin_expect(cache.cached_cls_id == lid, 1)) {
+                        if (cache.cached_field_slot != GlobalCache::kNoFieldSlot) {
+                            bself->slot_set(cache.cached_field_slot, stack[sp - 1]);
+                            VM_DISPATCH_FAST();
+                        }
+                    } else {
+                        int32_t slot = bcls->find_field_slot(cache.sym);
+                        cache.cached_cls_id = lid;
+                        if (slot >= 0) {
+                            cache.cached_field_slot = static_cast<uint32_t>(slot);
+                            bself->slot_set(static_cast<uint32_t>(slot), stack[sp - 1]);
+                            VM_DISPATCH_FAST();
+                        }
+                        cache.cached_field_slot = GlobalCache::kNoFieldSlot;
+                    }
+                    if (__builtin_expect(bself->has_extra_field(cache.sym), 0)) {
+                        bself->set_field(cache.sym, stack[sp - 1]);
+                        VM_DISPATCH_FAST();
+                    }
                 }
+                sync_to_vm();
+                vm_set_global(cache, env, stack[sp - 1]);
                 VM_DISPATCH_FAST();
             }
 
@@ -3674,10 +3735,10 @@ void vm_print_frame_locals(size_t frame_idx) {
 
     if (f.bound_self) {
         std::cout << "  self (" << f.bound_self->cls()->name() << "):\n";
-        for (const auto& kv : f.bound_self->fields()) {
-            std::cout << "    " << kv.first->name() << " = " << kv.second.to_repr() << "\n";
+        f.bound_self->for_each_field([&](SymbolObj* sym, const Val& val) {
+            std::cout << "    " << sym->name() << " = " << val.to_repr() << "\n";
             any = true;
-        }
+        });
     }
     if (f.closure && f.proto) {
         size_t nu = std::min(f.closure->upvalues().size(), f.proto->upvalue_names.size());
@@ -3796,10 +3857,10 @@ void vm_capture_trace_snapshot(size_t base_frame_depth, TraceStateSnapshot& out,
         if (cfg.include_self_fields && f.bound_self) {
             fs.self_class = f.bound_self->cls()->name();
             std::vector<std::pair<std::string, Val>> fvec;
-            fvec.reserve(f.bound_self->fields().size());
-            for (const auto& kv : f.bound_self->fields()) {
-                fvec.emplace_back(kv.first->name(), kv.second);
-            }
+            fvec.reserve(f.bound_self->field_count());
+            f.bound_self->for_each_field([&](SymbolObj* sym, const Val& val) {
+                fvec.emplace_back(sym->name(), val);
+            });
             std::sort(fvec.begin(), fvec.end(),
                       [](const auto& a, const auto& b) { return a.first < b.first; });
             for (auto& kv : fvec) {

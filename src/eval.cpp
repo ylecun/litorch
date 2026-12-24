@@ -290,7 +290,11 @@ Val invoke_method_entry(InstanceObj* inst,
     call_args.reserve(user_args.size() + 2);
     call_args.push_back(Val::borrow(inst));
     if (entry.inject_super) {
-        if (owner && owner->parent()) {
+        bool need_super = true;
+        if (entry.proc.is_vm_closure()) {
+            need_super = entry.proc.as_vm_closure()->proto()->uses_super;
+        }
+        if (need_super && owner && owner->parent()) {
             call_args.push_back(Val::adopt(
                 new SuperObj(Rc<InstanceObj>::borrow(inst), Rc<ClassObj>::borrow(owner->parent()))));
         } else {
@@ -311,12 +315,10 @@ Val invoke_method_entry(InstanceObj* inst,
 Val instantiate_class(ClassObj* cls, const std::vector<Val>& args, EnvObj* call_env) {
     static SymbolObj* sym_init = intern_symbol("init");
     Rc<InstanceObj> inst = make_rc<InstanceObj>(Rc<ClassObj>::borrow(cls));
-    auto all_f = cls->all_fields();
-    for (const auto& f : all_f) {
-        if (!f.default_thunk.is_nil()) {
-            inst->set_field(f.name, apply_proc(f.default_thunk, {}, call_env));
-        } else {
-            inst->set_field(f.name, Val::nil());
+    const auto& all_f = cls->resolved_fields();
+    for (size_t i = 0; i < all_f.size(); ++i) {
+        if (!all_f[i].default_thunk.is_nil()) {
+            inst->slot_set(static_cast<uint32_t>(i), apply_proc(all_f[i].default_thunk, {}, call_env));
         }
     }
 
@@ -330,7 +332,7 @@ Val instantiate_class(ClassObj* cls, const std::vector<Val>& args, EnvObj* call_
                             std::to_string(args.size()));
         }
         for (size_t i = 0; i < args.size(); ++i) {
-            inst->set_field(all_f[i].name, args[i]);
+            inst->slot_set(static_cast<uint32_t>(i), args[i]);
         }
     }
     return Val::from_rc(std::move(inst));

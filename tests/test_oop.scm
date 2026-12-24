@@ -265,4 +265,60 @@
 ;; Quoted symbols with dots remain untouched plain symbols!
 (assert-equal (symbol->string 'foo.bar) "foo.bar" "quoted dotted symbol untouched")
 
+;; 8. OOP Hot-Path Optimizations:
+;;    (a) Subclass methods not referencing `super` elide SuperObj allocation completely
+;;    (b) Subclass methods referencing `super` (direct, dotted, or inside nested lambda) still work
+;;    (c) Polymorphic inherited method field inline cache switches cleanly across distinct subclass layouts
+;;    (d) Dynamic ad-hoc fields via `set-field!` work alongside indexed class slots
+(define-class BaseCounter ()
+  (fields (count 0) (step 1))
+  (method (inc) (set! count (+ count step)) count)
+  (method (get-count) count)
+  (method (describe) (list 'base count)))
+
+(define-class FastCounter (BaseCounter)
+  (fields (label "fast"))
+  (method (bump) (set! count (+ count step)) count)
+  (method (super-desc) (cons label (super 'describe)))
+  (method (super-dot-desc) (cons label (super.describe)))
+  (method (super-lambda-desc)
+    (let ((f (lambda () (super 'describe))))
+      (cons label (f)))))
+
+(define-class AltCounter (BaseCounter)
+  (fields (extra 100) (count 5) (step 2)))
+
+(let ((fc (FastCounter))
+      (ac (AltCounter)))
+  ;; Verify super-using methods work in all 3 forms
+  (fc 'bump)
+  (assert-equal (fc 'super-desc) '("fast" base 1) "direct (super 'method) works")
+  (assert-equal (fc 'super-dot-desc) '("fast" base 1) "dotted (super.method) works")
+  (assert-equal (fc 'super-lambda-desc) '("fast" base 1) "super captured in nested lambda works")
+
+  ;; Verify zero SuperObj heap allocations in tight loop of non-super subclass method
+  (fc 'bump) ; warm up IC
+  (let* ((before (dict-ref (gc-stats) 'total-allocs))
+         (res (let loop ((i 0) (acc 0))
+                (if (= i 200) acc (loop (+ i 1) (fc 'bump)))))
+         (after (dict-ref (gc-stats) 'total-allocs)))
+    (assert-equal res 202 "FastCounter.bump loop sum")
+    (assert (< (- after before) 10)
+            (format "non-super subclass method elides SuperObj allocations (allocs=~a)" (- after before))))
+
+  ;; Polymorphic inherited method across two subclasses with different layouts / defaults
+  (assert-equal (fc 'inc) 203 "inherited BaseCounter.inc on FastCounter")
+  (assert-equal (ac 'inc) 7 "inherited BaseCounter.inc on AltCounter (IC layout switch)")
+  (assert-equal (fc 'inc) 204 "inherited BaseCounter.inc back to FastCounter")
+  (assert-equal (ac 'get-count) 7 "AltCounter slot preserved after polymorphic IC switch")
+
+  ;; Dynamic ad-hoc field via set-field! alongside indexed slots
+  (set-field! fc 'adhoc 999)
+  (assert (has-field? fc 'adhoc) "has-field? sees dynamic extra field")
+  (assert-equal (get-field fc 'adhoc) 999 "get-field reads dynamic extra field")
+  (set-field! fc 'adhoc 1000)
+  (assert-equal (get-field fc 'adhoc) 1000 "set-field! updates dynamic extra field")
+  (let ((fc2 (FastCounter)))
+    (assert (not (equal? fc fc2)) "equal? distinguishes instances with extra fields")))
+
 (println "PASS: test_oop.scm")

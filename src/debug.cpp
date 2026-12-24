@@ -247,12 +247,12 @@ char* symbol_generator(const char* text, int state) {
         // Walk lexical env chain (includes frame locals, self fields, and globals!)
         for (EnvObj* cur = g_completion_env; cur != nullptr; cur = cur->parent()) {
             if (InstanceObj* bself = cur->bound_self()) {
-                for (const auto& kv : bself->fields()) {
-                    const std::string& name = kv.first->name();
+                bself->for_each_field([&](SymbolObj* sym, const Val&) {
+                    const std::string& name = sym->name();
                     if (name.rfind(prefix, 0) == 0 && seen.insert(name).second) {
                         matches.push_back(name);
                     }
-                }
+                });
             }
             for (const auto& kv : cur->bindings()) {
                 const std::string& name = kv.first->name();
@@ -395,10 +395,10 @@ void print_env_locals(EnvObj* env) {
     bool any = false;
     if (InstanceObj* bself = env->bound_self()) {
         std::cout << "  self (" << bself->cls()->name() << "):\n";
-        for (const auto& kv : bself->fields()) {
-            std::cout << "    " << kv.first->name() << " = " << kv.second.to_repr() << "\n";
+        bself->for_each_field([&](SymbolObj* sym, const Val& val) {
+            std::cout << "    " << sym->name() << " = " << val.to_repr() << "\n";
             any = true;
-        }
+        });
     }
     // Print bindings from non-root frames (local scopes)
     EnvObj* cur = env;

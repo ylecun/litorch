@@ -88,64 +88,126 @@ Optional args: `[batch-size=256] [device='cpu]`. Returns `(list avg-loss accurac
       res)))
 
 ;; ============================================================================
-;; DataLoader
+;; DataLoader (Pure-Scheme or Automatic Zero-GIL C++ PrefetchDataLoader)
 ;; ============================================================================
+
+(define %nn-data-mod #f)
+(define %nn-data-checked? #f)
+
+(define (%nn-try-prefetch-class!)
+  (cond
+    (%nn-data-mod (module-ref %nn-data-mod 'PrefetchDataLoader))
+    (%nn-data-checked? #f)
+    (else
+     (set! %nn-data-checked? #t)
+     (let ((m (try (import-module "data") (catch _ #f))))
+       (if m
+           (begin (set! %nn-data-mod m) (module-ref m 'PrefetchDataLoader))
+           #f)))))
 
 (define-class DataLoader ()
   "Mini-batch iterator over paired `(x-tensor, y-tensor)` datasets with optional shuffling.
+Pass `'num-workers N` (with `N > 0`) to transparently accelerate shuffling, augmentation
+(`'hflip-prob`, `'noise-std`, `'norm-mean`, `'norm-std`), and GPU prefetching via LiTorch's
+zero-GIL C++17 `PrefetchDataLoader` (`build/liblitorch_data.so`).
 Usage:
   (define loader (DataLoader X Y 'batch-size 64 'shuffle #t 'drop-last #f))
+  (define fast   (DataLoader X Y 'batch-size 64 'num-workers 4 'prefetch 8 'device 'xpu))
   (loader 'reset!)
   (loader 'next-batch!)                  ; => (list bx by) or #f at end of epoch
-  (loader 'for-each-batch (lambda (bx by) ...))"
+  (loader 'for-each-batch (lambda (bx by) ...))
+  (loader 'close!)"
   (fields x-data y-data n-samples
           (batch-size 32)
           (shuffle? #t)
           (drop-last? #f)
+          (num-workers 0)
+          (native-loader #f)
           perm (cursor 0))
   (constructor (x y . opts)
-    (let ((cfg (%nn-parse-opts opts '((batch-size . 32) (shuffle . #t) (drop-last . #f)))))
-      (setq x-data     x
-            y-data     y
-            n-samples  (x 'size 0)
-            batch-size (dict-ref cfg 'batch-size 32)
-            shuffle?   (dict-ref cfg 'shuffle #t)
-            drop-last? (dict-ref cfg 'drop-last #f))
-      (self 'reset!)))
+    (let* ((cfg (%nn-parse-opts opts
+                  '((batch-size . 32) (shuffle . #t) (shuffle? . #f)
+                    (drop-last . #f) (drop-last? . #f)
+                    (num-workers . 0) (prefetch . 8) (device . cpu)
+                    (hflip-prob . 0.0) (noise-std . 0.0)
+                    (norm-mean . #f) (norm-std . #f) (seed . 42))))
+           (shuf (if (memq 'shuffle? opts) (dict-ref cfg 'shuffle? #t) (dict-ref cfg 'shuffle #t)))
+           (dlst (if (memq 'drop-last? opts) (dict-ref cfg 'drop-last? #f) (dict-ref cfg 'drop-last #f)))
+           (nw   (dict-ref cfg 'num-workers 0)))
+      (setq x-data      x
+            y-data      y
+            n-samples   (x 'size 0)
+            batch-size  (dict-ref cfg 'batch-size 32)
+            shuffle?    shuf
+            drop-last?  dlst
+            num-workers nw)
+      (when (> nw 0)
+        (let ((pcls (%nn-try-prefetch-class!)))
+          (when pcls
+            (setq native-loader
+                  (pcls x y
+                        'batch-size  batch-size
+                        'shuffle?    shuffle?
+                        'num-workers nw
+                        'prefetch    (dict-ref cfg 'prefetch 8)
+                        'drop-last?  drop-last?
+                        'device      (dict-ref cfg 'device 'cpu)
+                        'hflip-prob  (dict-ref cfg 'hflip-prob 0.0)
+                        'noise-std   (dict-ref cfg 'noise-std 0.0)
+                        'norm-mean   (dict-ref cfg 'norm-mean #f)
+                        'norm-std    (dict-ref cfg 'norm-std #f)
+                        'seed        (dict-ref cfg 'seed 42))))))
+      (unless native-loader
+        (self 'reset!))))
+  (method (native?) "Return `#t` if backed by zero-GIL C++17 `PrefetchDataLoader`." (not (not native-loader)))
   (method (length) n-samples)
   (method (num-batches)
-    (if drop-last?
-        (quotient n-samples batch-size)
-        (quotient (+ n-samples (- batch-size 1)) batch-size)))
+    (if native-loader
+        (native-loader 'num-batches)
+        (if drop-last?
+            (quotient n-samples batch-size)
+            (quotient (+ n-samples (- batch-size 1)) batch-size))))
   (method (set-batch-size! bs)
     (setq batch-size bs) self)
-  (method (reset!)
+  (method (reset! . rest)
     "Reset cursor to 0 and reshuffle indices if `shuffle?` is #t."
-    (setq cursor 0
-          perm   (if shuffle? (tensor-randperm n-samples) #f))
+    (if native-loader
+        (apply send native-loader 'reset! rest)
+        (setq cursor 0
+              perm   (if shuffle? (tensor-randperm n-samples) #f)))
     self)
   (method (next-batch!)
     "Return next `(list bx by)` mini-batch, or `#f` when the epoch is exhausted."
-    (let ((rem (- n-samples cursor)))
-      (if (or (<= rem 0) (and drop-last? (< rem batch-size)))
-          #f
-          (let* ((sz (min batch-size rem))
-                 (bx (if shuffle?
-                         (x-data 'index-select 0 (perm 'narrow 0 cursor sz))
-                         (x-data 'narrow 0 cursor sz)))
-                 (by (if shuffle?
-                         (y-data 'index-select 0 (perm 'narrow 0 cursor sz))
-                         (y-data 'narrow 0 cursor sz))))
-            (setq cursor (+ cursor sz))
-            (list bx by)))))
+    (if native-loader
+        (native-loader 'next-batch!)
+        (let ((rem (- n-samples cursor)))
+          (if (or (<= rem 0) (and drop-last? (< rem batch-size)))
+              #f
+              (let* ((sz (min batch-size rem))
+                     (bx (if shuffle?
+                             (x-data 'index-select 0 (perm 'narrow 0 cursor sz))
+                             (x-data 'narrow 0 cursor sz)))
+                     (by (if shuffle?
+                             (y-data 'index-select 0 (perm 'narrow 0 cursor sz))
+                             (y-data 'narrow 0 cursor sz))))
+                (setq cursor (+ cursor sz))
+                (list bx by))))))
   (method (for-each-batch fn)
     "Reset loader and invoke `(fn bx by)` for every mini-batch in one epoch."
-    (self 'reset!)
-    (let loop ()
-      (let ((b (self 'next-batch!)))
-        (when b
-          (fn (car b) (cadr b))
-          (loop))))))
+    (if native-loader
+        (native-loader 'for-each-batch fn)
+        (begin
+          (self 'reset!)
+          (let loop ()
+            (let ((b (self 'next-batch!)))
+              (when b
+                (fn (car b) (cadr b))
+                (loop)))))))
+  (method (close!)
+    "Release background C++ prefetch workers if active (no-op for single-threaded mode)."
+    (when native-loader
+      (native-loader 'close!))
+    self))
 
 ;; ============================================================================
 ;; Generic Trainer
@@ -159,10 +221,35 @@ Usage:
   (let ((s (expt 10.0 d)))
     (/ (round (* x s)) s)))
 
+(define (%nn-normalize-amp-dtype amp)
+  (cond
+    ((not amp) #f)
+    ((eq? amp #t) 'bfloat16)
+    ((or (eq? amp 'bf16) (eq? amp 'bfloat16)) 'bfloat16)
+    ((or (eq? amp 'fp16) (eq? amp 'float16))  'float16)
+    (else amp)))
+
+(define (%nn-autocast-device dev)
+  (let* ((s (if (symbol? dev) (symbol->string dev) (format "~a" dev)))
+         (n (string-length s)))
+    (cond ((and (>= n 3) (string=? (substring s 0 3) "xpu"))  'xpu)
+          ((and (>= n 4) (string=? (substring s 0 4) "cuda")) 'cuda)
+          ((and (>= n 3) (string=? (substring s 0 3) "mps"))  'mps)
+          (else 'cpu))))
+
+(define (%nn-loader-like? obj)
+  (and (instance? obj)
+       (let ((ms (class-methods (class-of obj))))
+         (and (memq 'next-batch! ms)
+              (memq 'reset! ms)
+              (memq 'for-each-batch ms)))))
+
 (define-class Trainer ()
   "Generic, hardware-aware training & evaluation engine for any `lib/nnlib` `Module`.
 Supports classification, regression, and language modeling across CPU, Intel Arc `xpu`, and `cuda`,
-with both blocking loops (`fit!`, `fit-steps!`) and step-by-step interactive control (`train-step!`).
+with Automatic Mixed Precision (`'amp`), gradient accumulation (`'grad-accum`), zero-GIL C++17
+`PrefetchDataLoader` compatibility, single-file `.safetensors` checkpoints with trainer metadata,
+blocking loops (`fit!`, `fit-steps!`), and interactive step-by-step control (`train-step!`).
 
 Usage:
   (define tr
@@ -176,22 +263,26 @@ Usage:
       'momentum       0.9
       'betas          '(0.9 0.999)
       'device         (torch-default-device)
+      'amp            #f                   ; #f, #t ('bfloat16), 'bfloat16, or 'float16
+      'grad-accum     1                    ; gradient accumulation micro-steps (>= 1)
       'grad-clip      #f                   ; max global L2 grad norm, or #f
       'scheduler      #f                   ; CosineLRScheduler or (lambda (opt step) -> lr)
       'log-every      50                   ; print every N steps (#f = quiet)
       'eval-every     #f                   ; validate every N steps (#f = epoch-end only)
       'on-step        #f                   ; callback (lambda (trainer stats-dict) ...)
       'on-epoch       #f                   ; callback (lambda (trainer stats-dict) ...)
-      'checkpoint-dir #f))                 ; auto-save best weights when val-loss improves
+      'checkpoint-dir #f))                 ; auto-save best checkpoint (dir or .safetensors path)
 
 Methods:
   (tr 'train-step! bx by)                  ; execute 1 mini-batch step, return stats dict
-  (tr 'evaluate! val-data [max-batches])   ; evaluate on DataLoader or (list X Y), return (loss metric)
+  (tr 'flush-grad!)                        ; apply accumulated gradients if partial window remains
+  (tr 'evaluate! val-data [max-batches])   ; evaluate on DataLoader/PrefetchDataLoader/(list X Y)
   (tr 'fit! train-data epochs [val-data])  ; epoch-based training loop
   (tr 'fit-steps! batch-fn steps [val-fn]) ; step-based training loop (ideal for LLMs / streaming)
   (tr 'set-lr! lr) / (tr 'set-weight-decay! wd) / (tr 'set-momentum! m)
   (tr 'set-optimizer! name) / (tr 'set-device! dev) / (tr 'set-grad-clip! norm)
-  (tr 'history) / (tr 'reset!) / (tr 'save-checkpoint! dir) / (tr 'load-checkpoint! dir)"
+  (tr 'set-amp! dtype-or-#f) / (tr 'set-grad-accum! k)
+  (tr 'history) / (tr 'reset!) / (tr 'save-checkpoint! path) / (tr 'load-checkpoint! path)"
 
   (fields model opt
           (loss-fn nn-cross-entropy)
@@ -203,6 +294,9 @@ Methods:
           (momentum 0.9)
           (betas '(0.9 0.999))
           (device 'cpu)
+          (amp-dtype #f)
+          (grad-accum 1)
+          (accum-counter 0)
           (grad-clip #f)
           (scheduler #f)
           (log-every 50)
@@ -237,6 +331,8 @@ Methods:
                    (momentum . 0.9)
                    (betas . (0.9 0.999))
                    (device . #f)
+                   (amp . #f)
+                   (grad-accum . 1)
                    (grad-clip . #f)
                    (scheduler . #f)
                    (log-every . 50)
@@ -245,7 +341,8 @@ Methods:
                    (on-epoch . #f)
                    (checkpoint-dir . #f)))))
       (let ((lf  (dict-ref cfg 'loss-fn #f))
-            (dev (dict-ref cfg 'device #f)))
+            (dev (dict-ref cfg 'device #f))
+            (ga  (max 1 (dict-ref cfg 'grad-accum 1))))
         (setq model          mod
               loss-fn        (if lf lf nn-cross-entropy)
               step-fn        (dict-ref cfg 'step-fn #f)
@@ -256,6 +353,9 @@ Methods:
               momentum       (dict-ref cfg 'momentum 0.9)
               betas          (dict-ref cfg 'betas '(0.9 0.999))
               device         (if dev dev (torch-default-device))
+              amp-dtype      (%nn-normalize-amp-dtype (dict-ref cfg 'amp #f))
+              grad-accum     ga
+              accum-counter  0
               grad-clip      (dict-ref cfg 'grad-clip #f)
               scheduler      (dict-ref cfg 'scheduler #f)
               log-every      (dict-ref cfg 'log-every 50)
@@ -324,13 +424,65 @@ Methods:
     (setq scheduler sched)
     self)
 
-  (method (save-checkpoint! dir)
-    "Save model weights into directory `dir`."
-    (model 'save-weights! dir))
+  (method (set-amp! dtype-or-flag)
+    "Enable or disable Automatic Mixed Precision (`#f`, `#t`/'bfloat16, or `'float16`)."
+    (setq amp-dtype (%nn-normalize-amp-dtype dtype-or-flag))
+    self)
 
-  (method (load-checkpoint! dir)
-    "Load model weights from directory `dir`."
-    (model 'load-weights! dir)
+  (method (set-grad-accum! k)
+    "Set gradient accumulation micro-steps (`k >= 1`)."
+    (setq grad-accum (max 1 k)
+          accum-counter 0)
+    self)
+
+  (method (save-checkpoint! path)
+    "Save model weights (parameters & buffers) plus trainer state (`epoch`, `step`, `lr`,
+`weight-decay`, `momentum`, `opt-name`, `best-val-loss`, `best-val-metric`) to a single
+`.safetensors` file (or `<path>/model.safetensors` if `path` is a directory)."
+    (let ((meta (make-dict)))
+      (dict-set! meta "format" "litorch-checkpoint-v1")
+      (dict-set! meta "epoch" (number->string epoch))
+      (dict-set! meta "step" (number->string step))
+      (dict-set! meta "lr" (number->string lr))
+      (dict-set! meta "weight_decay" (number->string weight-decay))
+      (dict-set! meta "momentum" (number->string momentum))
+      (dict-set! meta "optimizer" opt-name)
+      (dict-set! meta "best_val_loss" (number->string best-val-loss))
+      (dict-set! meta "best_val_metric" (number->string best-val-metric))
+      (model 'save-weights! path meta)))
+
+  (method (load-checkpoint! path)
+    "Restore model weights and trainer metadata (`epoch`, `step`, `lr`, `weight-decay`,
+`momentum`, `best-val-loss`, `best-val-metric`) from a `.safetensors` file or checkpoint directory."
+    (model 'load-weights! path)
+    (let ((st-path (cond
+                     ((%path-ends-with? path ".safetensors") path)
+                     ((regular-file? (%path-join path "model.safetensors"))
+                      (%path-join path "model.safetensors"))
+                     (else #f))))
+      (when (and st-path (regular-file? st-path))
+        (let ((meta (safetensors-metadata st-path)))
+          (when (dict-has? meta "epoch")
+            (let ((v (string->number (dict-ref meta "epoch"))))
+              (when v (setq epoch (inexact->exact v)))))
+          (when (dict-has? meta "step")
+            (let ((v (string->number (dict-ref meta "step"))))
+              (when v (setq step (inexact->exact v)))))
+          (when (dict-has? meta "lr")
+            (let ((v (string->number (dict-ref meta "lr"))))
+              (when v (setq lr v) (opt 'set-lr! v))))
+          (when (dict-has? meta "weight_decay")
+            (let ((v (string->number (dict-ref meta "weight_decay"))))
+              (when v (setq weight-decay v) (opt 'set-weight-decay! v))))
+          (when (dict-has? meta "momentum")
+            (let ((v (string->number (dict-ref meta "momentum"))))
+              (when v (setq momentum v))))
+          (when (dict-has? meta "best_val_loss")
+            (let ((v (string->number (dict-ref meta "best_val_loss"))))
+              (when v (setq best-val-loss v))))
+          (when (dict-has? meta "best_val_metric")
+            (let ((v (string->number (dict-ref meta "best_val_metric"))))
+              (when v (setq best-val-metric v)))))))
     self)
 
   (method (history)
@@ -349,6 +501,7 @@ Methods:
     (self 'rebuild-optimizer!)
     (setq epoch 0
           step 0
+          accum-counter 0
           last-train-loss 0.0
           last-train-metric #f
           last-val-loss #f
@@ -371,48 +524,71 @@ Methods:
       (list mx my)))
 
   (method (compute-loss-and-metric bx by)
-    ;; Returns (list loss-tensor metric-or-#f)
-    (cond
-      (step-fn
-       (let ((res (step-fn model bx by)))
-         (if (pair? res) res (list res #f))))
-      ((eq? loss-fn 'model-loss)
-       (list (model 'loss bx by) #f))
-      (else
-       (let* ((logits (model bx))
-              (loss   (loss-fn logits by))
-              (met    (if metric-fn (metric-fn logits by) #f)))
-         (list loss met)))))
+    ;; Returns (list loss-tensor metric-or-#f), running inside AMP autocast when `amp-dtype` is set.
+    (let ((run (lambda ()
+                 (cond
+                   (step-fn
+                    (let ((res (step-fn model bx by)))
+                      (if (pair? res) res (list res #f))))
+                   ((eq? loss-fn 'model-loss)
+                    (list (model 'loss bx by) #f))
+                   (else
+                    (let* ((logits (model bx))
+                           (loss   (loss-fn logits by))
+                           (met    (if metric-fn (metric-fn logits by) #f)))
+                      (list loss met)))))))
+      (if amp-dtype
+          (torch-autocast-call (%nn-autocast-device device) amp-dtype run)
+          (run))))
 
   (method (ensure-loader data default-bs shuffle?)
-    (if (is-a? data DataLoader)
+    (if (%nn-loader-like? data)
         data
         (DataLoader (car data) (cadr data) 'batch-size default-bs 'shuffle shuffle?)))
+
+  (method (flush-grad!)
+    "Apply any pending accumulated gradients (when `grad-accum > 1` and a partial window remains)."
+    (when (> accum-counter 0)
+      (when grad-clip (clip-grad-norm! (model 'parameters) grad-clip))
+      (opt 'step!)
+      (opt 'zero-grad!)
+      (setq accum-counter 0)
+      (%nn-sync-device device))
+    self)
 
   ;; ---- Core Step, Evaluate & Fit Loops ----
 
   (method (train-step! bx-in by-in)
-    "Run a single mini-batch forward/backward/optimizer step. Returns a stats dict."
+    "Run a single mini-batch forward/backward step (with optional AMP autocast and `grad-accum`
+gradient accumulation). Returns a stats dict."
     (let* ((t0     (time-ms))
-           (cur-lr (if scheduler
-                       (if (is-a? scheduler CosineLRScheduler)
-                           (scheduler 'step! opt step)
-                           (let ((v (scheduler opt step)))
-                             (opt 'set-lr! v) v))
-                       (opt 'lr)))
            (moved  (self 'move-batch bx-in by-in))
            (bx     (car moved))
            (by     (cadr moved))
            (bs     (bx 'size 0)))
-      (setq lr cur-lr)
       (model 'train!)
-      (opt 'zero-grad!)
-      (let* ((lm   (self 'compute-loss-and-metric bx by))
-             (loss (car lm))
-             (met  (cadr lm)))
-        (loss 'backward!)
-        (let ((gnorm (if grad-clip (clip-grad-norm! (model 'parameters) grad-clip) #f)))
-          (opt 'step!)
+      (when (= accum-counter 0)
+        (opt 'zero-grad!))
+      (let* ((lm        (self 'compute-loss-and-metric bx by))
+             (loss      (car lm))
+             (met       (cadr lm))
+             (scaled    (if (> grad-accum 1) (loss 'div (* 1.0 grad-accum)) loss)))
+        (scaled 'backward!)
+        (setq accum-counter (+ accum-counter 1))
+        (let* ((should-step? (>= accum-counter grad-accum))
+               (cur-lr       (if (and should-step? scheduler)
+                                 (if (is-a? scheduler CosineLRScheduler)
+                                     (scheduler 'step! opt step)
+                                     (let ((v (scheduler opt step)))
+                                       (opt 'set-lr! v) v))
+                                 (opt 'lr)))
+               (gnorm        #f))
+          (setq lr cur-lr)
+          (when should-step?
+            (when grad-clip
+              (set! gnorm (clip-grad-norm! (model 'parameters) grad-clip)))
+            (opt 'step!)
+            (setq accum-counter 0))
           (%nn-sync-device device)
           (let* ((dt   (max 1e-6 (/ (- (time-ms) t0) 1000.0)))
                  (sps  (/ bs dt))
@@ -434,6 +610,7 @@ Methods:
               (dict-set! stats 'metric met)
               (dict-set! stats 'lr cur-lr)
               (dict-set! stats 'grad-norm gnorm)
+              (dict-set! stats 'optimizer-stepped? should-step?)
               (dict-set! stats 'samples-per-sec samples-per-sec)
               (when on-step (on-step self stats))
               stats))))))
@@ -512,6 +689,7 @@ Optional arg: `[val-data]`. Returns `(self 'history)`."
                                      (%nn-round-digits lv 4)
                                      (if mv (format " | metric=~a" (%nn-round-digits mv 2)) "")
                                      (%nn-round-digits (dict-ref st 'lr 0.0) 5)))))))
+            (self 'flush-grad!)
             (let* ((avg-tr-l (if (> ep-n 0) (/ ep-loss ep-n) 0.0))
                    (avg-tr-m (if (and has-met (> ep-n 0)) (/ ep-met ep-n) #f))
                    (val-res  (if val-data (self 'evaluate! val-data) #f))

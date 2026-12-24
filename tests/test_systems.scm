@@ -63,6 +63,37 @@
 (chk "profile-model params exact" (= (dict-ref mprof 'params) (+ (* 16 32) 32 (* 32 4) 4)))
 (chk "profile-model FLOPs > 0" (> (dict-ref mprof 'flops) 0))
 (chk "profile-model output shape (8 4)" (equal? (dict-ref mprof 'out-shape) '(8 4)))
+(chk "profile-model recorded 3 layers via forward hook" (= (length (dict-ref mprof 'layers)) 3))
+(chk "profile-model restores *nn-forward-hook* to #f" (not *nn-forward-hook*))
+
+;; Recursive submodule profiling on a non-Sequential custom Module (LeNet5) + nested ResBlock2d
+(let* ((ln (LeNet5))
+       (lp (profile-model ln (tensor-randn '(2 1 28 28)) 1 2 #f))
+       (ln-layers (dict-ref lp 'layers))
+       (ln-names  (map (lambda (r) (dict-ref r 'name)) ln-layers)))
+  (chk "profile-model LeNet5 captures all 5 submodules recursively" (= (length ln-layers) 5))
+  (chk "profile-model LeNet5 qualified names include c1 and out"
+       (and (member "c1" ln-names) (member "out" ln-names)))
+  (chk "profile-model LeNet5 FLOPs > 100000" (> (dict-ref lp 'flops) 100000)))
+
+(let* ((rb (ResBlock2d 4 8 2))
+       (rp (profile-model rb (tensor-randn '(2 4 8 8)) 1 2 #f))
+       (rb-layers (dict-ref rp 'layers))
+       (max-depth (fold-left (lambda (a r) (max a (dict-ref r 'depth 0))) 0 rb-layers)))
+  (chk "profile-model ResBlock2d captures nested shortcut submodules (depth >= 1)" (>= max-depth 1))
+  (chk "profile-model ResBlock2d FLOPs > 0" (> (dict-ref rp 'flops) 0)))
+
+;; GPU stream-synchronized profiling (runs on XPU/CUDA if available)
+(when (torch-xpu-available?)
+  (let* ((gmod ((LeNet5) 'to! 'xpu))
+         (gx   (tensor-randn '(4 1 28 28) 'device 'xpu))
+         (gp   (profile-model gmod gx 1 2 #f)))
+    (chk "profile-model on XPU reports device xpu"
+         (let ((ds (symbol->string (dict-ref gp 'device))))
+           (and (>= (string-length ds) 3) (string=? (substring ds 0 3) "xpu"))))
+    (chk "profile-model on XPU captures 5 submodules with GPU sync"
+         (= (length (dict-ref gp 'layers)) 5))))
+
 (chk "memory-report returns gc-stats" (dict? (memory-report)))
 
 ;; 4. WorkerPool Distributed Collectives (`set-all!`, `all-gather`, `all-reduce!`)

@@ -5,10 +5,53 @@
 ;; Load via: (import "profile")
 ;;
 ;; Provides:
-;;   (profile-run thunk)          ; profile VM function calls (nanosecond inclusive & self time)
-;;   (profile-report [stats] [n]) ; formatted table of hottest VM functions
-;;   (profile-model model x)      ; per-submodule wall time, shapes, params, and estimated FLOPs
-;;   (memory-report)              ; live GC object counts, cycles, and memory explorer summary
+;;   (torch-synchronize! [dev-or-tensor]) ; sync active GPU stream (XPU / CUDA / MPS)
+;;   (profile-run thunk)                  ; profile VM function calls (ns inclusive & self time)
+;;   (profile-report [stats] [n])         ; formatted table of hottest VM functions
+;;   (profile-model model x [warmup] [iters] [print?])
+;;                                        ; GPU-synced wall time + recursive per-submodule
+;;                                        ; timing (inclusive & self), shapes, params, and FLOPs
+;;   (memory-report)                      ; live GC object counts, cycles, and memory summary
+
+(define (torch-synchronize! . rest)
+  "Synchronize the GPU compute stream (Intel XPU, NVIDIA CUDA, or Apple MPS) for accurate timing.
+Optional argument may be a Tensor or a device symbol/string (defaults to `(torch-default-device)`)."
+  (let* ((arg (if (pair? rest) (car rest) #f))
+         (dev (cond
+                ((tensor? arg) (arg 'device))
+                ((symbol? arg) arg)
+                ((string? arg) (string->symbol arg))
+                (else (try (torch-default-device) (catch _ 'cpu)))))
+         (ds  (if (symbol? dev) (symbol->string dev) "cpu"))
+         (n   (string-length ds)))
+    (cond
+      ((and (>= n 3) (string=? (substring ds 0 3) "xpu"))
+       (try (torch-xpu-synchronize!) (catch _ #f)))
+      ((and (>= n 4) (string=? (substring ds 0 4) "cuda"))
+       (try (torch-cuda-synchronize!) (catch _ #f)))
+      ((and (>= n 3) (string=? (substring ds 0 3) "mps"))
+       (try (torch-mps-synchronize!) (catch _ #f))))
+    dev))
+
+(define (%profile-gpu-device? dev)
+  (let* ((ds (cond ((symbol? dev) (symbol->string dev))
+                   ((string? dev) dev)
+                   (else "cpu")))
+         (n  (string-length ds)))
+    (or (and (>= n 3) (string=? (substring ds 0 3) "xpu"))
+        (and (>= n 4) (string=? (substring ds 0 4) "cuda"))
+        (and (>= n 3) (string=? (substring ds 0 3) "mps")))))
+
+(define (%profile-infer-device model x)
+  (cond
+    ((tensor? x) (x 'device))
+    ((and (pair? x) (tensor? (car x))) ((car x) 'device))
+    ((and (instance? model) (has-field? model 'device)) (field model 'device))
+    (else
+     (let ((ps (try (model 'parameters) (catch _ '()))))
+       (if (and (pair? ps) (tensor? (car ps)))
+           ((car ps) 'device)
+           'cpu)))))
 
 (define (profile-run thunk)
   "Execute zero-arg `thunk` under the C++ VM profiler.
@@ -54,14 +97,20 @@ Returns `(dict 'result val 'elapsed-ms dt 'stats (list ...))`."
   (let loop ((xs sh) (acc 1))
     (if (null? xs) acc (loop (cdr xs) (* acc (car xs))))))
 
+(define (%profile-first-shape v)
+  (cond
+    ((tensor? v) (v 'shape))
+    ((and (pair? v) (tensor? (car v))) ((car v) 'shape))
+    (else '())))
+
 (define (%profile-est-flops mod in-shape out-shape)
-  "Estimate MACs/FLOPs (2*MACs) for standard nnlib layers."
+  "Estimate FLOPs (2*MACs for matmul/conv, elementwise ops for norms) for standard nnlib layers."
   (let ((cname (if (instance? mod) (symbol->string (class-name (class-of mod))) "")))
     (cond
       ((string=? cname "Linear")
        (let* ((in-f  (if (has-field? mod 'in-features) (field mod 'in-features) 0))
               (out-f (if (has-field? mod 'out-features) (field mod 'out-features) 0))
-              (batch (if (> in-f 0) (/ (%profile-tensor-numel in-shape) in-f) 1)))
+              (batch (if (and (> in-f 0) (pair? in-shape)) (/ (%profile-tensor-numel in-shape) in-f) 1)))
          (* 2 batch in-f out-f)))
       ((string=? cname "Conv2d")
        (let* ((w     (if (has-field? mod 'weight) (field mod 'weight) #f))
@@ -69,86 +118,284 @@ Returns `(dict 'result val 'elapsed-ms dt 'stats (list ...))`."
               (kh    (if (>= (length wsh) 3) (list-ref wsh 2) 1))
               (kw    (if (>= (length wsh) 4) (list-ref wsh 3) 1))
               (cin   (if (>= (length wsh) 2) (list-ref wsh 1) 1)))
-         (* 2 (%profile-tensor-numel out-shape) cin kh kw)))
+         (if (pair? out-shape)
+             (* 2 (%profile-tensor-numel out-shape) cin kh kw)
+             0)))
       ((string=? cname "Conv1d")
        (let* ((w   (if (has-field? mod 'weight) (field mod 'weight) #f))
               (wsh (if (tensor? w) (w 'shape) '()))
               (k   (if (>= (length wsh) 3) (list-ref wsh 2) 1))
               (cin (if (>= (length wsh) 2) (list-ref wsh 1) 1)))
-         (* 2 (%profile-tensor-numel out-shape) cin k)))
+         (if (pair? out-shape)
+             (* 2 (%profile-tensor-numel out-shape) cin k)
+             0)))
+      ((or (string=? cname "BatchNorm2d") (string=? cname "BatchNorm1d"))
+       (if (pair? out-shape) (* 4 (%profile-tensor-numel out-shape)) 0))
+      ((or (string=? cname "LayerNorm") (string=? cname "RMSNorm") (string=? cname "GroupNorm"))
+       (if (pair? out-shape) (* 5 (%profile-tensor-numel out-shape)) 0))
       (else 0))))
 
+(define (%profile-count-params mod)
+  (let lp ((ps (try (mod 'parameters) (catch _ '()))) (a 0))
+    (if (null? ps) a (lp (cdr ps) (+ a ((car ps) 'numel))))))
+
+(define (%profile-count-own-params mod)
+  (let lp ((ps (try (mod 'own-parameters) (catch _ '()))) (a 0))
+    (if (null? ps) a (lp (cdr ps) (+ a ((car ps) 'numel))))))
+
+(define (%profile-build-name-map root)
+  "Walk `root` and build an assoc list `((mod . \"qualified.path\") ...)` for readable submodule names."
+  (let ((pairs '())
+        (visited '()))
+    (define (record! m path)
+      (when (and (instance? m) (not (memq m visited)))
+        (set! visited (cons m visited))
+        (set! pairs (cons (cons m path) pairs))
+        (let ((fnames (try (class-fields (class-of m)) (catch _ '()))))
+          (for-each
+            (lambda (fn)
+              (unless (or (eq? fn 'training?) (eq? fn 'device))
+                (let* ((fv (try (field m fn) (catch _ #f)))
+                       (child-prefix (if (string=? path "")
+                                         (symbol->string fn)
+                                         (string-append path "." (symbol->string fn)))))
+                  (cond
+                    ((and (instance? fv) (not (eq? fv m))
+                          (try (begin (fv 'parameters) #t) (catch _ #f)))
+                     (record! fv child-prefix))
+                    ((list? fv)
+                     (let lp ((xs fv) (i 0))
+                       (when (pair? xs)
+                         (let ((el (car xs)))
+                           (when (and (instance? el) (not (eq? el m))
+                                      (try (begin (el 'parameters) #t) (catch _ #f)))
+                             (record! el (format "~a.~a" child-prefix i))))
+                         (lp (cdr xs) (+ i 1)))))
+                    ((vector? fv)
+                     (let ((n (vector-length fv)))
+                       (let lp ((i 0))
+                         (when (< i n)
+                           (let ((el (vector-ref fv i)))
+                             (when (and (instance? el) (not (eq? el m))
+                                        (try (begin (el 'parameters) #t) (catch _ #f)))
+                               (record! el (format "~a.~a" child-prefix i))))
+                           (lp (+ i 1))))))))))
+            fnames))))
+    (record! root "")
+    pairs))
+
+(define (%profile-lookup-name name-map mod)
+  (let ((hit (assq mod name-map)))
+    (if (and hit (> (string-length (cdr hit)) 0))
+        (cdr hit)
+        (if (instance? mod) (symbol->string (class-name (class-of mod))) "fn"))))
+
+(define (%profile-collect-hooked-layers model x dev iters)
+  "Run `iters` forward passes with `*nn-forward-hook*` active to record recursive submodule timings,
+input/output shapes, params, and estimated FLOPs (with GPU stream sync when running on XPU/CUDA/MPS)."
+  (let* ((gpu?     (%profile-gpu-device? dev))
+         (name-map (%profile-build-name-map model))
+         (records  '())       ; ordered list of (mod . dict)
+         (rec-map  '())       ; assq lookup
+         (stack    '())       ; active call stack of (child-time-ms-box)
+         (has-hook-var? (try (begin *nn-forward-hook* #t) (catch _ #f))))
+    (if (not has-hook-var?)
+        '()
+        (let ((prev-hook *nn-forward-hook*))
+          (define (ensure-rec mod depth)
+            (let ((hit (assq mod rec-map)))
+              (if hit
+                  (cdr hit)
+                  (let ((row (make-dict)))
+                    (dict-set! row 'index (length records))
+                    (dict-set! row 'name (%profile-lookup-name name-map mod))
+                    (dict-set! row 'depth depth)
+                    (dict-set! row 'type (if (instance? mod)
+                                             (symbol->string (class-name (class-of mod)))
+                                             "fn"))
+                    (dict-set! row 'in-shape '())
+                    (dict-set! row 'out-shape '())
+                    (dict-set! row 'params (%profile-count-params mod))
+                    (dict-set! row 'own-params (%profile-count-own-params mod))
+                    (dict-set! row 'flops 0)
+                    (dict-set! row 'total-ms 0.0)
+                    (dict-set! row 'self-total-ms 0.0)
+                    (dict-set! row 'calls 0)
+                    (dict-set! row 'is-leaf? (null? (try (mod 'submodules) (catch _ '()))))
+                    (set! records (cons (cons mod row) records))
+                    (set! rec-map (cons (cons mod row) rec-map))
+                    row))))
+          (define (hook mod args invoke-fn)
+            (let* ((depth (length stack))
+                   (is-root? (and (= depth 0) (eq? mod model)))
+                   (child-box (list 0.0)))
+              (if is-root?
+                  ;; Push root frame marker without adding root itself as a child row
+                  (begin
+                    (set! stack (cons child-box stack))
+                    (let ((res (try (let ((v (invoke-fn)))
+                                      (set! stack (cdr stack))
+                                      (list #t v))
+                                    (catch e
+                                      (set! stack (cdr stack))
+                                      (list #f e)))))
+                      (if (car res) (cadr res) (error (cadr res)))))
+                  (let* ((row (ensure-rec mod (- depth 1)))
+                         (leaf? (dict-ref row 'is-leaf? #t))
+                         (ish (if (pair? args) (%profile-first-shape (car args)) '())))
+                    (when (and gpu? leaf?) (torch-synchronize! dev))
+                    (let ((t0 (time-ms)))
+                      (set! stack (cons child-box stack))
+                      (let ((res (try (let ((v (invoke-fn)))
+                                        (when (and gpu? leaf?) (torch-synchronize! dev))
+                                        (let ((dt (- (time-ms) t0)))
+                                          (set! stack (cdr stack))
+                                          (when (pair? stack)
+                                            (set-car! (car stack) (+ (car (car stack)) dt)))
+                                          (let* ((osh (%profile-first-shape v))
+                                                 (self-dt (max 0.0 (- dt (car child-box)))))
+                                            (dict-set! row 'in-shape ish)
+                                            (dict-set! row 'out-shape osh)
+                                            (dict-set! row 'flops (%profile-est-flops mod ish osh))
+                                            (dict-set! row 'total-ms (+ (dict-ref row 'total-ms 0.0) dt))
+                                            (dict-set! row 'self-total-ms (+ (dict-ref row 'self-total-ms 0.0) self-dt))
+                                            (dict-set! row 'calls (+ (dict-ref row 'calls 0) 1))))
+                                        (list #t v))
+                                      (catch e
+                                        (set! stack (cdr stack))
+                                        (list #f e)))))
+                        (if (car res) (cadr res) (error (cadr res)))))))))
+          (set! *nn-forward-hook* hook)
+          (let ((run-res
+                  (try
+                    (begin
+                      (when gpu? (torch-synchronize! dev))
+                      (let lp ((i 0))
+                        (when (< i iters)
+                          (no-grad (model x))
+                          (lp (+ i 1))))
+                      (when gpu? (torch-synchronize! dev))
+                      (list #t #t))
+                    (catch e
+                      (list #f e)))))
+            (set! *nn-forward-hook* prev-hook)
+            (unless (car run-res)
+              (error (cadr run-res))))
+          ;; Finalize per-iter averages in call order
+          (let ((ordered (reverse records))
+                (idx 0)
+                (out-rows '()))
+            (for-each
+              (lambda (pair)
+                (let* ((row (cdr pair))
+                       (tot (dict-ref row 'total-ms 0.0))
+                       (slf (dict-ref row 'self-total-ms 0.0)))
+                  (dict-set! row 'index idx)
+                  (dict-set! row 'ms (/ tot (* 1.0 iters)))
+                  (dict-set! row 'self-ms (/ slf (* 1.0 iters)))
+                  (set! idx (+ idx 1))
+                  (set! out-rows (cons row out-rows))))
+              ordered)
+            (reverse out-rows))))))
+
 (define (profile-model model x . rest)
-  "Profile a `Module` forward pass: measures total wall time, per-submodule param counts,
-and (for `Sequential` / composite models) per-layer shapes, timing, and estimated FLOPs.
+  "Profile a `Module` forward pass with automatic GPU stream synchronization (XPU/CUDA/MPS)
+and recursive per-submodule forward hooks.
+Measures total avg wall time, parameter counts, and per-submodule input/output shapes,
+inclusive & self timing, params, and estimated FLOPs for ANY `Module` hierarchy
+(`Sequential`, `LeNet5`, `ResNet`, `TransformerBlock`, custom subclasses, etc.).
 Optional `[warmup=1] [iters=5] [print?=#t]`."
   (let* ((warmup (if (>= (length rest) 1) (car rest) 1))
          (iters  (if (>= (length rest) 2) (cadr rest) 5))
-         (print? (if (>= (length rest) 3) (caddr rest) #t)))
-    ;; Warmup
+         (print? (if (>= (length rest) 3) (caddr rest) #t))
+         (dev    (%profile-infer-device model x))
+         (gpu?   (%profile-gpu-device? dev)))
+    ;; Warmup (outside hooks) + GPU sync
     (repeat warmup (no-grad (model x)))
+    (when gpu? (torch-synchronize! dev))
+    ;; Unhooked end-to-end forward timing (zero hook overhead, accurate GPU sync!)
     (let* ((t0 (time-ms))
            (out (let lp ((i 0) (last #f))
                   (if (>= i iters) last (lp (+ i 1) (no-grad (model x))))))
+           (_   (when gpu? (torch-synchronize! dev)))
            (avg-ms (/ (- (time-ms) t0) (* 1.0 iters)))
            (params (try (model 'parameters) (catch _ '())))
            (total-params (let lp ((ps params) (acc 0))
                            (if (null? ps) acc (lp (cdr ps) (+ acc ((car ps) 'numel))))))
-           (layers '())
+           ;; Recursive submodule profiling pass via *nn-forward-hook*
+           (layers (%profile-collect-hooked-layers model x dev iters))
            (total-flops 0))
-      ;; If model is Sequential or has a `layers` list, time each layer sequentially
-      (when (and (instance? model) (has-field? model 'layers) (list? (field model 'layers)))
+      ;; Fallback for non-Module sequential containers that don't dispatch through Module.call
+      (when (and (null? layers) (instance? model) (has-field? model 'layers) (list? (field model 'layers)))
         (let loop ((ls (field model 'layers)) (idx 0) (cur x) (acc '()))
           (if (null? ls)
               (setq layers (reverse acc))
               (let* ((m   (car ls))
-                     (ish (if (tensor? cur) (cur 'shape) '()))
+                     (ish (%profile-first-shape cur))
+                     (_   (when gpu? (torch-synchronize! dev)))
                      (lt0 (time-ms))
                      (nxt (let ilp ((k 0) (v #f))
                             (if (>= k iters) v (ilp (+ k 1) (no-grad (m cur))))))
+                     (_   (when gpu? (torch-synchronize! dev)))
                      (lms (/ (- (time-ms) lt0) (* 1.0 iters)))
-                     (osh (if (tensor? nxt) (nxt 'shape) '()))
-                     (mp  (let lp ((ps (try (m 'parameters) (catch _ '()))) (a 0))
-                            (if (null? ps) a (lp (cdr ps) (+ a ((car ps) 'numel))))))
+                     (osh (%profile-first-shape nxt))
+                     (mp  (%profile-count-params m))
                      (fl  (%profile-est-flops m ish osh))
                      (row (make-dict)))
-                (setq total-flops (+ total-flops fl))
                 (dict-set! row 'index idx)
+                (dict-set! row 'name (format "layers.~a" idx))
+                (dict-set! row 'depth 0)
                 (dict-set! row 'type (if (instance? m) (symbol->string (class-name (class-of m))) "fn"))
                 (dict-set! row 'in-shape ish)
                 (dict-set! row 'out-shape osh)
                 (dict-set! row 'params mp)
                 (dict-set! row 'flops fl)
                 (dict-set! row 'ms lms)
+                (dict-set! row 'self-ms lms)
+                (dict-set! row 'calls iters)
+                (dict-set! row 'is-leaf? #t)
                 (loop (cdr ls) (+ idx 1) nxt (cons row acc))))))
+      ;; Sum FLOPs across all recorded submodules (only leaf layers contribute non-zero FLOPs)
+      (for-each (lambda (r) (setq total-flops (+ total-flops (dict-ref r 'flops 0)))) layers)
       (when print?
-        (println (format "=== Model Profile (~a) ==="
-                         (if (instance? model) (class-name (class-of model)) "callable")))
+        (println (format "=== Model Profile (~a on ~a) ==="
+                         (if (instance? model) (class-name (class-of model)) "callable")
+                         dev))
         (println (format "  Input shape : ~a  ->  Output shape : ~a"
                          (if (tensor? x) (x 'shape) (type-of x))
                          (if (tensor? out) (out 'shape) (type-of out))))
         (println (format "  Total params: ~a  (~a KB fp32)"
                          total-params (/ (round (* (/ (* total-params 4.0) 1024.0) 100.0)) 100.0)))
-        (println (format "  Avg forward : ~a ms (over ~a iters)"
-                         (/ (round (* avg-ms 1000.0)) 1000.0) iters))
+        (println (format "  Avg forward : ~a ms (over ~a iters~a)"
+                         (/ (round (* avg-ms 1000.0)) 1000.0)
+                         iters
+                         (if gpu? ", GPU-synced" "")))
         (when (> total-flops 0)
           (println (format "  Est. FLOPs  : ~a (~a MFLOPs)"
                            total-flops (/ (round (* (/ total-flops 1e6) 1000.0)) 1000.0))))
         (when (pair? layers)
-          (println "  Layers:")
+          (println "  Submodules:")
           (for-each
             (lambda (r)
-              (println (format "    [~a] ~a  ~a -> ~a  | params=~a  flops=~a  ~a ms"
-                               (dict-ref r 'index)
-                               (dict-ref r 'type)
-                               (dict-ref r 'in-shape)
-                               (dict-ref r 'out-shape)
-                               (dict-ref r 'params)
-                               (dict-ref r 'flops)
-                               (/ (round (* (dict-ref r 'ms) 1000.0)) 1000.0))))
+              (let* ((d (dict-ref r 'depth 0))
+                     (indent (let lp ((k 0) (s "")) (if (>= k d) s (lp (+ k 1) (string-append s "  ")))))
+                     (ms-r (/ (round (* (dict-ref r 'ms 0.0) 1000.0)) 1000.0))
+                     (self-r (/ (round (* (dict-ref r 'self-ms 0.0) 1000.0)) 1000.0)))
+                (println (format "    ~a[~a] ~a (~a)  ~a -> ~a  | params=~a  flops=~a  ~a ms (self ~a ms)"
+                                 indent
+                                 (dict-ref r 'index)
+                                 (dict-ref r 'name (dict-ref r 'type))
+                                 (dict-ref r 'type)
+                                 (dict-ref r 'in-shape)
+                                 (dict-ref r 'out-shape)
+                                 (dict-ref r 'params)
+                                 (dict-ref r 'flops)
+                                 ms-r
+                                 self-r))))
             layers)))
       (let ((res (make-dict)))
         (dict-set! res 'avg-ms avg-ms)
+        (dict-set! res 'device dev)
         (dict-set! res 'params total-params)
         (dict-set! res 'flops total-flops)
         (dict-set! res 'out-shape (if (tensor? out) (out 'shape) '()))

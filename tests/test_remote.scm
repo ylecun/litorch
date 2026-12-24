@@ -53,12 +53,27 @@
   (assert caught "remote error propagates as catchable LispError"))
 (assert-equal (r 'eval '(+ 2 2)) 4 "worker remains healthy after remote error")
 
-;; 6. Asynchronous non-blocking send/ready?/recv
+;; 6. Asynchronous non-blocking send/ready?/recv AND first-class RemoteFuture pipelining
 (r 'send-eval '(+ 10 20))
 (r 'send-eval '(* 6 7))
 (assert (r 'ready? 2000) "ready? detects queued async response")
 (assert-equal (r 'recv) 30 "first async response")
 (assert-equal (r 'recv) 42 "second async response")
+
+;; Pipelined RemoteFutures: resolve f2 BEFORE f1 and verify FIFO stream integrity + cached results!
+(let* ((f1 (async-eval r '(+ 100 1)))
+       (f2 (async-call r 'adder 20 22))
+       (f3 (r 'async-eval '(/ 1 0)))
+       (f4 (r 'async-eval '(* 3 11))))
+  ;; Resolve f2 first -> drains f1 into f1's cache without corrupting f2!
+  (assert-equal (await f2) 42 "pipelined async-call f2 resolves cleanly out-of-order")
+  (assert (f1 'done?) "f1 was resolved and cached when f2 drained ahead of it")
+  (assert-equal (f1 'result) 101 "f1 cached value matches")
+  (assert-equal (f1 'result) 101 "calling f1 'result twice returns cached value")
+  ;; Error inside f3 is captured per-future and does not break f4!
+  (assert (try (begin (f3 'result) #f) (catch _ #t)) "f3 re-throws remote error on await")
+  (assert (f3 'error?) "f3 reports error?=#t")
+  (assert-equal (await f4) 33 "f4 after errored future succeeds cleanly"))
 
 ;; 7. Remote library import via search path
 (r 'import "nnlib")
@@ -67,13 +82,27 @@
 (r 'close)
 (assert (not (r 'alive?)) "closed worker reports alive?=#f")
 
-;; 8. WorkerPool parallel broadcast, pmap, and scatter-call
+;; 8. WorkerPool parallel broadcast, dynamic pmap, pmap-async, submit-eval/call, and scatter-call
 (define pool (WorkerPool 3))
 (assert-equal (pool 'size) 3 "pool size")
 (pool 'broadcast '(define (cube x) (* x x x)))
 (assert-equal (pool 'pmap 'cube '(1 2 3 4 5 6 7))
               '(1 8 27 64 125 216 343)
-              "WorkerPool pmap preserves order")
+              "WorkerPool dynamic pmap preserves order")
+(assert-equal (pool 'pmap 'cube '()) '() "WorkerPool pmap handles empty list")
+
+;; Non-blocking pmap-async + submit-eval + await-list
+(let* ((pf (pool 'pmap-async 'cube '(2 3 4 5 6)))
+       (res (await pf)))
+  (assert (pf 'done?) "PoolFuture reports done?=#t after await")
+  (assert-equal (pf 'progress) '(5 . 5) "PoolFuture progress reaches (5 . 5)")
+  (assert-equal res '(8 27 64 125 216) "pmap-async preserves exact input order"))
+
+(let ((futs (list (async-eval pool '(+ 1 1))
+                  (async-call pool 'cube 4)
+                  (pool 'submit-eval '(* 7 8))
+                  (pool 'submit-call 'cube 5))))
+  (assert-equal (await futs) '(2 64 56 125) "WorkerPool submit-eval/submit-call + await list"))
 (pool 'broadcast '(define (scale-t t k) (tensor-mul t k)))
 (let* ((t (tensor '(1.0 2.0 3.0)))
        (outs (pool 'scatter-call 'scale-t (list (list t 2.0) (list t 3.0) (list t 4.0)))))

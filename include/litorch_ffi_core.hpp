@@ -10,6 +10,19 @@
 #  define LITORCH_INIT_FN extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env)
 #endif
 
+#ifndef LITORCH_SKIP_ABI_EXPORT
+extern "C" LITORCH_EXPORT const litorch::LitorchAbiInfo* litorch_abi_info() {
+    static const litorch::LitorchAbiInfo kInfo = litorch::make_current_abi_info(
+#if defined(LITORCH_FFI_HAS_TORCH)
+        litorch::kCurrentTorchBackend, litorch::kCurrentTorchPrefix
+#else
+        "core", ""
+#endif
+    );
+    return &kInfo;
+}
+#endif
+
 #include <string>
 #include <tuple>
 #include <type_traits>

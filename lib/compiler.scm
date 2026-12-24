@@ -628,7 +628,22 @@ Returns `(list obj-path extra-link-flags)`."
          (macos?      (eq? plat 'macos))
          (windows?    (eq? plat 'windows))
          (cxx-std     (try (torch-cxx-std) (catch _ "c++17")))
-         (tp          (if needs-torch (torch-prefix) "")))
+         (tp          (if needs-torch (torch-prefix) ""))
+         (abi-info    (try (litorch-abi-info) (catch _ #f)))
+         (abi-backend (if (and abi-info (dict? abi-info)) (dict-ref abi-info 'backend "cpu") "cpu"))
+         (torch-defs  (if needs-torch
+                          (append
+                            (cond
+                              ((equal? abi-backend "xpu")
+                               (list (if windows? "/DLITORCH_WITH_XPU=1" "-DLITORCH_WITH_XPU=1")))
+                              ((equal? abi-backend "cuda")
+                               (list (if windows? "/DLITORCH_WITH_CUDA=1" "-DLITORCH_WITH_CUDA=1")))
+                              (else '()))
+                            (if (> (string-length tp) 0)
+                                (list (string-append (if windows? "/DLITORCH_TORCH_PREFIX=\"" "-DLITORCH_TORCH_PREFIX=\"")
+                                                     tp "\""))
+                                '()))
+                          '())))
     (cond
       (windows?
        (let* ((core-lib  (%win-find-import-lib "litorch_core.lib"))
@@ -636,6 +651,7 @@ Returns `(list obj-path extra-link-flags)`."
          (append
            (list "cl" "/nologo" (string-append "/std:" cxx-std)
                  "/O2" "/EHsc" "/MD" "/utf-8" "/DNOMINMAX" "/D_CRT_SECURE_NO_WARNINGS" "/LD")
+           torch-defs
            (if omp? (list "/openmp") '())
            (list (string-append "/I" src-inc) (string-append "/I" hdr-inc))
            (if needs-torch
@@ -654,8 +670,9 @@ Returns `(list obj-path extra-link-flags)`."
       (macos?
        (append
          (list "clang++" (string-append "-std=" cxx-std) "-O3" "-fPIC" "-shared"
-               "-undefined" "dynamic_lookup"
-               (string-append "-I" src-inc) (string-append "-I" hdr-inc) cpp-path)
+               "-undefined" "dynamic_lookup")
+         torch-defs
+         (list (string-append "-I" src-inc) (string-append "-I" hdr-inc) cpp-path)
          extra-objs
          (if needs-torch
              (list "-isystem" (string-append tp "/include")
@@ -669,6 +686,7 @@ Returns `(list obj-path extra-link-flags)`."
          (append
            (list (or use-icpx? "g++") (string-append "-std=" cxx-std) "-O3" "-march=native" "-fPIC" "-shared"
                  (format "-D_GLIBCXX_USE_CXX11_ABI=~a" abi))
+           torch-defs
            (if omp? (list "-fopenmp") '())
            (list (string-append "-I" src-inc) (string-append "-I" hdr-inc) cpp-path)
            extra-objs
@@ -803,7 +821,7 @@ Returns `(list obj-path extra-link-flags)`."
                        (if gpu-spec
                            (string-append cpp-src "\n/*GPU:" (symbol->string gpu-backend) "*/\n" gpu-src)
                            cpp-src)
-                       "\n/*LITORCH_ABI:2*/"))
+                       "\n/*LITORCH_ABI:" (litorch-abi-fingerprint) "*/"))
          (h (hash-string hash-input))
          (cpp-path (format "~a/lt_nat_~a.cpp" *native-cache-dir* h))
          (so-path  (format "~a/lt_nat_~a~a"   *native-cache-dir* h (%native-shared-ext))))
@@ -1033,7 +1051,7 @@ Returns `(list obj-path extra-link-flags)`."
                            (if gpu-spec
                                (string-append cpp-src "\n/*GPU:" (symbol->string gpu-backend) "*/\n" gpu-src)
                                cpp-src)
-                           "\n/*LITORCH_ABI:2*/"))
+                           "\n/*LITORCH_ABI:" (litorch-abi-fingerprint) "*/"))
              (h        (hash-string hash-input))
              (cpp-path (format "~a/lt_ag_~a.cpp" *native-cache-dir* h))
              (so-path  (format "~a/lt_ag_~a~a"   *native-cache-dir* h (%native-shared-ext))))

@@ -332,10 +332,10 @@
          "\nREFERENCED LISP OBJECTS (backticked in specification — use these exact identifiers directly; do NOT redefine bound objects):\n"
          (string-join (reverse refs) "\n") "\n"))))
 
-(define (%dwim-collect-live-docs spec skip-names)
+(define (%dwim-collect-live-docs spec . rest)
   "Inspect symbols mentioned in `spec` that exist in the current LiTorch runtime and return their docstrings."
   (let ((toks (%dwim-extract-tokens spec))
-        (seen skip-names)
+        (seen (if (pair? rest) (car rest) '()))
         (entries '()))
     (for-each
       (lambda (tok)
