@@ -549,6 +549,7 @@ Returns `(list obj-path extra-link-flags)`."
   (let* ((nvcc    (or (%gpu-find-nvcc) (error "gpu-codegen: nvcc not found on PATH or CUDA_HOME")))
          (cu-bin  (%path-dirname nvcc))
          (cu-root (%path-dirname cu-bin))
+         (cu-inc  (%path-join cu-root "include"))
          (cu-lib  (let ((l64 (%path-join cu-root "lib64"))
                         (l   (%path-join cu-root "lib")))
                     (if (directory? l64) l64 l)))
@@ -566,9 +567,11 @@ Returns `(list obj-path extra-link-flags)`."
           (error (format "gpu-codegen (CUDA): nvcc failed:\n~a\n--- Generated CUDA ---\n~a"
                          (cadr res) cu-src)))))
     (list o-path
-          (if (directory? cu-lib)
-              (list (string-append "-L" cu-lib) (string-append "-Wl,-rpath," cu-lib) "-lcudart")
-              (list "-lcudart")))))
+          (append
+            (if (directory? cu-inc) (list "-isystem" cu-inc) '())
+            (if (directory? cu-lib)
+                (list (string-append "-L" cu-lib) (string-append "-Wl,-rpath," cu-lib) "-lcudart")
+                (list "-lcudart"))))))
 
 (define (%compile-metal-obj mm-src)
   "Compile an Objective-C++ Apple Metal (MPS) compute dispatcher `.mm` into a cached `.o`.

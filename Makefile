@@ -38,7 +38,7 @@ NATIVE_ARCH ?= 0
 SANITIZE    ?= 0
 TORCH_PREFIX_ABS := $(abspath $(TORCH_PREFIX))
 SYS_PREFIX_ABS   := $(abspath $(SYS_PREFIX))
-TORCH_NEEDS_CXX20 := $(shell grep -q -- '-std=c++20\|/std:c++20' "$(TORCH_PREFIX_ABS)/share/cmake/Torch/TorchConfig.cmake" 2>/dev/null && echo 1)
+TORCH_NEEDS_CXX20 := $(shell (grep -qE -- '-std=c\+\+20|/std:c\+\+20|cxx_std_20' "$(TORCH_PREFIX_ABS)/share/cmake/Torch/TorchConfig.cmake" 2>/dev/null || grep -qE -- '202002L|C\+\+20 or later' "$(TORCH_PREFIX_ABS)/include/torch/csrc/api/include/torch/all.h" 2>/dev/null) && echo 1)
 CXX_STD ?= $(if $(TORCH_NEEDS_CXX20),c++20,c++17)
 
 ifeq ($(SANITIZE),1)
@@ -70,6 +70,7 @@ ifeq ($(UNAME_S),Darwin)
   TORCH_LDFLAGS := $(SAN_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib \
                    $(SYS_LIB_FLAGS)
   XPU_RPATH :=
+  CUDA_RPATH :=
   TORCH_LIBS := -ltorch -ltorch_cpu -lc10
   CORE_LIBS  := -lffi -lreadline -ldl -pthread
 
@@ -159,11 +160,27 @@ else
     endif
   endif
 
+  # Extra CUDA headers & runtime library dirs (pip nvidia-*-cu* wheels + system CUDA toolkit)
+  CUDA_PIP_INC := $(wildcard $(TORCH_PREFIX_ABS)/../nvidia/cuda_runtime/include)
+  CUDA_SYS_INC := $(firstword $(wildcard $(if $(CUDA_HOME),$(CUDA_HOME)/include,) /usr/local/cuda/include))
+  CUDA_INC_DIRS := $(foreach d,$(CUDA_PIP_INC) $(filter-out $(CUDA_PIP_INC),$(CUDA_SYS_INC)),$(abspath $(d)))
+  HAS_CUDA_HDR := $(firstword $(wildcard $(foreach d,$(CUDA_INC_DIRS),$(d)/cuda_runtime_api.h)))
+  CUDA_PIP_LIBDIRS := $(foreach d,$(wildcard $(TORCH_PREFIX_ABS)/../nvidia/*/lib),$(abspath $(d)))
+  CUDA_SYS_LIBDIR := $(firstword $(wildcard $(if $(CUDA_HOME),$(CUDA_HOME)/lib64,) /usr/local/cuda/lib64))
+  CUDA_EXTRA_LIBDIRS := $(CUDA_PIP_LIBDIRS) $(if $(CUDA_SYS_LIBDIR),$(filter-out $(CUDA_PIP_LIBDIRS),$(abspath $(CUDA_SYS_LIBDIR))),)
+  ifeq ($(ENABLE_CUDA),1)
+    CUDA_INC_FLAG := $(foreach d,$(CUDA_INC_DIRS),-isystem $(d))
+    CUDA_RPATH    := $(foreach d,$(CUDA_EXTRA_LIBDIRS),-L$(d) -Wl,-rpath,$(d) -Wl,-rpath-link,$(d))
+  else
+    CUDA_INC_FLAG :=
+    CUDA_RPATH    :=
+  endif
+
   SHARED_FLAGS := -shared $(SAN_FLAGS)
   EXTRA_CORE_INC :=
-  INCLUDES := -Isrc -Iinclude -isystem $(TORCH_PREFIX_ABS)/include -isystem $(TORCH_PREFIX_ABS)/include/torch/csrc/api/include $(SYS_INC_FLAG)
+  INCLUDES := -Isrc -Iinclude -isystem $(TORCH_PREFIX_ABS)/include -isystem $(TORCH_PREFIX_ABS)/include/torch/csrc/api/include $(CUDA_INC_FLAG) $(SYS_INC_FLAG)
   CORE_LDFLAGS  := $(SAN_FLAGS) -rdynamic $(CXX_STDLIB_FLAGS) $(SYS_LIB_FLAGS)
-  TORCH_LDFLAGS := $(SAN_FLAGS) $(CXX_STDLIB_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS)
+  TORCH_LDFLAGS := $(SAN_FLAGS) $(CXX_STDLIB_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(CUDA_RPATH) $(SYS_LIB_FLAGS)
   TORCH_LIBS := -ltorch -ltorch_cpu -lc10
   ifeq ($(ENABLE_XPU),1)
     TORCH_LIBS += -Wl,--no-as-needed -ltorch_xpu -lc10_xpu -Wl,--as-needed
@@ -206,7 +223,7 @@ else
   SYCL_INC_DIR      := $(firstword $(wildcard $(XPU_EXTRA_LIBDIR)/../include /opt/intel/oneapi/compiler/latest/include))
   TRITON_INCLUDES   := $(if $(and $(ENABLE_XPU),$(SYCL_INC_DIR)),-isystem $(SYCL_INC_DIR) -isystem $(SYCL_INC_DIR)/sycl,)
   TRITON_EXTRA_LIBS := $(if $(ENABLE_XPU),-lsycl,)
-  HAS_TRITON_GPU    := $(or $(and $(ENABLE_XPU),$(SYCL_INC_DIR)),$(ENABLE_CUDA))
+  HAS_TRITON_GPU    := $(or $(and $(ENABLE_XPU),$(SYCL_INC_DIR)),$(and $(ENABLE_CUDA),$(HAS_CUDA_HDR)))
 endif
 
 OV_LIBDIR   := $(abspath $(if $(wildcard $(OPENVINO_PREFIX)/lib/libopenvino.so),$(OPENVINO_PREFIX)/lib,$(OPENVINO_PREFIX)/lib/intel64))
@@ -256,27 +273,27 @@ $(TORCH_SO): $(TORCH_OBJS) Makefile | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(TORCH_OBJS) $(TORCH_LDFLAGS) $(TORCH_LIBS) -o $@
 
 $(EXT_SO): examples/core/cpp_ext_sample.cpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(TORCH_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(CUDA_RPATH) $(TORCH_LIBS) -o $@
 
 $(DATA_SO): src/dataloader_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(TORCH_LIBS) -pthread -o $@
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(CUDA_RPATH) $(TORCH_LIBS) -pthread -o $@
 
 $(OS_SO): src/os_ext.cpp include/litorch_ffi_core.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) -Isrc -Iinclude $< -pthread -o $@
 
 $(GUI_SO): src/gui_qt.cpp src/qt_handle.hpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_INCLUDES) $< $(CXX_STDLIB_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(TORCH_LIBS) $(QT_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(QT_INCLUDES) $< $(CXX_STDLIB_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(CUDA_RPATH) $(SYS_LIB_FLAGS) $(TORCH_LIBS) $(QT_LIBS) -o $@
 
 ifeq ($(UNAME_S),Darwin)
 $(VIDEO_SO): src/video_ext.cpp src/video_macos.mm include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) -ObjC++ -fobjc-arc src/video_macos.mm -x c++ src/video_ext.cpp -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(SYS_LIB_FLAGS) $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
 else
 $(VIDEO_SO): src/video_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) $< $(CXX_STDLIB_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(SYS_LIB_FLAGS) $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(VIDEO_FLAGS) $(SHARED_FLAGS) $(INCLUDES) $(VIDEO_INCLUDES) $< $(CXX_STDLIB_FLAGS) -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(CUDA_RPATH) $(SYS_LIB_FLAGS) $(VIDEO_LDFLAGS) $(TORCH_LIBS) $(VIDEO_LIBS) -o $@
 endif
 
 $(OV_SO): src/openvino_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
-	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(OV_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(OV_LDFLAGS) $(TORCH_LIBS) $(OV_LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(OV_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(CUDA_RPATH) $(OV_LDFLAGS) $(TORCH_LIBS) $(OV_LIBS) -o $@
 
 $(TRITON_SO): src/triton_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(TRITON_INCLUDES) $< $(TORCH_LDFLAGS) $(TORCH_LIBS) $(TRITON_EXTRA_LIBS) -ldl -o $@
