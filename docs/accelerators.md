@@ -154,4 +154,4 @@ bash scripts/setup_macos.sh
 <!-- doc-nav -->
 ---
 
-← Previous: [Numerical Optimization](optim.md) · [Documentation Index](README.md) · Next: [Tensor Image Processing](image.md) →
+← Previous: [nnlib Deep Learning](nnlib.md) · [Documentation Index](README.md) · Next: [Tensor Image Processing](image.md) →

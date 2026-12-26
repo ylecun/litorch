@@ -92,10 +92,10 @@ Load it with:
 (audio-save! shifted sr "shifted.wav")
 ```
 
-## Included Interactive Example
-See [examples/music-audio/audio_demo.scm](../examples/music-audio/audio_demo.scm) for an end-to-end audio & speech DSP showcase with a live Qt 6 Time-Domain CQT scalogram, LPC-18 formant envelope plot, Real Cepstrum pitch plot, TD-PSOLA & Phase Vocoder pitch shifting, and one-click Play buttons:
+## Automated Tests
+Run the full audio & speech DSP test suite (WAV I/O, biquads, STFT/ISTFT, Mel/MFCC, CQT, Cepstrum, LPC, YIN, TD-PSOLA, and Phase Vocoder):
 ```bash
-./litorch examples/music-audio/audio_demo.scm
+./litorch tests/test_audio.scm
 ```
 
 <!-- doc-nav -->

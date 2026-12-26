@@ -79,4 +79,22 @@
 (help tensor matmul)
 (apropos "matmul")
 
+;; 7. Shorthand :h macro & REPL `:h <symbol>` / `:help <symbol>` meta-command
+(assert-equal (type-of (:h map)) 'void "(:h map) returns #<void>")
+(assert-equal (type-of (:h Vec2 norm2)) 'void "(:h Class method) returns #<void>")
+
+(let* ((str-has? (lambda (hay needle)
+                   (let ((nh (string-length hay)) (nn (string-length needle)))
+                     (let loop ((i 0))
+                       (cond ((> (+ i nn) nh) #f)
+                             ((string=? (substring hay i (+ i nn)) needle) #t)
+                             (else (loop (+ i 1))))))))
+       (res  (shell-exec "./litorch << 'EOF'\n:h map\n:h \"matmul\"\n:help car\n:quit\nEOF"))
+       (code (car res))
+       (out  (cadr res)))
+  (assert-equal code 0 "REPL :h <symbol> exited cleanly")
+  (assert (str-has? out "Primitive: map") "REPL `:h map` printed docs for map")
+  (assert (str-has? out "tensor-matmul") "REPL `:h \"matmul\"` ran apropos search")
+  (assert (str-has? out "Primitive: car") "REPL `:help car` printed docs for car"))
+
 (println "PASS: test_help.scm")

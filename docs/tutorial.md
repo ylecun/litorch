@@ -47,7 +47,10 @@ Welcome to **LiTorch** — an interactive Scheme/OOP environment and two-tier co
 ### Part III — Modern AI & Interactive Scientific Systems
 27. [Energy-Based Models, Diffusion/Flow Matching, Fixed-Point RBP/DEQ & JEPA](#27-energy-based-models-diffusionflow-matching-fixed-point-rbpdeq--jepa)
 28. [Numerical Optimization, Meta FAISS & Differentiable Associative Memory](#28-numerical-optimization-meta-faiss--differentiable-associative-memory)
-29. [3D Graphics, CAD, MuJoCo Robotics, Audio DSP & Remote Clusters](#29-3d-graphics-cad-mujoco-robotics-audio-dsp--remote-clusters)
+29. [Remote Interpreters, Parallel RPC & Interactive GPU Cluster Sessions](#29-remote-interpreters-parallel-rpc--interactive-gpu-cluster-sessions)
+30. [Audio, Speech DSP, Video & Image Processing (`lib/`)](#30-audio-speech-dsp-video--image-processing-lib)
+31. [A Tour of Core Bundled Packages (`packages/`)](#31-a-tour-of-core-bundled-packages-packages)
+32. [A Tour of Official Sibling Repository Packages (`./lipip`)](#32-a-tour-of-official-sibling-repository-packages-lipip)
 
 ---
 
@@ -84,7 +87,7 @@ When run in a terminal, `./litorch` uses **GNU Readline**, giving you a full int
   - `Up` / `Down` — step through persistent history (saved automatically in `~/.litorch_history`)
   - `Ctrl-R` — interactive reverse history search
 - **Automatic Multiline Balancing & Paren Flashing**: If you press `Enter` while parentheses `(...)`, brackets `[...]`, braces `{...}`, or strings `"..."` are still open, LiTorch continues with `.......> ` until balanced. Typing `)` briefly flashes its matching `(`.
-- **REPL Meta-Commands**: `:help` (online help), `:p <obj>` (pretty-print source, fields, or tensor stats), `:gc` (memory stats), `:quit` / `Ctrl-D` (exit).
+- **REPL Meta-Commands**: `:help` / `:h` (online help), `:h <symbol>` (shorthand for `(help <symbol>)`), `:p <obj>` (pretty-print source, fields, or tensor stats), `:gc` (memory stats), `:quit` / `Ctrl-D` (exit).
 
 ### 1.3 Using the Self-Hosted LiTorch IDE
 
@@ -241,12 +244,16 @@ litorch> (help Linear)              ; class docstring, fields & methods (after i
 litorch> (help Window set-layout!)  ; docstring & signature of a specific class method
 litorch> (apropos "norm")           ; search all symbols & docstrings matching "norm"
 litorch> (doc map)                  ; return docstring as a string
+litorch> :h                         ; quick REPL shorthand for (help)
+litorch> :h map                     ; quick REPL shorthand for (help map)
+litorch> :h Linear forward          ; shorthand for (help Linear forward)
+litorch> :h "norm"                  ; shorthand for (help "norm") / apropos search
 litorch> :p my-function             ; pretty-print source code, metadata & docstring
 litorch> (list-packages)            ; list all bundled & installed packages
 litorch> (package-info "plot")      ; show package version, path, alias & description
 ```
 
-Any function, variable, class, or method you write can carry its own docstring — and `(help your-name)` immediately displays it!
+Any function, variable, class, or method you write can carry its own docstring — and `(help your-name)` or `:h your-name` immediately displays it!
 
 ---
 
@@ -386,16 +393,70 @@ LiTorch is strictly **lexically scoped**: every function remembers the exact loc
 (map (lambda (x) (* x x)) '(1 2 3 4 5))   ; => (1 4 9 16 25)
 ```
 
-### Automatic Bytecode Compilation & Speed vs Python
+### Automatic Bytecode Compilation, Native C++17 & Inline C++ (`fib` Example)
 
 Every `define`, `lambda`, and class method in LiTorch is **automatically compiled to a direct-threaded C++17 bytecode VM** (`src/vm.cpp`) with proper **tail-call optimization** (O(1) stack space for tail recursion!). You can inspect the compiled bytecode of any function anytime with `(disassemble lerp)`.
 
-On pure scalar loops and recursion, **LiTorch's Bytecode VM runs at ~1.0–1.1× the speed of CPython 3.13** — and when you add type annotations with `define-native` (see [Section 22](#22-native-compiled-functions-define-native--inline-cc17-c-inline)), it jumps to **43×–76× faster than Python 3.13**!
+When you need bare-metal C++ speed, you never have to leave your `.scm` file—LiTorch lets you write the **same function** in three seamless tiers (see [Section 22](#22-native-compiled-functions-define-native--inline-cc17-c-inline) for full details):
 
-| Benchmark (`examples/core/bench_fib.scm` vs `bench_fib.py`) | Python 3.13.2 | LiTorch Bytecode VM | LiTorch `define-native` (C++17) |
-| :--- | :---: | :---: | :---: |
-| `fib-rec(30)` (naive recursion, 2.7M calls) | 50.4 ms | 53.2 ms (~0.95×) | **0.70 ms (72× faster)** |
-| `fib-iter(80) × 10,000` (800k loop iters) | 10.9 ms | **10.2 ms (1.06×)** | **0.24 ms (46× faster)** |
+```scheme
+;; 1. Regular Scheme (automatically compiled to the Bytecode VM):
+(define (fib-rec n)
+  (if (< n 2)
+      n
+      (+ (fib-rec (- n 1)) (fib-rec (- n 2)))))
+
+(define (fib-iter n)
+  (let loop ((i n) (a 0) (b 1))
+    (if (= i 0) a (loop (- i 1) b (+ a b)))))
+
+;; 2. Typed Scheme compiled to native C++17 (`define-native`, via g++ -O3 -march=native):
+(define-native (fib-rec-native (n int64) -> int64)
+  (if (< n 2)
+      n
+      (+ (fib-rec-native (- n 1)) (fib-rec-native (- n 2)))))
+
+(define-native (fib-iter-native (n int64) -> int64)
+  (let (((a int64) 0) ((b int64) 1))
+    (for (i 0 n)
+      (let ((tmp (+ a b)))
+        (setq a b b tmp)))
+    a))
+
+;; 3. Raw inline C++17 embedded directly inside Scheme (`define-native` + `c-inline`):
+;;    (Scheme parameters/locals `n`, `a` are exposed in C++ as `v_n`, `v_a`.)
+(define-native (fib-rec-cpp (n int64) -> int64)
+  (c-inline
+    "([](int64_t x) {
+       struct S {
+         static int64_t f(int64_t k) { return k < 2 ? k : f(k - 1) + f(k - 2); }
+       };
+       return S::f(x);
+     })(v_n)"))
+
+(define-native (fib-iter-cpp (n int64) -> int64)
+  (let (((a int64) 0))
+    (c-inline "
+      int64_t b = 1;
+      for (int64_t i = 0; i < v_n; ++i) {
+        int64_t tmp = v_a + b;
+        v_a = b;
+        b = tmp;
+      }")
+    a))
+
+(list (fib-rec 30) (fib-rec-native 30) (fib-rec-cpp 30))     ; => (832040 832040 832040)
+(list (fib-iter 80) (fib-iter-native 80) (fib-iter-cpp 80))  ; => (23416728348467685 23416728348467685 23416728348467685)
+```
+
+On pure scalar loops and recursion, **LiTorch's Bytecode VM runs within ~0.9–1.0× of CPython 3.13**, while both **`define-native`** (transpiled Scheme) and **`c-inline`** (hand-written inline C++17) compile to equivalent `-O3 -march=native` machine code and run **45×–76× faster than Python 3.13**:
+
+> **Benchmark hardware & toolchain:** Intel Core Ultra 7 268V (8 cores, x86_64 Linux 7.0), `g++ 15.2.0` (`-O3 -march=native`), Python 3.13.2. Median of 5 runs from [examples/core/bench_fib.scm](../examples/core/bench_fib.scm) vs [examples/core/bench_fib.py](../examples/core/bench_fib.py) (warm `.so` cache).
+
+| Benchmark | Python 3.13.2 | LiTorch Bytecode VM | LiTorch `define-native` (C++17) | LiTorch `c-inline` (Raw C++17) |
+| :--- | :---: | :---: | :---: | :---: |
+| `fib-rec(30)` (naive recursion, 2.7M calls) | 51.7 ms | 57.6 ms (~0.90×) | **0.68 ms (76× faster)** | **0.76 ms (68× faster)** |
+| `fib-iter(80) × 10,000` (800k loop iters) | 11.5 ms | 11.8 ms (~0.97×) | **0.24 ms (48× faster)** | **0.26 ms (45× faster)** |
 
 ### Variadic & Optional Arguments
 
@@ -1106,12 +1167,12 @@ Drop raw C++17 — calling `libtorch` ATen C++, STL containers, POSIX syscalls, 
 
 ### 22.3 Measured Speedup Numbers
 
-Running `./litorch examples/core/bench_fib.scm` alongside `python3 examples/core/bench_fib.py`:
+Running `./litorch examples/core/bench_fib.scm` alongside `python3 examples/core/bench_fib.py` (median of 5 runs on **Intel Core Ultra 7 268V**, 8 cores, x86_64 Linux 7.0, `g++ 15.2.0 -O3 -march=native`, Python 3.13.2, warm `.so` cache):
 
-| Benchmark | Python 3.13.2 | LiTorch Bytecode VM | LiTorch `define-native` (C++17) | Speedup vs VM / Python |
-| :--- | :---: | :---: | :---: | :---: |
-| `fib-rec(30)` (2.7M recursive calls) | 50.4 ms | 53.2 ms | **0.70 ms** | **76× vs VM / 72× vs Python** |
-| `fib-iter(80) × 10,000` (800k iters) | 10.9 ms | 10.2 ms | **0.24 ms** | **43× vs VM / 46× vs Python** |
+| Benchmark | Python 3.13.2 | LiTorch Bytecode VM | LiTorch `define-native` (C++17) | LiTorch `c-inline` (Raw C++17) | Speedup vs Python (`define-native` / `c-inline`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `fib-rec(30)` (2.7M recursive calls) | 51.7 ms | 57.6 ms | **0.68 ms** | **0.76 ms** | **76× / 68×** |
+| `fib-iter(80) × 10,000` (800k iters) | 11.5 ms | 11.8 ms | **0.24 ms** | **0.26 ms** | **48× / 45×** |
 
 Real-world parts of LiTorch itself — including the MNIST loader ([data_mnist.scm](../lib/nnlib/data_mnist.scm)), streaming ImageNet-1k Parquet reader ([data_imagenet.scm](../lib/nnlib/data_imagenet.scm)), and zero-dependency Hugging Face `.safetensors` loader ([hub.scm](../lib/nnlib/hub.scm)) — are written directly in `.scm` files with `define-native` + `c-inline`. See [docs/compiler.md](compiler.md).
 
@@ -1315,27 +1376,30 @@ LiTorch provides a unified suite of energy-based, vector-field, implicit dynamic
 
 ![Interactive Fixed-Point Attractor & Basins-of-Attraction Studio](assets/tutorial-fixedpoint-studio.png)
 
-4. **JEPA World Models (`packages/jepa`)**, **Open-Weights LLMs (`packages/llm`)**, and **Reinforcement Learning (`packages/rl`)**:
+4. **JEPA World Models (`packages/jepa`)**, **Open-Weights Foundation Models (`litorch-modelzoo`)**, and **Reinforcement Learning (`litorch-sim`)**:
 
 ```bash
+# Core bundled demos:
 ./litorch examples/deep-learning/ebm_demo.scm              # Live Qt 6 EBM energy landscape
 ./litorch examples/deep-learning/diffusion_gui_demo.scm    # Interactive Drawing Pad + 6 Diffusion/Flow models
 ./litorch examples/deep-learning/fixedpoint_gui_demo.scm   # Interactive Non-Conservative Attractor Studio
 ./litorch examples/deep-learning/jepa_world_model_demo.scm # JEPA Hierarchy & Slow-SVReg showcase
-./litorch examples/deep-learning/llm_chatbot_demo.scm      # Local streaming Qwen3-0.6B chatbot
-./litorch examples/deep-learning/rl_gui_demo.scm           # Interactive Qt 6 Reinforcement Learning Studio
+
+# After installing sibling packages (`./lipip install llm rl`):
+./litorch local/examples/llm/llm_chatbot_demo.scm          # Local streaming Qwen3-0.6B chatbot
+./litorch local/examples/rl/rl_gui_demo.scm                # Interactive Qt 6 Reinforcement Learning Studio
 ```
 
 ---
 
 ## 28. Numerical Optimization, Meta FAISS & Differentiable Associative Memory
 
-### Second-Order & Quasi-Newton Optimization (`packages/nummath/optim.scm`)
+### Second-Order & Quasi-Newton Optimization (`optim`, from `litorch-math`)
 
-Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants, `BFGS`, `LBFGS`, matrix-free `NewtonCG` (Pearlmutter HVP), and `NelderMead`:
+Install via `./lipip install optim`. Provides Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants, `BFGS`, `LBFGS`, matrix-free `NewtonCG` (Pearlmutter HVP), and `NelderMead`:
 
 ```scheme
-(import "nummath.optim")
+(import "optim")
 
 (define (himmelblau x)
   (let ((a (x 'select 0 0)) (b (x 'select 0 1)))
@@ -1346,8 +1410,11 @@ Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants, `BFGS
 
 ### Meta FAISS & Differentiable Key-Value `AssociativeMemory`
 
+Install FAISS via `./lipip install faiss --sys-deps` (or pass `'use-faiss #f` for pure PyTorch exact retrieval):
+
 ```scheme
 (import "nnlib")
+(import "faiss")
 
 (define mem (AssociativeMemory 50000 64 32
               'similarity 'cosine 'normalization 'entmax15
@@ -1360,41 +1427,317 @@ Strong-Wolfe & Armijo line searches, `linear-cg`, 5 nonlinear CG variants, `BFGS
 ```
 
 ```bash
-./litorch examples/applied-math/optim_gui_demo.scm             # Click landscape to race optimizers live
-./litorch examples/algorithms/faiss_demo.scm                   # Meta FAISS Flat/IVF/PQ/HNSW + K-Means
 ./litorch examples/deep-learning/associative_memory_demo.scm   # 50k-entry differentiable memory
+# After `./lipip install optim faiss --sys-deps`:
+./litorch local/examples/optim/optim_gui_demo.scm              # Click landscape to race optimizers live
+./litorch local/examples/faiss/faiss_demo.scm                  # Meta FAISS Flat/IVF/PQ/HNSW + K-Means
 ```
 
 ---
 
-## 29. 3D Graphics, CAD, MuJoCo Robotics, Audio DSP & Remote Clusters
+## 29. Remote Interpreters, Parallel RPC & Interactive GPU Cluster Sessions
 
-```bash
-# Vision, 3D Graphics, CAD, Robotics & Games
-./litorch examples/vision/image_demo.scm                       # Tensor image processing (Canny, Harris, FFT, SSIM)
-./litorch examples/3d-cad/gl3d_demo.scm                        # Qt 6 + OpenGL 3.3 Core 3D studio
-./litorch examples/3d-cad/cgal_demo.scm                        # CGAL 6.x Exact B-Rep CAD Studio
-./litorch examples/simulation-games/mujoco_demo.scm            # MuJoCo 3D robotics + PyTorch DARE-LQR
-./litorch examples/simulation-games/raylib_demo.scm            # raylib 5.5 60 FPS 3D Tensor terrain
-./litorch examples/simulation-games/lunar_lander.scm           # Lunar Lander arcade game (with PD Autopilot)
+In Python + PyTorch, scaling out to multiple processes or steering a remote GPU server usually means juggling `multiprocessing`, `torch.distributed`, `pickle`, `ssh` tunnels, Jupyter kernels, and TensorBoard/Weights & Biases.
 
-# Audio DSP, Differentiable Eurorack Modular Synths & Neural Jazz
-./litorch examples/music-audio/audio_demo.scm                  # CQT, LPC, Cepstrum, YIN, TD-PSOLA
-./litorch examples/music-audio/eurorack_studio.scm             # 26-Module Differentiable Eurorack Studio
-./litorch examples/music-audio/jazz_composer_demo.scm          # Bebop/Hardbop jazz composer + neural synth
+LiTorch ships a **two-layer native remote stack** (inspired by Lush's `remote-lush`) built on a fast C++ binary wire protocol (`src/remote.cpp`) that transfers **every Lisp value and PyTorch `Tensor` with bit-exact fidelity**—even tensors spliced directly inside quasiquoted expressions—with zero GIL contention:
 
-# Parallel Binary Tensor RPC & Remote GPU Cluster Sessions
-./litorch examples/system/remote_session_demo.scm              # Remote GPU training + live local Qt 6 monitor
-```
+- **`lib/remote.scm`** — Low-level `RemoteLiTorch` handles, non-blocking `RemoteFuture`/`await`, and `WorkerPool` parallel map + tensor collectives (`all-gather`, `all-reduce!`).
+- **`packages/remote_session`** — High-level interactive GPU workstation & **Slurm HPC** session controller with a **non-blocking local Qt 6 monitor** (live metric curves, streamed 2D tensor/simulation frames, live hyperparameter sliders, and a remote sub-REPL).
+
+### 29.1 Single Remote Interpreters & Transports (`lib/remote.scm`)
+
+`RemoteLiTorch` supports three transports out of the box—**local POSIX pipe subprocesses** (`--worker`), **SSH remote hosts** (`ssh -T`), and **persistent TCP servers** (`./litorch --serve 9999`):
 
 ```scheme
-;; Parallel Binary Tensor RPC (`lib/remote.scm`):
 (import "remote")
-(define pool (WorkerPool 4))
-(pool 'eval-all '(define (square-t t) (* t t)))
-(define res (pool 'map (lambda (i) `(square-t ,(tensor-full '(4) (* 1.0 (+ i 1)))))))
-(pool 'close!)
+
+;; Transport 1: Local isolated child process (`litorch --worker`)
+(define r (RemoteLiTorch))
+
+;; Transport 2: Remote GPU server over SSH (no TTY; clean binary pipe)
+;; (define r (RemoteLiTorch 'host "user@gpu-box.lab.org"
+;;                          'cmd  "/home/user/litorch/litorch"))
+
+;; Transport 3: Connect to a running `./litorch --serve 9999` TCP daemon
+;; (define r (RemoteLiTorch 'connect "192.168.1.10" 9999))
+
+;; Evaluate expressions or splice PyTorch Tensors directly into quasiquoted code!
+(r 'eval '(+ 1 2 3))                       ; => 6
+(define A (tensor '((1.0 2.0) (3.0 4.0))))
+(define B (tensor '((5.0 6.0) (7.0 8.0))))
+(r 'eval `(tensor-matmul ,A ,B))           ; => 2x2 Tensor ((19 22) (43 50))
+
+;; Push/pull remote globals, import libraries, and call remote functions
+(r 'set! 'weights (tensor-randn '(64 64)))
+(r 'exec '(define (scale-w k) (* weights k)))
+(define scaled (r 'call 'scale-w 0.5))     ; binary Tensor transfer back to local
+
+;; Non-blocking futures (`async-eval`, `async-call`, `await`)
+(define f1 (async-eval r '(+ 10 20)))
+(define f2 (async-call r 'scale-w 2.0))
+(define vals (await (list f1 f2)))         ; resolves both in order!
+
+;; Remote exceptions propagate cleanly and keep the worker alive
+(try (r 'eval '(/ 1 0))
+  (catch err (println "Caught remote error:" err)))
+
+(r 'ping)                                  ; round-trip RPC latency in ms
+(r 'close)
 ```
+
+> **Clean stdout isolation:** In `--worker` mode, LiTorch duplicates `stdout` to a private binary RPC descriptor and redirects `stdout → stderr` before booting the interpreter, so remote `(println ...)` logs never corrupt the binary protocol.
+
+### 29.2 Parallel Worker Pools & Tensor Collectives (`WorkerPool`)
+
+`WorkerPool` orchestrates multiple local processes, SSH cluster nodes, or mixed handles in parallel with dynamic work-stealing (`pmap` / `pmap-async`) and PyTorch tensor collectives (`set-all!`, `all-gather`, `all-reduce!`):
+
+```scheme
+(import "remote")
+
+;; 4 local worker processes (or `(WorkerPool 'hosts '("gpu1" "gpu2" "gpu3" "gpu4"))`)
+(define pool (WorkerPool 4))
+
+;; Define a function on every worker in parallel
+(pool 'broadcast '(define (square-t t) (* t t)))
+
+;; Dynamic work-stealing parallel map over PyTorch Tensors (exact input order preserved)
+(define inputs  (map (lambda (i) (tensor-full '(4) (* 1.0 (+ i 1)))) '(0 1 2 3 4 5)))
+(define squares (pool 'pmap 'square-t inputs))
+
+;; Collective data-parallel gradient averaging across all workers:
+(pool 'broadcast '(begin
+                    (define grad #f)
+                    (define (set-grad! v) (setq grad (tensor-full '(4) v)))))
+(pool 'scatter-call 'set-grad! '((1.0) (2.0) (3.0) (4.0)))
+(define mean-grad (pool 'all-reduce! 'grad 'mean))   ; => [2.5, 2.5, 2.5, 2.5] on all workers!
+
+(pool 'close)
+```
+
+### 29.3 Interactive Remote GPU / Slurm Sessions & Local Qt 6 Monitor (`packages/remote_session`)
+
+When training models or running simulations on a remote GPU workstation or **Slurm HPC cluster**, `packages/remote_session` lets you launch and steer the remote job interactively from your **local Live REPL** while viewing live metrics, streamed 2D PyTorch tensors/heatmaps, and interactive hyperparameter sliders in a **local Qt 6 dashboard**:
+
+```scheme
+(import "remote_session" as 'rs)
+
+;; Connect to a remote SSH GPU workstation:
+;; (define s (rs.connect 'host "user@gpu-box.lab.org"
+;;                       'workdir "~/Projects/litorch" 'cmd "./litorch"
+;;                       'gpu 0 'jump "user@bastion.lab.org"))
+;;
+;; Or launch directly on a Slurm HPC GPU node (`srun --unbuffered` over SSH):
+;; (define s (rs.connect 'host "user@login.cluster.edu"
+;;                       'slurm '((partition . "gpu") (gres . "gpu:1")
+;;                                (cpus . 8) (mem . "32G") (time . "04:00:00"))
+;;                       'workdir "/scratch/user/litorch" 'cmd "./litorch"))
+;;
+;; Or prototype locally with the exact same RPC protocol:
+(define s (rs.connect 'local))
+
+;; Install a remote training job using built-in telemetry primitives
+;; (`session-param`, `session-log!`, `session-frame!`, `session-print!`):
+(s 'define-job!
+  '(begin
+     (import "nnlib")
+     (define dev (torch-default-device))
+     (define net (Sequential (Linear 2 48) (Tanh) (Linear 48 1)))
+     (net 'to! dev)
+     (define opt (optim-adam (net 'parameters) 0.02)))
+  '(lambda (step)
+     (opt 'set-lr! (session-param 'lr 0.02))
+     ;; ... forward / backward / step on remote GPU ...
+     (session-log! 'loss loss-val 'accuracy acc-val)
+     (when (= (modulo step 4) 0)
+       (session-frame! prob-grid 'decision_boundary))))
+
+;; Open the non-blocking local Qt 6 monitor + live parameter sliders:
+(define mon (s 'monitor 'title "Remote GPU Training" 'cmap 'coolwarm))
+(mon 'add-param-slider! 'lr "Learning Rate" 0.0005 0.08 0.02 'log? #t)
+(s 'start! 'steps-per-tick 4 'interval-ms 30)
+
+;; While training streams live in the background, your local REPL stays 100% live:
+(s 'status)                          ; device, state, step, steps/s, RTT ms
+(s 'set-param! 'lr 0.005)            ; tune hyperparameter live on the remote GPU
+(define W (s 'pull 'net))            ; fetch remote objects/tensors to local CPU
+(s 'load-local-file! "eval_hook.scm"); run a local script on remote (no scp!)
+(s 'repl)                            ; drop into interactive `remote[xpu]>` sub-REPL (:q to exit)
+```
+
+![LiTorch Remote GPU Training Monitor](assets/tutorial-remote-session.png)
+
+Try both runnable demos locally (or pass `--host user@gpu-box` to run on an actual remote GPU machine):
+
+```bash
+./litorch examples/system/remote_demo.scm          # Binary Tensor throughput & 4-worker data-parallel training
+./litorch examples/system/remote_session_demo.scm  # Remote Spiral MLP training + live local Qt 6 monitor
+```
+
+See [docs/remote.md](remote.md) and [docs/remote_session.md](remote_session.md) for the complete reference.
+
+---
+
+## 30. Audio, Speech DSP, Video & Image Processing (`lib/`)
+
+Three built-in standard libraries in `lib/` give you PyTorch-native vision, audio/speech DSP, and live camera/video pipelines—all operating directly on PyTorch `Tensor`s on CPU, XPU, CUDA, or MPS.
+
+### 30.1 Tensor Image Processing (`lib/image.scm`)
+
+Every function in `lib/image.scm` works uniformly on **2D `[H, W]`**, **3D `[C, H, W]`**, and **4D mini-batch `[N, C, H, W]`** tensors (`float32` in `[0, 1]`), preserves rank and device, and stays differentiable through autograd wherever mathematically defined:
+
+- **I/O & Display**: `img-load` (PNG/JPG/BMP/GIF/WebP), `img-save!`, `img-show` (non-blocking Qt 6 viewer, auto-tiles 4D batches), `img-make-grid`
+- **Color & Tone**: RGB ↔ Gray / HSV / YUV / CIE Lab, `img-brightness`, `img-contrast`, `img-gamma`, `img-equalize`, `img-otsu-threshold`
+- **Differentiable Spatial Warping**: `img-resize`, `img-crop`, `img-pad`, `img-rotate`, `img-affine`, `img-warp-perspective`
+- **Filtering, Edges, Morphology & FFT**: `img-gaussian-blur`, `img-median-blur`, `img-bilateral-filter`, `img-sobel`, `img-canny`, `img-harris-corners`, `img-dilate`/`img-erode`/`img-open`/`img-close`, `img-fft2`/`img-fft-lowpass`, and quality metrics (`img-psnr`, `img-ssim`)
+
+```scheme
+(import "image")
+
+;; Differentiable tensor image pipeline (works on CPU or GPU):
+(define img   (tensor-rand '(3 128 128)))
+(define gray  (img-rgb->gray img))
+(define blur  (img-gaussian-blur gray 1.5))
+(define edges (img-canny blur 0.08 0.20))
+(define rot   (img-rotate img 15.0))
+(println "PSNR vs blurred:" (img-psnr gray blur) "dB  SSIM:" (img-ssim gray blur))
+```
+
+Run the interactive demo: `./litorch examples/vision/image_demo.scm` · Reference: [docs/image.md](image.md)
+
+### 30.2 Audio & Speech DSP (`lib/audio.scm`)
+
+`lib/audio.scm` pairs vectorized PyTorch tensor transforms (`nn-conv1d`, `tensor-unfold`, `fft-rfft`/`irfft`) with compiled native C++17 kernels (`define-native-module`) for sequential recurrences:
+
+- **I/O, Synthesis & Utilities**: dependency-free binary WAV `audio-load` / `audio-save!`, `audio-play`, `audio-resample`, `audio-sine`, `audio-chirp`, `audio-sawtooth`, `audio-pink-noise`, `audio-adsr`
+- **Digital Filters**: native C++ Direct Form II IIR (`audio-lfilter`, zero-phase `audio-filtfilt`), windowed-sinc FIR (`audio-fir-lowpass`/`highpass`/`bandpass`), full RBJ biquad suite (`audio-lowpass`, `audio-highpass`, `audio-bandpass`, `audio-notch`, `audio-peaking-eq`, `audio-freqz`)
+- **Time-Frequency Transforms**: `audio-stft` / `audio-istft`, `audio-mel-spectrogram`, `audio-mfcc`, and a differentiable **Time-Domain Constant-Q Transform** (`audio-cqt-time` / `audio-icqt-time`)
+- **Speech Analysis & Modification**: real/power/complex Cepstrum (`audio-cepstral-envelope`, `audio-cepstral-pitch`), Levinson-Durbin **LPC & formants** (`audio-lpc`, `audio-lpc-formants`, `audio-lpc-synthesize`), **YIN pitch tracking** (`audio-yin-pitch`, `audio-pitch-track`), **TD-PSOLA** (`audio-psola`), and **Phase Vocoder** time-stretching / pitch-shifting (`audio-time-stretch`, `audio-pitch-shift`)
+
+```scheme
+(import "audio")
+
+;; Synthesize a 440 Hz tone, lowpass filter, compute Mel spectrogram & estimate pitch via YIN:
+(define sr  16000)
+(define sig (+ (audio-sine 440.0 0.5 sr 0.6) (audio-sine 1760.0 0.5 sr 0.2)))
+(define lp  (audio-lowpass sig sr 800.0))
+(define mel (audio-mel-spectrogram lp sr 512 128 64))
+(define f0  (car (audio-yin-pitch (lp [1024:2048]) sr)))
+(println "Mel shape:" (mel 'shape) "  Estimated F0:" f0 "Hz")  ; => (64 63), ~440.1 Hz
+```
+
+Reference: [docs/audio.md](audio.md)
+
+### 30.3 Live Camera Capture & FFmpeg Video I/O (`lib/video.scm`)
+
+`lib/video.scm` automatically selects **Linux V4L2** (low-latency DMA `mmap` ring-buffer with a dedicated background thread) or **macOS AVFoundation** for live cameras, and wraps **FFmpeg** (`libavformat`/`libavcodec`/`libswscale`) for video files and RTSP streams—delivering frames directly as PyTorch `Tensor`s (`[H, W, 3]` `uint8` or `[3, H, W]` `float32` on `cpu`/`xpu`/`cuda`/`mps`):
+
+```scheme
+(import "video")
+
+;; Live webcam directly into a GPU tensor for neural-network inference:
+;; (define cam (Camera "/dev/video0"))
+;; (define x   (cam.grab 'layout 'chw 'dtype 'float32 'device (torch-default-device)))
+;; (cam.close!)
+
+;; Decode & encode video files / RTSP streams via FFmpeg:
+;; (define vr    (VideoReader "clip.mp4" 'width 224 'height 224))
+;; (define batch (vr.read-batch 16 'layout 'chw 'dtype 'float32))  ; [16, 3, 224, 224]
+;; (vr.close!)
+```
+
+Build the optional native backend with `bash scripts/setup_ffmpeg.sh && make video`, then run `./litorch examples/vision/video_camera_demo.scm` · Reference: [docs/video.md](video.md)
+
+---
+
+## 31. A Tour of Core Bundled Packages (`packages/`)
+
+In addition to the 8 built-in standard libraries in `lib/` (`nnlib`, `image`, `audio`, `video`, `data`, `openvino`, `profile`, `remote`), LiTorch ships **19 core bundled packages** directly inside `packages/`. Every bundled package is immediately importable via `(import "<name>" as '<alias>)` (a few optional native backends such as `gui`, `os`, `triton`, and `z3` build with `make <target>` or `./lipip install <pkg> --sys-deps`):
+
+| Category | Bundled Packages (`packages/`) | Highlights | Docs |
+| :--- | :--- | :--- | :--- |
+| **Deep Learning (3)** | `jepa`, `diffusion`, `fixedpoint` | Multi-modal 5D `State` JEPA/XP-JEPA/CTP-JEPA; unified EBM Diffusion/Score/Flow Matching/Consistency/DAE; $O(1)$-memory implicit fixed-point RBP/DEQ/monDEQ/OptNet | [jepa.md](jepa.md), [diffusion.md](diffusion.md), [fixedpoint.md](fixedpoint.md) |
+| **Compilers, GPU & Symbolic (6)** | `dl_opt`, `shape_verify`, `ad_compile`, `triton`, `sym`, `z3` | Homoiconic DL graph rewrites/DP MatMul/fusion; Z3 static symbolic tensor shape proofs; source-to-source VJP/JVP → OpenMP C++17; zero-Python AOT Triton GPU kernels (XPU SPIR-V & CUDA CUBIN); symbolic algebra/calculus → fused C++17; Microsoft Z3 SMT solver FFI | [dl_compiler.md](dl_compiler.md), [triton.md](triton.md), [advanced_libraries.md](advanced_libraries.md) |
+| **AI & Translation (4)** | `trace`, `dwim`, `translate`, `py_compat` | Zero-overhead C++ VM execution tracer for Code World Models (CWM); compile-time natural-language `dwim` synthesis; offline bidirectional PyTorch ↔ LiTorch AST translators & runtime shims | [tracing.md](tracing.md), [translators.md](translators.md) |
+| **GUI, Plotting & IDE (3)** | `gui`, `plot`, `ide` | Qt 6 OOP GUI toolkit with live non-blocking REPL multiplexing; Matplotlib-style 2D/3D `plot` (`pyplot` & OOP `Figure`/`Axes`, PNG/SVG); self-hosted Qt 6 LiTorch IDE (`./scripts/litorch-ide`) | [gui.md](gui.md), [plot.md](plot.md), [ide.md](ide.md) |
+| **System & Example (3)** | `os`, `remote_session`, `vecmath` | Native C++17 POSIX & Lisp shell (`Path`, safe `Process`/`sh-pipe`, `ls`/`grep`/`tar`, sockets/HTTP, regex, SHA-256, JSON/CSV/TOML); remote SSH/Slurm Qt 6 cluster monitor; reference package template | [os.md](os.md), [remote_session.md](remote_session.md), [packages.md](packages.md) |
+
+```scheme
+;; Quick taste: symbolic differentiation (`sym`) + POSIX/Lisp shell (`os`):
+(import "sym")
+(sym-simplify (sym-diff '(+ (* 3 (expt x 2)) (sin x)) 'x))   ; => (+ (* 6 x) (cos x))
+
+(import "os" as 'os)
+(os.path-basename (os.pwd))                                 ; current directory name
+```
+
+Try the bundled showcase demos:
+```bash
+./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm  # dl_opt + shape_verify + ad_compile
+./litorch examples/homoiconic-ai/triton_gpu_demo.scm              # AOT Triton GPU kernels (XPU / CUDA)
+./litorch examples/system/os_shell_demo.scm                       # Native POSIX & Lisp shell pipelines
+```
+
+---
+
+## 32. A Tour of Official Sibling Repository Packages (`./lipip`)
+
+To keep the core repository fast and lean, **27 specialized domain packages** live in **4 official GitHub sibling repositories** and install cleanly into `local/` (including packages, runnable examples under `local/examples/`, and docs) with a single `./lipip` command (or `(install-package "<pkg>")` inside the REPL):
+
+```bash
+./lipip list                              # Browse all bundled & sibling packages
+./lipip search <keyword>                  # Search the registry by keyword
+./lipip install <pkg> [--sys-deps]        # Install one package (+ optional OS deps & native build)
+./lipip install gh:ylecun/<repo>          # Install an entire sibling repository bundle
+./lipip examples [pkg]                    # List runnable demos installed under local/examples/
+```
+
+### 32.1 Mathematics, Optimization, Algorithms & Symbolic AI — [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math) (13 Packages)
+
+Install all 13 at once with `./lipip install gh:ylecun/litorch-math` (or individually via `./lipip install <pkg>`):
+
+- **Applied Math & Scientific Computing**: [`nummath`](https://github.com/ylecun/litorch-math/blob/main/packages/nummath/README.md) (ODEs/RK45/BDF/Neural ODEs, quadrature, splines, CARE/DARE, GMRES/Lanczos/rSVD, Kalman/EKF/UKF, Sinkhorn OT, LP/QP/ADMM), [`optim`](https://github.com/ylecun/litorch-math/blob/main/packages/optim/README.md) (Strong-Wolfe, Nonlinear CG, BFGS, L-BFGS, Pearlmutter Newton-CG, Nelder-Mead), [`pde`](https://github.com/ylecun/litorch-math/blob/main/packages/pde/README.md) (Spectral/Multigrid, ADI, MUSCL-TVD Euler, Navier-Stokes, Schrödinger, 2D P1 FEM, PINNs)
+- **Discrete & Zeroth-Order Algorithms**: [`sat`](https://github.com/ylecun/litorch-math/blob/main/packages/sat/README.md) (CDCL SAT, 1-UIP, UNSAT cores, WPM1 MaxSAT, Tseitin/PB compiler), [`combopt`](https://github.com/ylecun/litorch-math/blob/main/packages/combopt/README.md) (Simplex LP, Branch-and-Cut MILP, QUBO/Ising SA & Parallel Tempering, TSP/CVRP, Hungarian, Knuth Algorithm X), [`graph`](https://github.com/ylecun/litorch-math/blob/main/packages/graph/README.md) (NetworkX-style `Graph`/`DiGraph`, shortest paths, MST, max-flow, PageRank, spectral clustering, GNN tensor bridges), [`nevergrad`](https://github.com/ylecun/litorch-math/blob/main/packages/nevergrad/README.md) (15 gradient-free solvers: CMA-ES, DE, PSO, SPSA, GP-BO, NGOpt)
+- **Probabilistic, Symbolic, Vector Search & Theorem Proving**: [`symreg`](https://github.com/ylecun/litorch-math/blob/main/packages/symreg/README.md) (PySR-style GP + autograd, SINDy, EQL), [`prob`](https://github.com/ylecun/litorch-math/blob/main/packages/prob/README.md) (differentiable PPL: 9 distributions, MAP, SVI, HMC), [`gofai`](https://github.com/ylecun/litorch-math/blob/main/packages/gofai/README.md) (Prolog, MYCIN, differentiable soft-logic, AC-3 CSP, STRIPS A\*, Frames), [`lean`](https://github.com/ylecun/litorch-math/blob/main/packages/lean/README.md) & [`proof_world_model`](https://github.com/ylecun/litorch-math/blob/main/packages/proof_world_model/README.md) (persistent Lean 4 tactic server + JEPA proof search), [`faiss`](https://github.com/ylecun/litorch-math/blob/main/packages/faiss/README.md) (native Meta FAISS Flat/IVF/PQ/HNSW + K-Means)
+
+### 32.2 Pretrained Model Zoo & Open-Weights Foundation Models — [`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo) (7 Packages)
+
+Install all 7 at once with `./lipip install gh:ylecun/litorch-modelzoo`:
+
+- [`modelzoo`](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/modelzoo/README.md) — unified `zoo-list`/`zoo-search`/`zoo-load` hub, native C++17 BPE tokenizer, sharded `.safetensors` I/O, and 1D/2D/3D RoPE
+- [`llm`](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/llm/README.md) — native open-weights LLM, Sparse MoE & Hybrid SSM runtime (Qwen3/Qwen3-MoE, Llama 3, Mistral/Ministral 3, Gemma 2/3, Phi-3/4, DeepSeek-V3, GPT-OSS, Meta Muse Glimmer, NVIDIA Nemotron-H/3, Mamba S6)
+- [`vision`](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/vision/README.md) — DINOv2, DINOv3, CLIP, SigLIP/SigLIP-2, SAM/SAM-2, Depth Anything V2, and V-JEPA 2
+- [`vlm`](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/vlm/README.md) — LLaVA, Qwen2/2.5-VL, PaliGemma, InternVL, and Meta Muse Glimmer multimodal VLMs
+- [`speech`](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/speech/README.md) — Whisper ASR, Wav2Vec 2.0 / HuBERT, and EnCodec / DAC neural audio codecs
+- [`genmodels`](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/genmodels/README.md) — AutoencoderKL VAE, DiT, FLUX/SD3 MMDiT, and VideoDiT
+- [`detection`](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/detection/README.md) — DETR, YOLOv8/YOLO11, and Mask2Former
+
+### 32.3 3D Graphics & Parametric / Exact B-Rep CAD — [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad) (3 Packages)
+
+Install all 3 at once with `./lipip install gh:ylecun/litorch-cad --sys-deps`:
+
+- [`gl3d`](https://github.com/ylecun/litorch-cad/blob/main/packages/gl3d/README.md) — hardware-accelerated Qt 6 + OpenGL 3.3 Core 3D `Scene3D` viewer, Blinn-Phong & custom GLSL shaders, live PyTorch tensor heightfields, `.obj` loading, and `->tensor` capture
+- [`opencsg`](https://github.com/ylecun/litorch-cad/blob/main/packages/opencsg/README.md) — OpenCSG 1.8.2 interactive parametric 3D solid modeling (OpenSCAD-style primitives, extrusions, DNF booleans, `CSGViewer`, STL export)
+- [`cgal`](https://github.com/ylecun/litorch-cad/blob/main/packages/cgal/README.md) — CGAL 6.x exact B-Rep solid modeling (`CGALMesh`: exact booleans, 3D convex hull, Minkowski sum, remeshing, exact volume/inertia, AABB-tree SDF/raycast into PyTorch tensors)
+
+### 32.4 Physics Simulation, Robotics, Games, Control & RL — [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim) (4 Packages)
+
+Install all 4 at once with `./lipip install gh:ylecun/litorch-sim`:
+
+- [`mujoco`](https://github.com/ylecun/litorch-sim/blob/main/packages/mujoco/README.md) — native Google DeepMind MuJoCo physics & robotics (`MjModel`, `MjSim`, `MjViewer`) bridged to PyTorch tensors for Jacobians, mass matrices, contacts, LQR linearization, and 3D OpenGL rendering
+- [`raylib`](https://github.com/ylecun/litorch-sim/blob/main/packages/raylib/README.md) — native raylib 5.5 2D/3D game engine with zero-copy RenderTexture ↔ PyTorch Tensor bridges (Lunar Lander, Spacewar, Air Taxi, Truck Backer-Upper)
+- [`control`](https://github.com/ylecun/litorch-sim/blob/main/packages/control/README.md) — trajectory optimization & MPC (`CEMPlanner`, `MPPIPlanner`, differentiable `ShootingMPC`, `ILQRPlanner`)
+- [`rl`](https://github.com/ylecun/litorch-sim/blob/main/packages/rl/README.md) — Gymnasium-style environments, DP/Bandits/Tabular RL, Double/Dueling DQN, REINFORCE, A2C, PPO, DDPG, TD3, SAC, and MCTS
+
+```bash
+# Example: install and run sibling-repo demos directly from local/examples/
+./lipip install gl3d cgal --sys-deps && ./litorch local/examples/cgal/cgal_demo.scm
+./lipip install mujoco               && ./litorch local/examples/mujoco/mujoco_demo.scm
+./lipip install raylib               && ./litorch local/examples/raylib/lunar_lander.scm
+./lipip install pde                  && ./litorch local/examples/pde/pde_gui_demo.scm
+./lipip install llm                  && ./litorch local/examples/llm/llm_generate_demo.scm
+```
+
+See the full searchable catalog with per-package README links in [docs/package_catalog.md](package_catalog.md).
 
 ---
 

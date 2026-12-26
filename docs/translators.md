@@ -299,9 +299,9 @@ python3 scripts/test_translate_roundtrip.py
 
 #### Current Boundaries
 - **PyTorch → LiTorch**: Python generators (`yield`), metaclasses, decorators, and non-PyTorch libraries (`numpy`, `einops`, `PIL`, `transformers`) are outside core scope (use `dwim` or the IDE Translator's LLM mode for those).
-- **LiTorch → PyTorch**: `define-native` / inline C++ (`c-inline`), `ffi-load-extension`, and LiTorch-specific C++ libraries (Qt 6 GUI, Eurorack audio, CGAL, OpenCSG, MuJoCo) do not have direct PyTorch equivalents.
+- **LiTorch → PyTorch**: `define-native` / inline C++ (`c-inline`), `ffi-load-extension`, and LiTorch-specific C++ libraries (Qt 6 GUI, real-time audio/MIDI, CGAL, OpenCSG, MuJoCo) do not have direct PyTorch equivalents.
 
 <!-- doc-nav -->
 ---
 
-← Previous: [CWM Execution Tracing](tracing.md) · [Documentation Index](README.md) · Next: [Meta FAISS](faiss.md) →
+← Previous: [CWM Execution Tracing](tracing.md) · [Documentation Index](README.md) · Next: [LiTorch IDE](ide.md) →

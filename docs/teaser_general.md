@@ -171,38 +171,57 @@ In calculus, that sensitivity is called the **derivative** (or **gradient** when
 2. Compute your result using ordinary LiTorch math.
 3. Call `(loss.backward!)` — LiTorch walks backward through every step you performed and stores the exact gradient in `x.grad`.
 
-### Concrete Example: Finding the Bottom of a Valley
+### Concrete Example: Finding the Bottom of a 2D Valley
 
-Let's minimize $f(x) = (x - 3)^2 + 1$. Its lowest point is clearly $x = 3$, where $f(3) = 1$. Starting from a bad guess $x = 0$, watch autograd guide `x` straight to the answer:
+Let's minimize a tilted 2D elliptical bowl:
+
+$$f(x, y) = (x - 3)^2 + 3(y + 1)^2 + 1.5(x - 3)(y + 1) + 1$$
+
+Its lowest point is clearly at $(x, y) = (3, -1)$, where $f(3, -1) = 1$. Starting from a bad guess $(-1.5, 1.8)$, watch autograd compute both partial derivatives $(\partial f/\partial x, \partial f/\partial y)$ and guide `(x, y)` down the valley to the bottom:
 
 ```scheme
-(define x (tensor 0.0 'requires-grad #t))
-(define step-size 0.25)
+(define x (tensor -1.5 'requires-grad #t))
+(define y (tensor  1.8 'requires-grad #t))
+(define step-size 0.14)
 
-(for (iter 1 12)
-  ;; 1. Compute how far we are from the bottom of the valley
-  (define loss {(x - 3.0)**2 + 1.0})
+(for (iter 0 25)
+  ;; 1. Compute how high we are on the 2D valley surface
+  (define dx (- x 3.0))
+  (define dy (+ y 1.0))
+  (define loss {dx**2 + 3.0 * dy**2 + 1.5 * dx * dy + 1.0})
 
-  ;; 2. Ask LiTorch for the exact slope d(loss)/dx automatically!
+  (when (or (= iter 0) (= iter 1) (= iter 5) (= iter 12) (= iter 24))
+    (println (format "step ~a: (x, y) = (~a, ~a), loss = ~a"
+                     iter
+                     (/ (round (* (x.item) 10000.0)) 10000.0)
+                     (/ (round (* (y.item) 10000.0)) 10000.0)
+                     (/ (round (* (loss.item) 10000.0)) 10000.0))))
+
+  ;; 2. Ask LiTorch for the exact gradient (d(loss)/dx, d(loss)/dy) automatically!
   (loss.backward!)
 
   ;; 3. Take a small step downhill (without recording this update step)
   (no-grad
     (x.sub! (* step-size x.grad))
-    (x.grad.zero!))
-
-  (when (or (= iter 1) (= iter 4) (= iter 12))
-    (println (format "step ~a: x = ~a, loss = ~a" iter (x.item) (loss.item)))))
+    (y.sub! (* step-size y.grad))
+    (x.grad.zero!)
+    (y.grad.zero!)))
 ```
 
 Output:
 ```text
-step 1: x = 1.5, loss = 10.0
-step 4: x = 2.8125, loss = 1.140625
-step 12: x = 2.999267578125, loss = 1.00000214576721
+step 0: (x, y) = (-1.5, 1.8), loss = 25.87
+step 1: (x, y) = (-0.828, 0.393), loss = 13.4763
+step 5: (x, y) = (1.4953, -0.4984), loss = 2.8867
+step 12: (x, y) = (2.711, -0.9037), loss = 1.0696
+step 24: (x, y) = (2.9829, -0.9943), loss = 1.0002
 ```
 
-Now imagine replacing `x` with **millions of weights** inside an image classifier, a language model, a robot controller, or a modular synthesizer—the exact same 3-step idea (`forward` → `backward!` → nudge downhill) trains all of them!
+![2D Valley Loss Landscape and Gradient-Descent Trajectory](assets/teaser-valley-2d.png)
+
+*Generated with LiTorch's built-in `packages/plot` — see the full optimization & plotting script in [examples/core/valley_2d_demo.scm](../examples/core/valley_2d_demo.scm).*
+
+Notice how on the first steps gradient descent drops steeply across the narrow walls of the tilted valley (perpendicular to the level curves) and then curves smoothly along the valley floor straight into `(3, -1)`. Now imagine replacing `(x, y)` with **millions of weights** inside an image classifier, a language model, a robot controller, or an audio synthesizer—the exact same 3-step idea (`forward` → `backward!` → nudge downhill) trains all of them!
 
 ---
 
@@ -225,9 +244,10 @@ As programs grow, LiTorch organizes code with **classes** (with familiar dot-not
 (p.step! 0.1)    ; => 0.50
 ```
 
-Libraries come in two clean tiers:
-- **Standard Library (`lib/`)**: built-in core tools—neural networks (`nnlib`), optimization (`optim`), image/video/audio processing, profiling, and distributed RPC.
-- **Bundled Packages (`packages/`)**: 30 optional domain packages (GUIs, IDE, 3D graphics, CAD, robotics, synthesizers, symbolic AI, Z3, Lean 4) managed with `./lipip` and imported cleanly without name collisions:
+Libraries come in three clean tiers:
+- **Standard Library (`lib/`)**: built-in core tools—neural networks (`nnlib`), image/video/audio processing, C++ data loading, OpenVINO, profiling, and distributed RPC.
+- **Core Bundled Packages (`packages/`)**: 19 core packages included with LiTorch (Qt 6 GUIs, plotting, IDE, [Triton GPU kernels](triton.md), homoiconic DL compiler, JEPA, diffusion, fixed-point dynamics, symbolic algebra, Z3 SMT, PyTorch translators, POSIX/OS shell).
+- **Installable Sibling Suites (`./lipip install <pkg>`)**: 27 domain packages across 4 official sibling repositories (applied math & optimization, CAD, robotics & RL, and pretrained model zoo)—all imported cleanly without name collisions:
 
 ```scheme
 (import "nnlib" as 'nn)
@@ -252,6 +272,18 @@ LiTorch solves this with **two built-in speed tiers**:
 ;; Same algorithm, compiled to native C++17 machine code (~75x faster than Python!):
 (define-native (fib-fast (n int64) -> int64)
   (if (<= n 1) n (+ (fib-fast (- n 1)) (fib-fast (- n 2)))))
+
+;; Or embed raw inline C++17 directly inside the same file (Scheme `n` -> `v_n`, `a` -> `v_a`):
+(define-native (fib-cpp (n int64) -> int64)
+  (let (((a int64) 0))
+    (c-inline "
+      int64_t b = 1;
+      for (int64_t i = 0; i < v_n; ++i) {
+        int64_t tmp = v_a + b;
+        v_a = b;
+        b = tmp;
+      }")
+    a))
 ```
 
 You can even write custom differentiable operations (`define-native-autograd`) or embed raw C++ (`c-inline`) right inside the same `.scm` file.
@@ -264,9 +296,10 @@ Remember how every Lisp expression is just a nested list like `(+ (* 2 x) 1)`? B
 
 - **Custom syntax via macros**: LiTorch's `{a + b * c}` infix math, `[0:2, 1:3]` tensor slicing, and algebraic `match` pattern matching are all implemented cleanly inside the language itself.
 - **Symbolic math & automatic code optimization**: Give LiTorch a math formula and `packages/sym` can differentiate it symbolically, print it as LaTeX, or compile it into a fused C++17 kernel.
+- **Automatic Triton GPU kernel fusion**: Because tensor expressions are plain S-expressions, [`packages/triton`](triton.md) can inspect your expression, derive its exact backward pass, compile it Ahead-of-Time into a cached SPIR-V (Intel Arc XPU) or CUBIN/PTX (NVIDIA CUDA) GPU kernel (`triton-map`, `triton-fuse`, `define-triton-fused`), and launch it directly on PyTorch's GPU stream with **zero Python at runtime**.
 - **Catching shape bugs before running**: `packages/shape_verify` uses the Microsoft Z3 solver to mathematically *prove* that every layer in a neural network matches in dimensions—before allocating a single tensor.
 
-*(Dive deeper with runnable examples of differentiable program synthesis, Z3 verification-in-the-loop, and self-modifying graphs in **[Why Homoiconicity + Autograd? Superpowers Unlocked](homoiconicity_autograd.md)** and the **[Homoiconic DL Compiler Suite](dl_compiler.md)**.)*
+*(Dive deeper with runnable examples in **[Why Homoiconicity + Autograd? Superpowers Unlocked](homoiconicity_autograd.md)**, the **[Homoiconic DL Compiler Suite](dl_compiler.md)**, and **[Zero-Python AOT Triton GPU Kernels](triton.md)**.)*
 
 ---
 
@@ -275,11 +308,14 @@ Remember how every Lisp expression is just a nested list like `(+ (* 2 x) 1)`? B
 LiTorch is built around **live exploration**:
 
 - **Interactive REPL & Self-Hosted IDE**: Run `./litorch` for a terminal REPL with Tab completion and built-in `(help)` / `:p` inspection, or launch the self-hosted graphical IDE with `./scripts/litorch-ide` (with **Standard, Emacs, and Vim** keybindings).
-- **Non-blocking windows**: Opening a 2D plot, a 3D OpenGL scene, a CAD solid, a MuJoCo robot, or an arcade game **never freezes your prompt**—you can modify objects, redefine methods, and tweak parameters live while they run:
+- **Non-blocking windows**: Opening a 2D plot, a live neural network training dashboard, a 3D OpenGL scene, a CAD solid, or a MuJoCo robot **never freezes your prompt**—you can modify objects, redefine methods, and tweak parameters live while they run:
   ```scheme
-  litorch> (load "examples/simulation-games/lunar_lander.scm")
-  litorch> (game.set-autopilot! #t)   ; turn on the autopilot mid-flight!
+  litorch> (load "examples/deep-learning/lenet_mnist_gui.scm")
+  litorch> (dash 'set-lr! 0.0005)      ; change hyperparameters live during training!
   ```
+
+  ![LeNet-5 MNIST Live Training & Hyperparameter Dashboard](assets/teaser-lenet-mnist-gui.png)
+  *`examples/deep-learning/lenet_mnist_gui.scm`: live Train/Test loss & accuracy curves, 10 test predictions, learned Conv1 5×5 filters, an interactive mouse digit drawing pad, and live hyperparameter controls—all staying responsive while you keep typing in the REPL.*
 - **Pause-in-place debugging**: Press **`Ctrl-C`** during any computation (or drop `(break)` in your code) to freeze execution *right where it is*. You get the full LiTorch prompt inside that exact moment—inspect variables (`:locals`), check the call stack (`:bt`), change a value, fix a function, and type `:c` to keep running without losing your work.
 
 ---
@@ -295,12 +331,15 @@ Run any of these from the repository root:
 # Launch the self-hosted graphical IDE (editor + live REPL + inspector)
 ./scripts/litorch-ide
 
-# Interactive demos across domains:
-./litorch examples/simulation-games/lunar_lander.scm              # Arcade game with live REPL autopilot
-./litorch examples/3d-cad/gl3d_demo.scm              # Interactive 3D OpenGL surface
-./litorch examples/3d-cad/cgal_demo.scm              # Interactive 3D CAD solid modeling
-./litorch examples/music-audio/eurorack_studio.scm           # Differentiable modular synthesizer
+# Interactive core demos:
 ./litorch examples/deep-learning/lenet_mnist_gui.scm --run    # Live neural network training dashboard
+./litorch examples/deep-learning/diffusion_gui_demo.scm       # Interactive drawing pad + Diffusion/Flow models
+./litorch examples/gui-plotting/plot_interactive_demo.scm     # Interactive Qt 6 scientific plotting studio
+./litorch examples/vision/image_demo.scm                      # Tensor image processing showcase
+
+# Install optional domain suites via ./lipip (see docs/package_catalog.md):
+./lipip install raylib                                        # then: ./litorch local/examples/raylib/lunar_lander.scm
+./lipip install gl3d cgal --sys-deps                          # then: ./litorch local/examples/cgal/cgal_demo.scm
 ```
 
 ---

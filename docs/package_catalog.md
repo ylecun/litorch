@@ -3,7 +3,7 @@
 This page lists every package registered in [`packages/registry.scm`](../packages/registry.scm) and manageable via **`./lipip`** (or `(install-package "<name>")` inside the LiTorch REPL).
 
 Packages are organized into three tiers:
-1. **[Installable Packages from Official Sibling Repositories](#1-installable-packages-from-official-sibling-repositories-35-packages)** — 35 specialized domain packages across 5 GitHub repositories (`litorch-math`, `litorch-cad`, `litorch-sim`, `litorch-music`, `litorch-modelzoo`), installed cleanly into `local/` via `./lipip install <pkg>`.
+1. **[Installable Packages from Official Sibling Repositories](#1-installable-packages-from-official-sibling-repositories-27-packages)** — 27 specialized domain packages across 4 GitHub repositories (`litorch-math`, `litorch-cad`, `litorch-sim`, `litorch-modelzoo`), installed cleanly into `local/` via `./lipip install <pkg>`.
 2. **[Core Bundled Packages (`packages/`)](#2-core-bundled-packages-packages-19-packages)** — 19 core packages included with LiTorch (immediately importable with `(import "<name>")`, with optional native builds via `./lipip`).
 3. **[Built-in Standard Libraries (`lib/`)](#3-built-in-standard-libraries-lib-8-libraries)** — 8 core standard libraries shipping in `lib/` (some with optional native extensions).
 
@@ -38,7 +38,7 @@ For full details on writing, publishing, and managing packages, see [Module & Pa
 
 ---
 
-## 1. Installable Packages from Official Sibling Repositories (35 Packages)
+## 1. Installable Packages from Official Sibling Repositories (27 Packages)
 
 Click any package name to open its full `README.md`. You can install individual packages (`./lipip install <pkg>`) or an entire repository bundle (`./lipip install gh:ylecun/<repo>`).
 
@@ -89,24 +89,7 @@ Install all 4 packages at once: `./lipip install gh:ylecun/litorch-sim`
 
 ---
 
-### 1.4 Real-Time Music, Synthesizers & Neural Audio — [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music)
-
-Install all 8 packages at once: `./lipip install gh:ylecun/litorch-music --sys-deps`
-
-| Package | Install | Description |
-| :--- | :--- | :--- |
-| [**`music`**](https://github.com/ylecun/litorch-music/blob/main/packages/music/README.md) | `./lipip install music --sys-deps` | Low-latency real-time PipeWire/ALSA (Linux) & CoreAudio/CoreMIDI (macOS) PCM audio streaming (`AudioOut`/`AudioIn`), MIDI I/O (`MidiPort`/`MidiOut`/`MidiIn`), music theory helpers, and real-time `PolySynth` (alias `mus`). *Native: ALSA / CoreAudio (`build/liblitorch_music.so`).* |
-| [**`midi_tracker`**](https://github.com/ylecun/litorch-music/blob/main/packages/midi_tracker/README.md) | `./lipip install midi_tracker` | Full MIDI Tracker library and app (alias `trk`): pattern editor, sub-tick FX sequencer, Standard MIDI File (`.mid`) import/export, and multi-timbral synthesizer playback. *Optional: `music`, `gui`.* |
-| [**`analog_synth`**](https://github.com/ylecun/litorch-music/blob/main/packages/analog_synth/README.md) | `./lipip install analog_synth` | Polyphonic Minimoog / EMS VCS3-inspired analog synthesizer (alias `synth`) with ladder filter, ADSR envelopes, LFOs, 5×5 pin modulation matrix, spring reverb, MIDI control, and real-time audio output. *Deps: `music`.* |
-| [**`modular`**](https://github.com/ylecun/litorch-music/blob/main/packages/modular/README.md) | `./lipip install modular` | Composable, end-to-end differentiable Eurorack modular synthesizer (`Rack` patchbay & 24+ audio/CV modules, alias `mod`) powered by custom C++17 `define-native-autograd` BPTT kernels for gradient-based sound matching. |
-| [**`eurorack_gui`**](https://github.com/ylecun/litorch-music/blob/main/packages/eurorack_gui/README.md) | `./lipip install eurorack_gui` | Interactive Eurorack Studio Qt 6 GUI (alias `euro`) featuring a live module rack, VCS3/MatrixBrute bipolar pin-matrix patchbay, CRT oscilloscope, and real-time autograd sound matching. *Deps: `modular`, `gui`.* |
-| [**`neural_synth`**](https://github.com/ylecun/litorch-music/blob/main/packages/neural_synth/README.md) | `./lipip install neural_synth` | Differentiable causal À Trous ConvNet neural audio synthesizer (`NeuralSynth`, `TimbreBank`, `NeuralSynthStreamer`, alias `nsynth`) supporting DDSP pitch/phase/timbre/onset features and MIDI-driven synthesis. |
-| [**`jazz_composer`**](https://github.com/ylecun/litorch-music/blob/main/packages/jazz_composer/README.md) | `./lipip install jazz_composer` | Bebop & Hardbop 3-track piano-roll jazz composer (`JazzPianoRollPredictor`, alias `jazz`) conditioned on chord chroma & metrical features, plus Demucs/MIDI dataset extraction and `neural_synth` rendering. |
-| [**`jazz_chords`**](https://github.com/ylecun/litorch-music/blob/main/packages/jazz_chords/README.md) | `./lipip install jazz_chords` | Jazz chord progression modeling, voicings, accompaniment, and corpus Transformer (`JazzChordsDataset`, `JazzChordPredictor`, alias `jchords`) over 2,614 standards with $O(1)$ 12-key transposition. |
-
----
-
-### 1.5 Pretrained Model Zoo & Open-Weights Foundation Models — [`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo)
+### 1.4 Pretrained Model Zoo & Open-Weights Foundation Models — [`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo)
 
 Install all 7 packages at once: `./lipip install gh:ylecun/litorch-modelzoo`
 

@@ -314,10 +314,12 @@ Supported presets (`(hf-list-pretrained)`): `'resnet18`, `'resnet34`, `'resnet50
 
 ---
 
-## 9. Related Deep Learning Packages (`packages/jepa`, `packages/llm`)
+## 9. Related Deep Learning Packages (`packages/jepa`, `packages/diffusion`, `packages/fixedpoint`, `litorch-modelzoo`)
 
 - **JEPA, XP-JEPA, CTP-JEPA & Hierarchical JEPA (`packages/jepa`)**: The full JEPA hierarchy (`State`, `JEPAbase`, `RolloutJEPA`, `XPJEPA`/`SiameseJEPA`/`EMAJEPA`, `CTPJEPA`, `ActionConditionedJEPA`, `HierarchicalJEPA`, SVReg, Slow-SVReg & `GatedResidualStatePredictor`) lives in `packages/jepa` (`(import "jepa" as 'jepa)`). See **[docs/jepa.md](jepa.md)**.
-- **Open-Weights LLM Runtime (`packages/llm`)**: Native Qwen3, Llama 3, and Mistral/Ministral 3 inference with RoPE, GQA, KV-cache, and C++17 BPE tokenizer lives in `packages/llm` (`(import "llm" as 'llm)`). See **[docs/llm.md](llm.md)**.
+- **Diffusion, Score-Based & Flow Matching (`packages/diffusion`)**: Unified EBM-based denoising, DDPM/DDIM, EDM, Flow Matching, and Consistency models (`(import "diffusion")`). See **[docs/diffusion.md](diffusion.md)**.
+- **Implicit Fixed-Point Dynamics (`packages/fixedpoint`)**: $O(1)$-memory Recurrent Backpropagation (Almeida–Pineda–LeCun), DEQs, monDEQ, and Amos OptNet layers (`(import "fixedpoint")`). See **[docs/fixedpoint.md](fixedpoint.md)**.
+- **Pretrained Model Zoo & Open-Weights LLMs ([`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo))**: Native Hugging Face LLMs/MoE/SSMs ([`packages/llm`](https://github.com/ylecun/litorch-modelzoo/blob/main/packages/llm/README.md)), Vision backbones, VLMs, Speech, Generative Models, and Detection install via `./lipip install gh:ylecun/litorch-modelzoo` (or `./lipip install llm`).
 
 ---
 

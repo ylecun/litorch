@@ -162,14 +162,15 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
    ./litorch examples/gui-plotting/gui_tensor_demo.scm
    ```
 
-3. **Lunar Lander Arcade Game** ([examples/simulation-games/lunar_lander.scm](../examples/simulation-games/lunar_lander.scm)):
+3. **Lunar Lander Arcade Game** ([`lunar_lander.scm`](https://github.com/ylecun/litorch-sim/blob/main/examples/simulation-games/lunar_lander.scm) in `litorch-sim`, install via `./lipip install raylib`):
    Complete OOP game (`Particle`, `Terrain`, `Lander`, `LunarLanderGame`) with 60 FPS flight physics, procedural lunar terrain & blinking `LZ-1` pad, exhaust/crash particle system, keyboard controls (`Up`/`W`/`Space`, `Left`/`A`, `Right`/`D`, `R`, `P`, `G`), and an optional PD Autopilot.
    ```bash
-   ./litorch examples/simulation-games/lunar_lander.scm --run
+   ./lipip install raylib
+   ./litorch local/examples/raylib/lunar_lander.scm --run
    ```
    Or launch live from the REPL and tweak gravity or autopilot interactively:
    ```scheme
-   litorch> (load "examples/simulation-games/lunar_lander.scm")
+   litorch> (load "local/examples/raylib/lunar_lander.scm")
    litorch> (game 'set-gravity! 18.0)
    litorch> (game 'set-autopilot! #t)
    ```
@@ -190,4 +191,4 @@ Colors accept CSS hex strings (`"#38e898"`), color names (`"cyan"` / `'cyan`), R
 <!-- doc-nav -->
 ---
 
-← Previous: [LiTorch IDE](ide.md) · [Documentation Index](README.md) · Next: [3D Graphics (OpenGL 3.3)](gl3d.md) →
+← Previous: [LiTorch IDE](ide.md) · [Documentation Index](README.md) · Next: [Matplotlib-Style Plotting](plot.md) →

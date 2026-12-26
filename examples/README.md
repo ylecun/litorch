@@ -6,16 +6,16 @@ The `examples/` directory mirrors the sections on the [main documentation front 
 
 - [`core/`](core/) — Core language, native C++17 compiler benchmarks, and C/C++ FFI
 - [`deep-learning/`](deep-learning/) — `lib/nnlib` neural nets, Vision, EBMs, Diffusion/Flow Matching, Implicit Fixed-Point Dynamics (RBP/DEQ/OptNet), and JEPA world models
-- [`homoiconic-ai/`](homoiconic-ai/) — Homoiconic DL compiler (`dl_opt`/`shape_verify`/`ad_compile`) and CWM VM tracing
+- [`homoiconic-ai/`](homoiconic-ai/) — Homoiconic DL compiler (`dl_opt`/`shape_verify`/`ad_compile`), AOT Triton GPU kernels (`triton`), and CWM VM tracing (`trace`)
 - [`gui-plotting/`](gui-plotting/) — Qt 6 OOP GUI widgets (`packages/gui`) and Matplotlib-style scientific plotting (`packages/plot`)
 - [`vision/`](vision/) — Tensor image processing (`lib/image.scm`) and live camera/FFmpeg video (`lib/video.scm`)
 - [`system/`](system/) — POSIX/Lisp shell (`packages/os`), binary Tensor RPC (`lib/remote.scm`), and `remote_session`
 
 Domain examples live in their respective sibling repositories (install packages via `./lipip install <pkg>`):
-- [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math/tree/main/examples) — Applied math (`nummath`), PDEs, symbolic regression, Nevergrad, graphs, SAT/MaxSAT, combinatorial optimization, FAISS, GOFAI, Lean 4 Proof World Models, and LLMs
+- [`ylecun/litorch-math`](https://github.com/ylecun/litorch-math/tree/main/examples) — Applied math (`nummath`), numerical optimization (`optim`), PDEs, probabilistic programming (`prob`), symbolic regression, Nevergrad, graphs, SAT/MaxSAT, combinatorial optimization, FAISS, GOFAI, and Lean 4 Proof World Models
+- [`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo/tree/main/examples) — Open-weights LLMs/MoE/SSMs, vision backbones (DINOv2/v3, CLIP/SigLIP, SAM, V-JEPA 2), VLMs, speech, generative diffusion/DiT, and detection/segmentation
 - [`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad/tree/main/examples) — OpenGL 3.3 Core 3D (`gl3d`), OpenCSG parametric CAD, and CGAL exact B-Rep solid modeling
 - [`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim/tree/main/examples) — MuJoCo robotics, neural control, Reinforcement Learning, raylib 5.5, and sprite-based arcade games (with `examples/assets/`)
-- [`ylecun/litorch-music`](https://github.com/ylecun/litorch-music/tree/main/examples) — Real-time MIDI/tracker, vintage analog & physical modeling synths, differentiable Eurorack, and neural jazz
 
 ---
 
@@ -24,6 +24,7 @@ Domain examples live in their respective sibling repositories (install packages 
 | File | Description | Command |
 | :--- | :--- | :--- |
 | [`teaser.scm`](core/teaser.scm) | Live 5-second feature showcase (Tensors, `[slice]`, `{infix}`, `define-native`, `define-native-autograd`, MLP, L-BFGS, FAISS, HF) | `./litorch examples/core/teaser.scm` |
+| [`valley_2d_demo.scm`](core/valley_2d_demo.scm) | 2D valley autograd gradient descent + 2-panel contour/trajectory & loss plot (`packages/plot`) | `./litorch examples/core/valley_2d_demo.scm` |
 | [`bench_fib.scm`](core/bench_fib.scm) | LiTorch VM vs `define-native` C++ compiler benchmark (compare with [`bench_fib.py`](core/bench_fib.py)) | `./litorch examples/core/bench_fib.scm` |
 | [`ffi_demo.scm`](core/ffi_demo.scm) | C FFI (`libm`, `libc` `qsort` callback) + C++ Tensor extension ([`cpp_ext_sample.cpp`](core/cpp_ext_sample.cpp)) | `./litorch examples/core/ffi_demo.scm` |
 
@@ -88,7 +89,7 @@ Domain examples live in their respective sibling repositories (install packages 
 
 Additional domain examples live in the official sibling repositories (install their packages with `./lipip install <pkg>`):
 
-- **[`ylecun/litorch-math/examples`](https://github.com/ylecun/litorch-math/tree/main/examples)** — `nummath_demo.scm`, `optim_demo.scm`, `optim_gui_demo.scm`, `pde_demo.scm`, `pde_gui_demo.scm`, `symreg_demo.scm`, `nevergrad_demo.scm`, `graph_demo.scm`, `sat_demo.scm`, `combopt_demo.scm`, `faiss_demo.scm`, `gofai_demo.scm`, `proof_world_model_demo.scm`, `llm_generate_demo.scm`, `llm_chatbot_demo.scm`
+- **[`ylecun/litorch-math/examples`](https://github.com/ylecun/litorch-math/tree/main/examples)** — `nummath_demo.scm`, `optim_demo.scm`, `optim_gui_demo.scm`, `pde_demo.scm`, `pde_gui_demo.scm`, `prob_demo.scm`, `symreg_demo.scm`, `nevergrad_demo.scm`, `graph_demo.scm`, `sat_demo.scm`, `combopt_demo.scm`, `faiss_demo.scm`, `gofai_demo.scm`, `proof_world_model_demo.scm`
+- **[`ylecun/litorch-modelzoo/examples`](https://github.com/ylecun/litorch-modelzoo/tree/main/examples)** — `modelzoo_tour.scm`, `llm_zoo_demo.scm`, `llm_generate_demo.scm`, `llm_chatbot_demo.scm`, `vision_zoo_demo.scm`, `vlm_zoo_demo.scm`, `speech_zoo_demo.scm`, `genmodels_zoo_demo.scm`, `detection_zoo_demo.scm`
 - **[`ylecun/litorch-cad/examples`](https://github.com/ylecun/litorch-cad/tree/main/examples)** — `gl3d_demo.scm`, `opencsg_demo.scm`, `cgal_demo.scm`
 - **[`ylecun/litorch-sim/examples`](https://github.com/ylecun/litorch-sim/tree/main/examples)** — `mujoco_demo.scm`, `truck_backer_upper.scm`, `raylib_demo.scm`, `rl_demo.scm`, `rl_gui_demo.scm`, `lunar_lander.scm`, `air_taxi.scm`, `spacewar.scm`
-- **[`ylecun/litorch-music/examples`](https://github.com/ylecun/litorch-music/tree/main/examples)** — `audio_demo.scm`, `music_synth_demo.scm`, `midi_tracker_app.scm`, `poly_analog_synth.scm`, `minimoog_model_d.scm`, `vcs3_synthi_aks.scm`, `physical_instruments.scm`, `modular_demo.scm`, `modular_matrix_gui.scm`, `eurorack_studio.scm`, `neural_synth_demo.scm`, `jazz_composer_demo.scm`, `jazz_chords_demo.scm`

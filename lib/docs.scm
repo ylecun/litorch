@@ -54,7 +54,7 @@
   Try: (import \"gui\") then (help Window), (help Canvas), or (help Sprite)")
 
 (set-doc! 'gl3d
-  "LiTorch 3D Graphics Library (packages/gl3d + build/liblitorch_gl3d.so):
+  "LiTorch 3D Graphics Library (`litorch-cad`, install via `./lipip install gl3d`):
   Load via `(import \"gl3d\")`. Hardware-accelerated Qt 6 QOpenGLWidget + OpenGL 3.3 Core.
   Viewport Class:  Scene3D (inherits Widget; mouse Orbit/Pan/Zoom, Blinn-Phong & custom GLSL,
                    add-mesh!, add-surface!, add-points!, add-lines!, add-grid!, add-axes!,
@@ -62,16 +62,18 @@
                    set-uniform!, set-wireframe!, ->tensor, save!)
   Meshes & .obj:   mesh-cube, mesh-plane, mesh-sphere, mesh-cylinder, mesh-torus,
                    mesh-surface, mesh-load-obj, mesh-grid, mesh-axes, gl3d-colormap
-  Transforms:      mat4-identity, mat4-translate, mat4-scale, mat4-rotate-x/y/z, mat4-mul")
+  Transforms:      mat4-identity, mat4-translate, mat4-scale, mat4-rotate-x/y/z, mat4-mul
+  See https://github.com/ylecun/litorch-cad/blob/main/packages/gl3d/README.md")
 
 (set-doc! 'mujoco
-  "LiTorch MuJoCo Physics & Robotics Interface (packages/mujoco + build/liblitorch_mujoco.so):
-  Load via `(import \"mujoco\")`. Install SDK via `./scripts/setup_mujoco.sh`.
+  "LiTorch MuJoCo Physics & Robotics Interface (`litorch-sim`, install via `./lipip install mujoco`):
+  Load via `(import \"mujoco\")`.
   Classes:         MjModel (MJCF/URDF/.mjb/inline XML loading, info, names, ctrl-range, geoms),
                    MjSim (reset!, step!, forward!, inverse!, qpos/qvel/ctrl/sensordata tensors,
                           xpos/xmat/site-pos/body-pos, jac-body, jac-site, mass-matrix,
                           qfrc-bias, contacts, transition-fd for LQR, get-state/set-state!),
-                   MjViewer (Qt 6 + OpenGL 3.3 Core 3D renderer: sync!, set-orbit!, ->tensor, save!)")
+                   MjViewer (Qt 6 + OpenGL 3.3 Core 3D renderer: sync!, set-orbit!, ->tensor, save!)
+  See https://github.com/ylecun/litorch-sim/blob/main/packages/mujoco/README.md")
 
 (set-doc! 'image
   "LiTorch Tensor Image Processing Library (lib/image.scm):
@@ -97,26 +99,6 @@
   Pitch & PSOLA:   audio-yin-pitch, audio-pitch-track, audio-pitch-marks, audio-psola, audio-phase-vocoder, audio-time-stretch, audio-pitch-shift
   Effects:         audio-delay, audio-reverb, audio-compressor")
 
-(set-doc! 'music
-  "LiTorch Real-Time Music Systems Interface (packages/music):
-  Load via `(import \"music\")`. Auto-selects PipeWire/ALSA (Linux) or CoreAudio/CoreMIDI (macOS).
-  Discovery:       music-audio-devices, music-midi-ports, music-print-devices, music-find-midi-port
-  Audio Streams:   AudioOut (sync or async ring-buffer), AudioIn (capture to PyTorch Tensor)
-  MIDI Ports:      MidiPort, MidiOut, MidiIn (note-on!/off!, cc!, pitch-bend!, sysex!, poll, read, connect-to!/from!)
-  Theory & Synth:  midi->hz, hz->midi, note->midi, midi->note, music-scale, music-chord, PolySynth")
-
-(set-doc! 'modular
-  "LiTorch Differentiable Eurorack Modular Synthesizer (packages/modular):
-  Load via `(import \"modular\")`. End-to-end differentiable via PyTorch Autograd & C++17 BPTT kernels.
-  Patchbay:        Rack (add!, patch!, unpatch!, parameters, zero-grad!, reset!, render, render-out, print-patch, play!)
-  Sources:         VCO, SuperSaw, NoiseGen, KarplusStrong
-  Mod/Shapers:     RingMod, VCA, Mixer, Wavefolder, Crossfader
-  Filters (BPTT):  SVF (lp/bp/hp/notch), LadderFilter (24dB Moog), OnePoleFilter, CombFilter
-  Envelopes/LFO:   LFO, ADSR, SlewLimiter
-  CV Processors:   Quantizer (STE), SampleAndHold (BPTT), Attenuverter, Clock, StepSequencer, MidiToCV
-  Effects:         DelayFX, ChorusFX, OverdriveFX, ReverbFX
-  Utilities:       midi->voct, voct->hz, hz->voct, eurorack-param, multi-scale-stft-loss")
-
 (set-doc! 'jepa
   "LiTorch Principled JEPA, XP-JEPA, CTP-JEPA & Hierarchical JEPA Library (`packages/jepa`):
   Import via `(import \"jepa\" as 'jepa)`.
@@ -139,7 +121,7 @@
                    trajectory-jaggedness, participation-ratio, effective-rank, evaluate-world-model")
 
 (set-doc! 'sat
-  "LiTorch Industrial-Style CDCL SAT, MaxSAT & Constraint Encoding Suite (`packages/sat`):
+  "LiTorch Industrial-Style CDCL SAT, MaxSAT & Constraint Encoding Suite (`litorch-math`, install via `./lipip install sat`):
   Import via `(import \"sat\" as 'sat)`.
   Core CDCL:       CDCLSolver (2-watched literals, 1-UIP learning, minimization, VSIDS heap,
                    phase saving, Luby restarts, push!/pop!, assumptions, unsat-core, all-models),
@@ -150,10 +132,11 @@
   MaxSAT & SLS:    maxsat-solve (Core-Guided WPM1/Fu-Malik), MaxSATModel, walksat, probsat,
                    tensor-maxsat-search (PyTorch parallel batched MaxSAT)
   Encodings:       solve-n-queens, solve-sudoku, solve-graph-coloring, solve-latin-square,
-                   pigeonhole-cnf, random-ksat-cnf")
+                   pigeonhole-cnf, random-ksat-cnf
+  See https://github.com/ylecun/litorch-math/blob/main/packages/sat/README.md")
 
 (set-doc! 'combopt
-  "LiTorch Combinatorial Optimization Suite (`packages/combopt`):
+  "LiTorch Combinatorial Optimization Suite (`litorch-math`, install via `./lipip install combopt`):
   Import via `(import \"combopt\" as 'co)`.
   LP & MILP:       lp-solve (Two-Phase Simplex + Bland), milp-solve (Branch-and-Bound + Gomory cuts),
                    MILPModel (OOP DSL with continuous/integer/binary variables)
@@ -167,7 +150,8 @@
   Graph & Sched:   max-cut, min-vertex-cover, max-independent-set, max-clique, min-graph-coloring,
                    makespan-schedule (LPT/SA/MILP), job-shop-solve (SA & exact SAT)
   Metaheuristics:  simulated-annealing, tabu-search, genetic-algorithm (binary/permutation/custom),
-                   large-neighborhood-search, multi-start-local-search, combopt-seed!")
+                   large-neighborhood-search, multi-start-local-search, combopt-seed!
+  See https://github.com/ylecun/litorch-math/blob/main/packages/combopt/README.md")
 
 (set-doc! 'gc
   "LiTorch Reference-Counted Garbage Collector:
@@ -601,25 +585,25 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
 (set-doc! 'nn-avg-pool3d "(nn-avg-pool3d input kernel [stride] [padding]) — 3D average pooling.")
 (set-doc! 'nn-group-norm "(nn-group-norm input num-groups [weight] [bias] [eps]) — Group normalization.")
 (set-doc! 'faiss
-  "LiTorch Meta FAISS Vector Similarity Search & Clustering Library (packages/faiss):
-  Load via `(import \"faiss\")` (build with `./scripts/setup_faiss.sh` or `make faiss`).
+  "LiTorch Meta FAISS Vector Similarity Search & Clustering Library (`litorch-math`, install via `./lipip install faiss`):
+  Load via `(import \"faiss\")`.
   Indexes:     FaissIndex (universal index_factory + 'load/'save!), FaissFlatL2, FaissFlatIP,
                FaissFlatCosine, FaissIVFFlat, FaissIVFPQ, FaissHNSW, FaissIDMap
   Clustering:  FaissKMeans, faiss-kmeans
   Utilities:   faiss-knn, faiss-pairwise-distances, faiss-normalize-l2!, faiss-recall@k,
                faiss-version, faiss-num-threads, faiss-set-num-threads!
-  Try: (import \"faiss\") then (help FaissIndex), (help FaissHNSW), or (help FaissKMeans)")
+  See https://github.com/ylecun/litorch-math/blob/main/packages/faiss/README.md")
 
 (set-doc! 'optim
-  "LiTorch Numerical Optimization Submodule (packages/nummath/optim.scm):
-  Load via `(import \"nummath.optim\")` or `(import \"nummath\")`.
+  "LiTorch Numerical Optimization Package (`litorch-math`, install via `./lipip install optim`):
+  Load via `(import \"optim\")`.
   Unified Driver:   minimize (supports autograd or explicit 'grad)
   Linear Solver:    linear-cg (dense SPD matrix or matrix-free matvec closure)
   Line Searches:    line-search-strong-wolfe (bracket + cubic zoom), line-search-armijo
   Conjugate Grad:   PolakRibiereCG, FletcherReevesCG, HestenesStiefelCG, DaiYuanCG, HagerZhangCG, NonlinearCG
   Quasi-Newton:     BFGS, LBFGS (Two-Loop Recursion), NewtonCG (Pearlmutter HVP)
   First-Order/DFO:  GradientDescent, BarzilaiBorwein, NelderMead
-  Try: (import \"nummath.optim\") then (help minimize), (help LBFGS), (help BFGS), or (help PolakRibiereCG)")
+  See https://github.com/ylecun/litorch-math/blob/main/packages/optim/README.md")
 
 (set-doc! 'nnlib
   "LiTorch Standard Deep Learning Module Library (lib/nnlib/):
@@ -732,8 +716,8 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   "(remote-recv! conn) — Receive and decode the next RPC reply (re-throws remote errors locally).")
 
 (set-doc! 'opencsg
-  "OpenCSG Programmatic 3D Solid Modeling (packages/opencsg, backed by OpenCSG 1.8.2 + Qt 6):
-  Load via `(import \"opencsg\")` (requires `bash scripts/setup_opencsg.sh && make opencsg`).
+  "OpenCSG Programmatic 3D Solid Modeling (`litorch-cad`, install via `./lipip install opencsg`):
+  Load via `(import \"opencsg\")`.
   Primitives: csg-cube, csg-sphere, csg-cylinder, csg-cone, csg-prism, csg-torus,
               csg-polyhedron, csg-extrude-linear, csg-extrude-rotate.
   Booleans:   csg-union (csg+), csg-difference (csg-), csg-intersection (csg&),
@@ -742,11 +726,11 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
               csg-color, csg-polar-array, csg-linear-array.
   Viewer/IO:  CSGViewer (Widget subclass with Orbit/Pan/Zoom, `set-solid!`, `set-algorithm!`,
               `raycast`, `->tensor`, `save!`, `export-stl!`), `csg-show`, `opencsg-version`.
-  See docs/opencsg.md and examples/3d-cad/opencsg_demo.scm.")
+  See https://github.com/ylecun/litorch-cad/blob/main/packages/opencsg/README.md")
 
 (set-doc! 'cgal
-  "CGAL 6.x Exact Computational Geometry & B-Rep Solid Modeling (packages/cgal):
-  Load via `(import \"cgal\")` (requires `bash scripts/setup_cgal.sh && make cgal`).
+  "CGAL 6.x Exact Computational Geometry & B-Rep Solid Modeling (`litorch-cad`, install via `./lipip install cgal`):
+  Load via `(import \"cgal\")`.
   Class:      CGALMesh (exact Surface_mesh with `union`, `difference`, `intersection`, `clip`,
               `hull`, `minkowski`, `remesh`, `simplify`, `smooth`, `subdivide`, `fill-holes`,
               `split-components`, `stats`, `volume`, `area`, `centroid`, `inertia`,
@@ -754,9 +738,9 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Primitives: cgal-cube, cgal-sphere, cgal-cylinder, cgal-cone, cgal-prism, cgal-torus,
               cgal-extrude-linear, cgal-extrude-rotate, cgal-load.
   Operators:  cgal+ / cgal- / cgal&, cgal-hull, cgal-minkowski, cgal-poly2d-offset,
-              cgal-polar-array, cgal-linear-array, csg->cgal (bridge from packages/opencsg),
+              cgal-polar-array, cgal-linear-array, csg->cgal (bridge from `opencsg`),
               cgal-show, cgal-version.
-  See docs/cgal.md and examples/3d-cad/cgal_demo.scm.")
+  See https://github.com/ylecun/litorch-cad/blob/main/packages/cgal/README.md")
 
 (set-doc! 'video
   "Live Camera (Linux V4L2 / macOS AVFoundation) & FFmpeg Video I/O (lib/video.scm):
@@ -871,26 +855,26 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   See docs/advanced_libraries.md.")
 
 (set-doc! 'gofai
-  "GOFAI Symbolic & Neuro-Symbolic Inference Engine (packages/gofai):
+  "GOFAI Symbolic & Neuro-Symbolic Inference Engine (`litorch-math`, install via `./lipip install gofai`):
   Load via `(import \"gofai\")`.
   6 engines: Robinson unification, Prolog backward chaining with proof trees, MYCIN
   forward chaining with certainty factors, differentiable PyTorch soft-logic, AC-3/MRV
   CSP solver, STRIPS A* planner, and Minsky Frames.
-  See docs/gofai.md and examples/algorithms/gofai_demo.scm.")
+  See https://github.com/ylecun/litorch-math/blob/main/packages/gofai/README.md")
 
 (set-doc! 'lean
-  "Lean 4 Persistent Tactic Server Bridge (packages/lean):
-  Load via `(import \"lean\")` (setup via `bash scripts/setup_lean.sh`).
+  "Lean 4 Persistent Tactic Server Bridge (`litorch-math`, install via `./lipip install lean`):
+  Load via `(import \"lean\")`.
   Communicates over a sub-millisecond POSIX pipe with `build/lean_tactic_server` for O(1)
   branching immutable `ProofState` snapshots and full Lean 4 kernel checking.
-  See docs/lean.md.")
+  See https://github.com/ylecun/litorch-math/blob/main/packages/lean/README.md")
 
 (set-doc! 'proof_world_model
-  "JEPA Action-Conditioned Proof World Model & Lean 4 Proof Search (packages/proof_world_model):
+  "JEPA Action-Conditioned Proof World Model & Lean 4 Proof Search (`litorch-math`, install via `./lipip install proof_world_model`):
   Load via `(import \"proof_world_model\")`.
   Records kernel-verified CWM JSONL proof traces, trains an EMA/VICReg JEPA `ProofWorldModel`,
   and runs Best-First tactic search over Lean 4 goals.
-  See docs/lean.md and examples/homoiconic-ai/proof_world_model_demo.scm.")
+  See https://github.com/ylecun/litorch-math/blob/main/packages/proof_world_model/README.md")
 
 (set-doc! 'trace
   "C++ VM Execution Tracer for Code World Models (packages/trace):
@@ -936,19 +920,25 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   See docs/fixedpoint.md, examples/deep-learning/fixedpoint_demo.scm & fixedpoint_gui_demo.scm.")
 
 (set-doc! 'llm
-  "Native Hugging Face Open-Weights LLM Runtime (packages/llm):
+  "Native Hugging Face Open-Weights LLM Runtime (`litorch-modelzoo`, install via `./lipip install llm`):
   Load via `(import \"llm\")`.
   Runs Qwen3, Qwen2.5, Llama 3, Mistral, Ministral 3, and SmolLM2 natively in LiTorch
   with RoPE, GQA, QK-RMSNorm, SwiGLU, incremental KV-cache, sharded .safetensors loader/saver,
   and a zero-dependency C++17 Hugging Face `tokenizer.json` BPE tokenizer.
   Key APIs: llm-load, llm-load-local, llm-save-checkpoint, CausalLM, BPETokenizer, llm-format-chat.
-  See docs/llm.md and examples/deep-learning/llm_generate_demo.scm.")
+  See https://github.com/ylecun/litorch-modelzoo/blob/main/packages/llm/README.md")
 
 (set-doc! 'translate
   "100% Local Offline Bidirectional PyTorch <-> LiTorch AST Translators (packages/translate):
   Load via `(import \"translate\")`.
   Functions: torch->litorch, litorch->torch, eval-pytorch, translate-file.
   CLI tools: scripts/torch2litorch.py, scripts/fx2litorch.py, scripts/litorch2torch.
+  See docs/translators.md.")
+
+(set-doc! 'py_compat
+  "PyTorch -> LiTorch Translation Runtime Compatibility Helpers (packages/py_compat):
+  Load via `(import \"py_compat\")`.
+  Provides lightweight runtime shims used by code emitted from `torch->litorch` / `scripts/torch2litorch.py`.
   See docs/translators.md.")
 
 (set-doc! 'ide
@@ -958,46 +948,37 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   integrated REPL, Object Inspector, Preferences, and PyTorch/NL Translator window.
   See docs/ide.md.")
 
+(set-doc! 'plot
+  "Matplotlib-Style 2D/3D Plotting Package (packages/plot):
+  Load via `(import \"plot\" as 'plt)`.
+  Supports stateful `pyplot` API (`plt.figure`, `plt.subplots`, `plt.plot`, `plt.scatter`,
+  `plt.bar`, `plt.hist`, `plt.imshow`, `plt.contour`, `plt.contourf`, `plt.quiver`, `plt.plot-surface`,
+  `plt.legend`, `plt.savefig`, `plt.show`) and OOP `Figure` / `Axes` classes with interactive
+  Qt 6 viewer and PNG / pure-vector SVG export.
+  See docs/plot.md and examples/gui-ide/plot_demo.scm.")
+
+(set-doc! 'remote_session
+  "Remote Interactive GPU/HPC Sessions with Local Qt 6 Monitoring (packages/remote_session):
+  Load via `(import \"remote_session\" as 'rs)`.
+  Launch and steer remote LiTorch training or simulation jobs over SSH, Slurm, TCP, or local
+  subprocesses while streaming live metrics, binary PyTorch Tensors/frames, and interactive
+  parameter sliders to a non-blocking local Qt 6 dashboard (`RemoteSession`, `rs.connect`,
+  `rs.monitor`, `rs.set-param!`, `rs.pull`, `rs.repl`).
+  See docs/remote_session.md and examples/system/remote_session_demo.scm.")
+
+(set-doc! 'vecmath
+  "Example Installable LiTorch Package (packages/vecmath):
+  Load via `(import \"vecmath\" as 'vm)`.
+  Minimal reference package demonstrating `package.scm` manifests, namespaced imports,
+  and clean unprefixed 2D/3D vector helpers (`vec2`, `vec3`, `dot`, `cross`, `norm`, `normalize`).
+  See docs/packages.md and packages/vecmath/README.md.")
+
 (set-doc! 'raylib
-  "raylib 5.5 Game Engine & PyTorch Tensor Bridge (packages/raylib):
-  Load via `(import \"raylib\")` (build via `bash scripts/setup_raylib.sh && make raylib`).
+  "raylib 5.5 Game Engine & PyTorch Tensor Bridge (`litorch-sim`, install via `./lipip install raylib`):
+  Load via `(import \"raylib\")`.
   Hardware 2D/3D rendering, custom GLSL shaders, procedural meshes/heightfields, audio, input,
   and zero-copy RenderTexture <-> PyTorch Tensor bridges.
-  See docs/raylib.md and examples/simulation-games/raylib_demo.scm.")
-
-(set-doc! 'neural_synth
-  "Causal A Trous ConvNet Neural Audio Synthesizer (packages/neural_synth):
-  Load via `(import \"neural_synth\")`.
-  Classes: CausalAtrousConv1d, AtrousBlock, NeuralSynth, TimbreBank, NeuralSynthStreamer.
-  Functions: neural-synth-encode-features, neural-synth-loss, neural-synth-extract-from-wav.
-  See docs/neural_music.md and examples/music-audio/neural_synth_demo.scm.")
-
-(set-doc! 'jazz_composer
-  "Bebop & Hardbop 3-Track Piano-Roll Jazz Composer (packages/jazz_composer):
-  Load via `(import \"jazz_composer\")`.
-  Causal Transformer (`JazzPianoRollPredictor`) conditioned on chord chroma & metrical features,
-  8 built-in bebop/hardbop standards, and direct rendering via `packages/neural_synth`.
-  See docs/neural_music.md and examples/music-audio/jazz_composer_demo.scm.")
-
-(set-doc! 'jazz_chords
-  "Jazz Chord Progressions Corpus Dataset & Causal Transformer (packages/jazz_chords):
-  Load via `(import \"jazz_chords\")`.
-  2,614 jazz standards (230,308 bar-aligned tokens, 140-token vocab, O(1) 12-key transposition).
-  Classes & functions: JazzChordsDataset, JazzChordPredictor, jazz-chords-train!.
-  Bridges directly into `packages/jazz_composer` via `(ds 'tokens->chart toks)`.
-  See docs/neural_music.md and examples/music-audio/jazz_chords_demo.scm.")
-
-(set-doc! 'analog_synth
-  "Polyphonic Minimoog / EMS VCS3 Analog Synthesizer (packages/analog_synth):
-  Load via `(import \"analog_synth\")`.
-  8-voice polyphonic analog synth with ladder filter, ADSR, LFO, and real-time audio/MIDI I/O.
-  See examples/music-audio/poly_analog_synth.scm.")
-
-(set-doc! 'eurorack_gui
-  "Interactive Eurorack Modular Studio Qt 6 GUI (packages/eurorack_gui):
-  Load via `(import \"eurorack_gui\")`.
-  Interactive rack builder & VCS3/MatrixBrute bipolar pin-matrix GUI for all 26 `packages/modular`
-  modules with live gradient sound matching. See docs/modular.md and examples/music-audio/eurorack_studio.scm.")
+  See https://github.com/ylecun/litorch-sim/blob/main/packages/raylib/README.md")
 
 (set-doc! 'os
   "System, POSIX & Lisp Shell Library (packages/os, native build/liblitorch_os.so):
@@ -1024,3 +1005,13 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   triton-next-pow2, triton-available?, triton-backend, triton-sync!, triton-source, triton-fused-source,
   triton-clear-cache!, triton-stats.
   See docs/triton.md and examples/homoiconic-ai/triton_gpu_demo.scm.")
+
+(define-macro (:h . args)
+  "Shorthand for `(help ...)` — inspect online documentation for any symbol, topic, class, method, or search string.
+At the REPL, type without outer parentheses:
+  litorch> :h                 ; show online help overview
+  litorch> :h map             ; show docs for `map`
+  litorch> :h Linear forward  ; show docs for method `forward` on class `Linear`
+  litorch> :h \"matmul\"        ; search docs matching \"matmul\"
+Also works in parenthesized form `(:h map)` and inside the `break[N]>` debugger."
+  `(help ,@args))

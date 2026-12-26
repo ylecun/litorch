@@ -169,4 +169,4 @@ Differentiate through constrained QPs $\arg\min_{z \in \mathcal{C}} \frac{1}{2} 
 
 ---
 
-← Previous: [Diffusion, Score-Based, Flow Matching, Consistency & DAE](diffusion.md) · [Documentation Index](README.md) · Next: [Native Hugging Face Open-Weights LLM Runtime](llm.md) →
+← Previous: [Diffusion, Score-Based, Flow Matching, Consistency & DAE](diffusion.md) · [Documentation Index](README.md) · Next: [JEPA World Models](jepa.md) →

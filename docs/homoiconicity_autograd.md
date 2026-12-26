@@ -5,7 +5,7 @@ In mainstream Python/PyTorch workflows, there is a fundamental **impedance misma
 In **LiTorch**, **the program itself is already an inspectable, rewritable AST (S-expression)** sitting in the same runtime as:
 - full **PyTorch (`libtorch`) autograd** (CPU, Intel Arc XPU, NVIDIA CUDA, Apple Silicon MPS),
 - an embedded **Microsoft Z3 SMT solver** (`packages/z3`) and **Lean 4 proof server** (`packages/lean`),
-- a live **C++17 JIT compiler** (`define-native` & `define-native-autograd`), and
+- a live **C++17 JIT compiler** (`define-native` & `define-native-autograd`) and **zero-Python AOT Triton GPU compiler** (`packages/triton`), and
 - a **zero-overhead C++ VM execution tracer** (`packages/trace`).
 
 Having **homoiconicity** (full mastery over *discrete structure*: syntax, proofs, compilers, program search) and **autograd** (full mastery over *continuous parameters*: gradients, learning, control) operate natively on the **exact same representation** unlocks capabilities that are awkward or brittle in conventional ML frameworks.
@@ -48,15 +48,24 @@ Swap every `nn-relu` in any computation graph to `nn-gelu` (or apply the same pa
 ;; out: (4 2)   W1.grad: (8 3)
 ```
 
-The bundled **[Homoiconic DL Compiler Suite](dl_compiler.md)** (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`) builds directly on this pattern for algebraic/numerical stability rewrites, DP matrix-chain re-association (up to 8× fewer FLOPs), common subexpression elimination, and automatic C++17 autograd kernel fusion:
+The bundled **[Homoiconic DL Compiler Suite](dl_compiler.md)** (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`) and **[Zero-Python AOT Triton GPU Kernels](triton.md)** (`packages/triton`) build directly on this pattern for algebraic/numerical stability rewrites, DP matrix-chain re-association (up to 8× fewer FLOPs), common subexpression elimination, and automatic forward + backward kernel fusion on both CPU (C++17) and GPU (Triton SPIR-V on Intel Arc XPU & CUBIN/PTX on NVIDIA CUDA):
 
 ```scheme
 (import "dl_opt")
+(import "triton")
 
-;; Automatically fuses elementwise ops into a single C++17 forward + backward kernel:
+;; Automatically fuses elementwise ops into a single C++17 or Triton GPU forward + backward kernel:
 (define-optimized (fused-gate x y)
   (+ (* (nn-sigmoid (+ x y)) (tanh x)) (* 0.5 y)))
+
+;; 1-line inline Triton GPU kernel fusion (scalar + 1D bias broadcast & full PyTorch autograd):
+(define y (triton-map (lambda (u bias s) (+ (* s (nn-silu u)) bias)) x bias 0.5))
+
+;; Ready-made fused GPU ops (also dispatched automatically by nn.RMSNorm / nn.SwiGLUMLP on GPU):
+(define h (triton-rmsnorm x weight 1e-6))
 ```
+
+Because `packages/triton` compiles S-expression kernels Ahead-of-Time once into content-hashed `.spv`/`.cubin` binaries (`build/triton_cache/`), every subsequent call launches directly onto PyTorch's active GPU stream with **zero Python at runtime**. See **[docs/triton.md](triton.md)** for the S-expression Triton DSL (`define-triton`, `define-triton-fused`) and persistent autotuning (`triton-autotune`).
 
 ---
 
@@ -108,7 +117,7 @@ MSE= 1.129486    expr= (+ (* a (* x x)) (* b x) c)  params= (2.7e-6 1.2127 0.300
 MSE= 3.05e-12    expr= (+ (* a (sin (* b x))) c)    params= (2.5000 1.5000 0.3000)
 ```
 
-The same loop applies directly to **PDE & physics discovery** (`packages/pde`), **differentiable synthesizer patch synthesis** (`packages/modular`, `packages/neural_synth`), **symbolic control law synthesis** (`packages/control`), and **expressive Neural Architecture Search**.
+The same loop applies directly to **PDE & physics discovery** (`packages/pde`), **differentiable neural audio synthesis** (`packages/neural_synth`), **symbolic control law synthesis** (`packages/control`), and **expressive Neural Architecture Search**.
 
 ---
 
@@ -320,7 +329,9 @@ Run the full demos:
 ```bash
 ./litorch examples/homoiconic-ai/cwm_trace_demo.scm
 ./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm
-./litorch examples/homoiconic-ai/proof_world_model_demo.scm
+./litorch examples/homoiconic-ai/triton_gpu_demo.scm
+# After `./lipip install proof_world_model` (from litorch-math):
+./litorch local/examples/proof_world_model/proof_world_model_demo.scm
 ```
 
 ---
@@ -328,6 +339,7 @@ Run the full demos:
 ## Related Documentation
 
 - **[Homoiconic Deep Learning Compiler Suite](dl_compiler.md)** — `packages/dl_opt`, `packages/shape_verify`, and `packages/ad_compile`
+- **[Zero-Python AOT Triton GPU Kernels](triton.md)** — `packages/triton`: S-expression Triton DSL, `triton-map`/`triton-fuse`, fused GPU ops (`RMSNorm`, `SwiGLU`, `CrossEntropy`), and `triton-autotune`
 - **[Symbolic Codegen & Z3 SMT](advanced_libraries.md)** — `packages/sym` and `packages/z3`
 - **[GOFAI Symbolic & Neuro-Symbolic Inference (`litorch-math`)](https://github.com/ylecun/litorch-math/blob/main/packages/gofai/README.md)** — Unification, Prolog, differentiable soft-logic, CSP, and STRIPS planning
 - **[Lean 4 Bridge (`litorch-math`)](https://github.com/ylecun/litorch-math/blob/main/packages/lean/README.md) & [Proof World Model](https://github.com/ylecun/litorch-math/blob/main/packages/proof_world_model/README.md)** — Persistent tactic server & JEPA proof search

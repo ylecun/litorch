@@ -72,10 +72,9 @@ Self-contained core packages organized under `packages/` with `package.scm` mani
 Specialized domain packages and their docs/examples live in four official sibling repositories registered in [`packages/registry.scm`](../packages/registry.scm) — see the **[Installable Package Catalog](package_catalog.md)** for full descriptions and install commands:
 
 - **[`ylecun/litorch-math`](https://github.com/ylecun/litorch-math)** — `nummath`, `optim`, `pde`, `symreg`, `nevergrad`, `graph`, `sat`, `combopt`, `faiss`, `gofai`, `prob`, `lean`, `proof_world_model`
-- **[`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo)** — `llm`
+- **[`ylecun/litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo)** — `modelzoo` (hub/catalog), `llm` (Qwen3/MoE, Llama 3, Mistral, Gemma 2/3, Phi-3/4, DeepSeek-V3 MLA, Muse Glimmer, Nemotron-H/3, Mamba S6), `vision` (DINOv2/v3, CLIP/SigLIP, SAM, Depth Anything V2, V-JEPA 2), `vlm`, `speech`, `genmodels`, `detection`
 - **[`ylecun/litorch-cad`](https://github.com/ylecun/litorch-cad)** — `gl3d` (Qt 6 + OpenGL 3.3 Core), `opencsg` (OpenCSG 1.8.2), `cgal` (CGAL 6.x exact B-Rep CAD)
 - **[`ylecun/litorch-sim`](https://github.com/ylecun/litorch-sim)** — `mujoco` (MuJoCo robotics), `raylib` (raylib 5.5 2D/3D engine), `control` (CEM/MPPI/iLQR/MPC), `rl` (Bandits, DQN/PPO/TD3/SAC, MCTS)
-- **[`ylecun/litorch-music`](https://github.com/ylecun/litorch-music)** — `music` (PipeWire/ALSA & CoreAudio/CoreMIDI), `midi_tracker`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`
 
 ---
 
@@ -91,7 +90,7 @@ Specialized domain packages and their docs/examples live in four official siblin
 ### Building on Linux
 
 ```bash
-# Default build: litorch, sample C++ FFI ext, Qt 6 GUI/GL3D, music, data loader
+# Default build: litorch, libtorch ext, OS/POSIX, data loader, Qt 6 GUI (if Qt6 present)
 make -j$(nproc)
 
 # Override prefix if libtorch/libffi/readline/Qt6 live elsewhere
@@ -101,16 +100,16 @@ make -j$(nproc) TORCH_PREFIX=/path/to/prefix
 make -j$(nproc) USE_XPU=1
 make -j$(nproc) USE_XPU=0
 
-# Optional native SDK extensions (each has a helper script in scripts/)
+# Optional core native SDK extensions (each has a helper script in scripts/ where needed)
+make gui        # Qt 6 GUI & IDE extension (liblitorch_qt.so)
+make triton     # AOT Triton GPU kernel launcher (liblitorch_triton.so)
 make openvino   # Intel OpenVINO NPU/GPU/CPU inference (scripts/setup_intel_accel.sh)
 make video      # V4L2 camera + FFmpeg video I/O (scripts/setup_ffmpeg.sh)
-make faiss      # Meta FAISS vector search (scripts/setup_faiss.sh)
-make mujoco     # Google DeepMind MuJoCo robotics (scripts/setup_mujoco.sh)
-make raylib     # raylib 5.5 game engine (scripts/setup_raylib.sh)
-make opencsg    # OpenCSG 1.8.2 solid modeling (scripts/setup_opencsg.sh)
-make cgal       # CGAL 6.x exact B-Rep CAD (scripts/setup_cgal.sh)
 
-# Run automated test suites (55 suites total; skips optional native SDKs if not built)
+# Domain native packages (FAISS, MuJoCo, raylib, gl3d, OpenCSG, CGAL) install via lipip:
+./lipip install faiss --sys-deps
+
+# Run automated core test suites (43 suites total; skips optional native SDKs if not built)
 make test
 
 # Clean build artifacts
@@ -242,7 +241,7 @@ Running `./litorch` on a TTY launches an interactive multiline REPL backed by **
 - **Tab completion**: completes all special forms and every symbol currently defined in the global environment (including dynamically loaded FFI/GUI functions and user `define`s).
 - **Multiline balancing**: automatically continues with `.......> ` until all `(...)`, `[...]`, `{...}`, strings, and `#| ... |#` comments are closed.
 - **REPL meta-commands & Interactive Debugger**:
-  - `:help` or `:h` or `(help)` — open online help
+  - `:help` / `:h` / `(help)` — open online help; `:h <symbol>` / `:help <symbol>` — shorthand for `(help <symbol>)` (also supports `:h Class method` and `:h "query"`)
   - `:p <obj>` / `(pretty obj)` — pretty-print any object (shows indented source code & metadata for functions, macros, classes, modules; fields for instances; stats & values for tensors)
   - **Extensible Lisp `:cmd` macros**: any `:`-prefixed macro or procedure defined in Lisp (e.g. `(define-macro (:time expr) ...)`) can be invoked at `litorch>` or `break[N]>` without outer parentheses (`:time (fibo 30)`)
   - `(help symb)` / `(help Class method)` / `(apropos "keyword")` — inspect inline docs from `.scm` files and built-ins
@@ -299,10 +298,8 @@ LiTorch uses local disk caches so downloaded model weights, compiled C++17 kerne
 | `src/remote.{hpp,cpp}` | Binary RPC wire protocol, local/SSH/TCP transports, `--worker` & `--serve` modes |
 | `src/dataloader_ext.cpp` | Zero-GIL multi-threaded C++17 `PrefetchDataLoader` extension |
 | `src/os_ext.cpp` | Zero-dependency C++17 POSIX, filesystem, subprocess/pipeline, socket, time, regex & crypto extension (`liblitorch_os.so`) |
-| `src/gui_qt.cpp`, `src/gl3d_qt.cpp` | Qt 6 GUI & OpenGL 3.3 Core 3D rendering extensions (`liblitorch_qt.so`, `liblitorch_gl3d.so`) |
-| `src/opencsg_ext.cpp`, `src/cgal_ext.cpp` | OpenCSG 1.8.2 & CGAL 6.x B-Rep solid modeling extensions |
-| `src/raylib_ext.cpp`, `src/mujoco_ext.cpp`, `src/faiss_ext.cpp` | Optional raylib 5.5, MuJoCo robotics, and Meta FAISS extensions |
-| `src/music_linux.cpp`, `src/music_macos.cpp` | Real-time PipeWire/ALSA (Linux) and CoreAudio/CoreMIDI (macOS) audio & MIDI extensions |
+| `src/gui_qt.cpp` | Qt 6 GUI & IDE extension (`liblitorch_qt.so`) |
+| `src/triton_ext.cpp` | Zero-Python AOT Triton GPU kernel launcher (`liblitorch_triton.so`, SPIR-V & CUBIN/PTX) |
 | `src/video_ext.cpp`, `src/video_macos.mm` | V4L2 (Linux) / AVFoundation (macOS) camera capture & FFmpeg video I/O extensions |
 | `src/openvino_ext.cpp` | Optional OpenVINO C++17 inference extension (`liblitorch_ov.so`) for NPU/GPU/CPU |
 | `src/main.cpp`, `src/platform.hpp` | CLI driver (`--worker`, `--serve`), platform detection, and GNU Readline REPL |
@@ -315,9 +312,9 @@ LiTorch uses local disk caches so downloaded model weights, compiled C++17 kerne
 | `lib/prelude.scm`, `lib/docs.scm`, `lib/pkg.scm` | Standard prelude, built-in online `(help)` registry, and Python-style module & `lipip` package manager |
 | `lib/compiler.scm`, `lib/match.scm`, `lib/infix.scm`, `lib/pretty.scm` | Lush-style C++17 transpiler, algebraic pattern matching, `{infix}` math, and `:p` pretty-printer |
 | `lib/nnlib/` | Standard OOP deep learning library (layers, Vision, GPT, EBMs, CTP-JEPA, `AssociativeMemory`, HF Hub, `Trainer`) |
-| `lib/optim.scm`, `lib/data.scm`, `lib/profile.scm`, `lib/remote.scm` | Second-order optimizers, C++ `PrefetchDataLoader`, VM/model profiler, and `RemoteLiTorch`/`WorkerPool` RPC |
+| `lib/data.scm`, `lib/profile.scm`, `lib/remote.scm` | C++ `PrefetchDataLoader`, VM/model profiler, and `RemoteLiTorch`/`WorkerPool` binary Tensor RPC |
 | `lib/image.scm`, `lib/audio.scm`, `lib/video.scm`, `lib/openvino.scm` | Tensor image processing, audio/speech DSP, camera & FFmpeg video I/O, and OpenVINO NPU/GPU wrapper |
-| `packages/` + `packages/registry.scm` | 30 self-contained bundled packages (`gui`, `ide`, `gl3d`, `opencsg`, `cgal`, `raylib`, `mujoco`, `faiss`, `music`, `analog_synth`, `modular`, `eurorack_gui`, `neural_synth`, `jazz_composer`, `jazz_chords`, `control`, `sym`, `prob`, `z3`, `gofai`, `lean`, `proof_world_model`, `dl_opt`, `shape_verify`, `ad_compile`, `dwim`, `translate`, `py_compat`, `trace`, `vecmath`) |
-| `scripts/` + `./lipip` | Package CLI (`lipip`), IDE launcher (`litorch-ide`), PyTorch ↔ LiTorch translators (`torch2litorch.py`, `fx2litorch.py`, `litorch2torch`), Lean 4 tactic server, dataset extractors, and SDK setup helpers (`setup_*.sh`) |
-| `examples/` | 65+ demos organized by front-page documentation section (`core/`, `deep-learning/`, `homoiconic-ai/`, `applied-math/`, `algorithms/`, `gui-plotting/`, `vision/`, `3d-cad/`, `simulation-games/`, `music-audio/`, `system/`) (see [`examples/README.md`](../examples/README.md)) |
-| `tests/` | 53 automated test suites (`test_*.scm`) covering language, OOP, packages, GC, FFI, tensors, compiler, DL optimizer, Z3 shape verifier, AD compiler, GOFAI, Lean 4, tracing, translators, GUI/IDE, 3D/CAD, robotics, video, and audio/music |
+| `packages/` + `packages/registry.scm` | 19 core bundled packages (`jepa`, `diffusion`, `fixedpoint`, `dl_opt`, `shape_verify`, `ad_compile`, `triton`, `sym`, `z3`, `trace`, `dwim`, `translate`, `py_compat`, `gui`, `plot`, `ide`, `os`, `remote_session`, `vecmath`) + registry index for 27 packages across 4 official sibling repos (see [`package_catalog.md`](package_catalog.md)) |
+| `scripts/` + `./lipip` | Package CLI (`lipip`), IDE launcher (`litorch-ide`), PyTorch ↔ LiTorch translators (`torch2litorch.py`, `fx2litorch.py`, `litorch2torch`), Triton AOT compiler (`triton_aot_compile.py`), and core SDK setup helpers (`setup_ffmpeg.sh`, `setup_intel_accel.sh`, `setup_macos.sh`, `setup_z3.sh`) |
+| `examples/` | 36 core runnable demos organized by documentation section (`core/`, `deep-learning/`, `homoiconic-ai/`, `gui-plotting/`, `vision/`, `system/`) plus domain demos in the 4 sibling repos (see [`examples/README.md`](../examples/README.md)) |
+| `tests/` | 43 automated core test suites (`test_*.scm`) covering language, OOP, packages, GC, FFI, tensors, compiler, Triton, DL optimizer, Z3 shape verifier, AD compiler, JEPA, diffusion, fixed-point dynamics, tracing, translators, GUI/IDE/plot, OS, video, audio, OpenVINO, and remote RPC |

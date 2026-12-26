@@ -276,7 +276,7 @@
    (alias . "gl")
    (native-so . "build/liblitorch_gl3d.so")
    (examples . ("examples/3d-cad/gl3d_demo.scm"))
-   (docs . ("docs/gl3d.md"))
+   (docs . ("packages/gl3d/README.md"))
    (system-deps . (
      ((name . "Qt 6 OpenGL Widgets")
       (pkg-config . "Qt6OpenGLWidgets")
@@ -303,7 +303,7 @@
    (alias . "csg")
    (native-so . "build/liblitorch_opencsg.so")
    (examples . ("examples/3d-cad/opencsg_demo.scm"))
-   (docs . ("docs/opencsg.md"))
+   (docs . ("packages/opencsg/README.md"))
    (system-deps . (
      ((name . "Qt 6 OpenGL Widgets")
       (pkg-config . "Qt6OpenGLWidgets")
@@ -330,7 +330,7 @@
    (alias . "cgal")
    (native-so . "build/liblitorch_cgal.so")
    (examples . ("examples/3d-cad/cgal_demo.scm"))
-   (docs . ("docs/cgal.md"))
+   (docs . ("packages/cgal/README.md"))
    (system-deps . (
      ((name . "CGAL + Eigen + GMP/MPFR")
       (header . "CGAL/version.h")
@@ -339,110 +339,6 @@
       (dnf . ("CGAL-devel" "eigen3-devel" "gmp-devel" "mpfr-devel"))
       (pacman . ("cgal" "eigen" "gmp" "mpfr")))))
    (description . "CGAL 6.x exact B-Rep solid modeling: exact booleans, 3D Minkowski sum, Convex Hull, SDF, STL/OBJ"))
-
-  ;; ==================== Official Sibling Repository: ylecun/litorch-music ====================
-
-  ((name . "music")
-   (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-music.git")
-   (ref . "main")
-   (subdir . "packages/music")
-   (alias . "mus")
-   (native-so . "build/liblitorch_music.so")
-   (examples . ("examples/music-audio/music_synth_demo.scm"
-                "examples/music-audio/audio_demo.scm"
-                "examples/music-audio/physical_instruments.scm"))
-   (docs . ("docs/music.md"))
-   (system-deps . (
-     ((name . "ALSA sound & MIDI headers (libasound2)")
-      (os . (linux))
-      (pkg-config . "alsa")
-      (header . "alsa/asoundlib.h")
-      (apt . ("libasound2-dev"))
-      (dnf . ("alsa-lib-devel"))
-      (pacman . ("alsa-lib")))))
-   (description . "Real-time PipeWire/ALSA (Linux) & CoreAudio/CoreMIDI (macOS) audio streaming & MIDI"))
-
-  ((name . "midi_tracker")
-   (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-music.git")
-   (ref . "main")
-   (subdir . "packages/midi_tracker")
-   (alias . "trk")
-   (examples . ("examples/music-audio/midi_tracker_app.scm"))
-   (docs . ("docs/music.md"))
-   (description . "MIDI Tracker library: patterns, sub-tick FX sequencer, SMF (.mid) export/import, and multi-timbral synth"))
-
-  ((name . "analog_synth")
-   (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-music.git")
-   (ref . "main")
-   (subdir . "packages/analog_synth")
-   (alias . "synth")
-   (examples . ("examples/music-audio/poly_analog_synth.scm"
-                "examples/music-audio/minimoog_model_d.scm"
-                "examples/music-audio/vcs3_synthi_aks.scm"))
-   (docs . ("docs/music.md"))
-   (description . "Polyphonic Minimoog / EMS VCS3-inspired analog synthesizer with MIDI & real-time audio"))
-
-  ((name . "modular")
-   (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-music.git")
-   (ref . "main")
-   (subdir . "packages/modular")
-   (alias . "mod")
-   (examples . ("examples/music-audio/modular_demo.scm"
-                "examples/music-audio/modular_matrix_gui.scm"))
-   (docs . ("docs/modular.md"))
-   (description . "Differentiable Eurorack modular synthesizer (24 audio/CV modules with custom C++17 autograd BPTT kernels)"))
-
-  ((name . "eurorack_gui")
-   (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-music.git")
-   (ref . "main")
-   (subdir . "packages/eurorack_gui")
-   (alias . "euro")
-   (examples . ("examples/music-audio/eurorack_studio.scm"))
-   (docs . ("docs/modular.md"))
-   (description . "Interactive Eurorack Studio Qt 6 GUI with module rack, VCS3/MatrixBrute pin matrix & gradient sound matching"))
-
-  ((name . "neural_synth")
-   (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-music.git")
-   (ref . "main")
-   (subdir . "packages/neural_synth")
-   (alias . "nsynth")
-   (examples . ("examples/music-audio/neural_synth_demo.scm"))
-   (docs . ("docs/neural_music.md"))
-   (description . "Differentiable causal a-trous ConvNet neural audio synthesizer (DDSP + MIDI)"))
-
-  ((name . "jazz_composer")
-   (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-music.git")
-   (ref . "main")
-   (subdir . "packages/jazz_composer")
-   (alias . "jazz")
-   (examples . ("examples/music-audio/jazz_composer_demo.scm"))
-   (docs . ("docs/neural_music.md"))
-   (description . "Bebop/Hardbop piano-roll jazz composer & dataset tools"))
-
-  ((name . "jazz_chords")
-   (version . "1.0.0")
-   (kind . git)
-   (url . "https://github.com/ylecun/litorch-music.git")
-   (ref . "main")
-   (subdir . "packages/jazz_chords")
-   (alias . "jchords")
-   (examples . ("examples/music-audio/jazz_chords_demo.scm"))
-   (docs . ("docs/neural_music.md"))
-   (description . "Jazz chord progression modeling, voicings, and accompaniment"))
 
   ;; ==================== Official Sibling Repository: ylecun/litorch-sim ====================
 
@@ -455,7 +351,7 @@
    (alias . "mj")
    (native-so . "build/liblitorch_mujoco.so")
    (examples . ("examples/simulation-games/mujoco_demo.scm"))
-   (docs . ("docs/mujoco.md"))
+   (docs . ("packages/mujoco/README.md"))
    (description . "Google DeepMind MuJoCo physics & robotics simulation bridged to PyTorch Tensors"))
 
   ((name . "raylib")
@@ -472,7 +368,7 @@
                 "examples/simulation-games/air_taxi.scm"
                 "examples/simulation-games/truck_backer_upper.scm"))
    (assets . ("examples/assets"))
-   (docs . ("docs/raylib.md"))
+   (docs . ("packages/raylib/README.md"))
    (description . "raylib 5.5 game engine & 2D/3D hardware renderer bridged to PyTorch Tensors"))
 
   ((name . "control")
@@ -494,7 +390,7 @@
    (alias . "rl")
    (examples . ("examples/rl_demo.scm"
                 "examples/rl_gui_demo.scm"))
-   (docs . ("docs/rl.md"))
+   (docs . ("packages/rl/README.md"))
    (description . "Complete Reinforcement Learning suite: Bandits, Tabular RL, DQN/PPO/DDPG/TD3/SAC, and MCTS"))
 
   ;; ==================== Official Sibling Repository: ylecun/litorch-math ====================
@@ -531,7 +427,7 @@
    (alias . "pde")
    (examples . ("examples/pde_demo.scm"
                 "examples/pde_gui_demo.scm"))
-   (docs . ("docs/pde.md"))
+   (docs . ("packages/pde/README.md"))
    (description . "Multi-paradigm PDE solving suite: Spectral/FFT & Multigrid, ADI heat, MUSCL-TVD Euler, Navier-Stokes, P1 FEM, and PINNs"))
 
   ((name . "sat")
@@ -542,7 +438,7 @@
    (subdir . "packages/sat")
    (alias . "sat")
    (examples . ("examples/sat_demo.scm"))
-   (docs . ("docs/sat.md"))
+   (docs . ("packages/sat/README.md"))
    (description . "CDCL SAT, MaxSAT & Constraint Encoding Suite: 2-watched literals, 1-UIP, VSIDS, Tseitin compiler, DIMACS CNF/WCNF"))
 
   ((name . "combopt")
@@ -553,7 +449,7 @@
    (subdir . "packages/combopt")
    (alias . "co")
    (examples . ("examples/combopt_demo.scm"))
-   (docs . ("docs/combopt.md"))
+   (docs . ("packages/combopt/README.md"))
    (description . "Combinatorial Optimization Suite: Simplex LP, Branch-and-Cut MILP, QUBO/Ising SA, Hungarian, Knapsack, TSP, CVRP, Algorithm X"))
 
   ((name . "graph")
@@ -564,7 +460,7 @@
    (subdir . "packages/graph")
    (alias . "gr")
    (examples . ("examples/graph_demo.scm"))
-   (docs . ("docs/graph.md"))
+   (docs . ("packages/graph/README.md"))
    (description . "NetworkX-style graph library: Graph/DiGraph, BFS/DFS, Tarjan SCC, Dijkstra/A*, MST, Max-Flow, PageRank, Spectral Clustering"))
 
   ((name . "nevergrad")
@@ -575,7 +471,7 @@
    (subdir . "packages/nevergrad")
    (alias . "ng")
    (examples . ("examples/nevergrad_demo.scm"))
-   (docs . ("docs/nevergrad.md"))
+   (docs . ("packages/nevergrad/README.md"))
    (description . "Nevergrad-inspired zeroth-order optimization suite: CMA-ES, DE, PSO, SPSA, Nelder-Mead, Powell, GP BO, NGOpt & BBOB benchmarks"))
 
   ((name . "symreg")
@@ -586,7 +482,7 @@
    (subdir . "packages/symreg")
    (alias . "sr")
    (examples . ("examples/symreg_demo.scm"))
-   (docs . ("docs/symreg.md"))
+   (docs . ("packages/symreg/README.md"))
    (description . "Homoiconic symbolic regression suite: Evolutionary GP + PyTorch Autograd, SINDy ODE discovery, EQL, Pareto front"))
 
   ((name . "prob")
@@ -608,7 +504,7 @@
    (subdir . "packages/gofai")
    (alias . "gofai")
    (examples . ("examples/gofai_demo.scm"))
-   (docs . ("docs/gofai.md"))
+   (docs . ("packages/gofai/README.md"))
    (description . "Symbolic GOFAI & neuro-symbolic inference engine: Unification, Prolog, MYCIN, soft-logic, CSP, STRIPS, Frames"))
 
   ((name . "lean")
@@ -619,7 +515,7 @@
    (subdir . "packages/lean")
    (alias . "lean")
    (native-so . "build/lean_tactic_server")
-   (docs . ("docs/lean.md"))
+   (docs . ("packages/lean/README.md"))
    (description . "Lean 4.x persistent tactic JSON-RPC server bridge with O(1) branching proof states"))
 
   ((name . "proof_world_model")
@@ -630,7 +526,7 @@
    (subdir . "packages/proof_world_model")
    (alias . "pwm")
    (examples . ("examples/proof_world_model_demo.scm"))
-   (docs . ("docs/lean.md"))
+   (docs . ("packages/proof_world_model/README.md"))
    (description . "JEPA Action-Conditioned Proof World Model, CWM proof tracing, and Best-First Lean 4 proof search"))
 
   ((name . "faiss")
@@ -642,7 +538,7 @@
    (alias . "faiss")
    (native-so . "build/liblitorch_faiss.so")
    (examples . ("examples/faiss_demo.scm"))
-   (docs . ("docs/faiss.md"))
+   (docs . ("packages/faiss/README.md"))
    (system-deps . (
      ((name . "Meta FAISS C++ library (libfaiss)")
       (header . "faiss/Index.h")

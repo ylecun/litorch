@@ -138,4 +138,4 @@ Because LiTorch values include live PyTorch `Tensor`s, `'tensor-mode` serializes
 <!-- doc-nav -->
 ---
 
-← Previous: [Lean 4 & Proof World Model](lean.md) · [Documentation Index](README.md) · Next: [DWIM & PyTorch Translators](translators.md) →
+← Previous: [Symbolic Codegen & Z3 SMT](advanced_libraries.md) · [Documentation Index](README.md) · Next: [DWIM & PyTorch Translators](translators.md) →

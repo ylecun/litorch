@@ -23,13 +23,13 @@ It combines:
 ./scripts/litorch-ide
 
 # Or directly via ./litorch
-./litorch lib/litorch_ide.scm
+./litorch packages/ide/litorch_ide.scm
 
 # Open a specific file in Standard (regular) mode
 ./scripts/litorch-ide examples/deep-learning/mlp_xor.scm --standard
 
 # Open a specific file in Emacs mode
-./scripts/litorch-ide examples/algorithms/gofai_demo.scm --emacs
+./scripts/litorch-ide examples/deep-learning/ebm_demo.scm --emacs
 
 # Open a specific file in Vim mode
 ./scripts/litorch-ide examples/deep-learning/mlp_xor.scm --vim
@@ -39,10 +39,10 @@ It combines:
 Because `packages/gui` multiplexes Qt 6 events with the terminal REPL, you can launch the IDE live inside an existing session:
 ```scheme
 (import "ide")
-(define ide (litorch-ide))                        ; Emacs mode (default)
-(define ide (litorch-ide 'mode 'standard))        ; Standard mode
-(define ide (litorch-ide 'mode 'vim))             ; Vim mode
-(define ide (litorch-ide 'file "lib/nnlib.scm"))  ; Open a file directly
+(define ide (litorch-ide))                             ; Emacs mode (default)
+(define ide (litorch-ide 'mode 'standard))             ; Standard mode
+(define ide (litorch-ide 'mode 'vim))                  ; Vim mode
+(define ide (litorch-ide 'file "lib/nnlib/nnlib.scm")) ; Open a file directly
 ```
 Any definitions evaluated in the IDE editor or IDE REPL live in the global LiTorch environment and are immediately accessible from both panes.
 
@@ -227,10 +227,10 @@ The `CodeEditor` and `Splitter` widgets in `packages/gui` are also available for
 Run the automated IDE test suite (including Emacs/Standard mode tests, REPL stdout capture, file I/O, and offscreen rendering):
 ```bash
 QT_QPA_PLATFORM=offscreen ./litorch tests/test_ide.scm
-QT_QPA_PLATFORM=offscreen ./litorch lib/litorch_ide.scm --smoke-test
+QT_QPA_PLATFORM=offscreen ./litorch packages/ide/litorch_ide.scm --smoke-test
 ```
 
 <!-- doc-nav -->
 ---
 
-← Previous: [Meta FAISS](faiss.md) · [Documentation Index](README.md) · Next: [Qt 6 OOP GUI Toolkit](gui.md) →
+← Previous: [DWIM & PyTorch Translators](translators.md) · [Documentation Index](README.md) · Next: [Qt 6 OOP GUI Toolkit](gui.md) →

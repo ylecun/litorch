@@ -561,7 +561,13 @@ Val enter_break_repl(const std::string& reason, EnvObj* fallback_env, bool captu
                 print_break_help();
                 continue;
             }
-            if (cmd == ":l" || cmd == ":locals") {
+            if ((cmd.size() > 3 && cmd.rfind(":h ", 0) == 0) ||
+                (cmd.size() > 3 && cmd.rfind(":h\t", 0) == 0)) {
+                line = "(help " + cmd.substr(3) + ")";
+            } else if ((cmd.size() > 6 && cmd.rfind(":help ", 0) == 0) ||
+                       (cmd.size() > 6 && cmd.rfind(":help\t", 0) == 0)) {
+                line = "(help " + cmd.substr(6) + ")";
+            } else if (cmd == ":l" || cmd == ":locals") {
                 if (using_vm) {
                     vm_sync_frame_env(vm_ctx);
                     vm_print_frame_locals(n_vm_frames - 1 - rev_idx);
@@ -686,7 +692,7 @@ void run_top_repl(Interpreter& interp) {
     }
 
     std::cout << "LiTorch Lisp (Scheme lexical binding + OOP + C/C++ FFI + PyTorch + RefCount GC)\n"
-              << "Type (help) for online docs, :p <obj> to pretty-print, :gc for GC stats, Ctrl-C to break, or Ctrl-D / :quit to exit.\n";
+              << "Type (help) or :h <sym> for online docs, :p <obj> to pretty-print, :gc for GC stats, Ctrl-C to break, or Ctrl-D / :quit to exit.\n";
 
     std::string buffer;
     bool colon_wrapped = false;
@@ -709,6 +715,12 @@ void run_top_repl(Interpreter& interp) {
             if (cmd == ":quit" || cmd == ":q") break;
             if (cmd == ":help" || cmd == ":h") {
                 line = "(help)";
+            } else if ((cmd.size() > 3 && cmd.rfind(":h ", 0) == 0) ||
+                       (cmd.size() > 3 && cmd.rfind(":h\t", 0) == 0)) {
+                line = "(help " + cmd.substr(3) + ")";
+            } else if ((cmd.size() > 6 && cmd.rfind(":help ", 0) == 0) ||
+                       (cmd.size() > 6 && cmd.rfind(":help\t", 0) == 0)) {
+                line = "(help " + cmd.substr(6) + ")";
             } else if (cmd == ":gc") {
                 line = "(gc-stats)";
             } else if (is_lisp_colon_command(cmd, interp.global_env().get())) {
