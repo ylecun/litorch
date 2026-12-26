@@ -97,9 +97,8 @@ public:
 
     void bytes(const void* data, size_t n) {
         if (n == 0) return;
-        size_t old = buf_.size();
-        buf_.resize(old + n);
-        std::memcpy(buf_.data() + old, data, n);
+        const auto* p = static_cast<const uint8_t*>(data);
+        buf_.insert(buf_.end(), p, p + n);
     }
 
     void str(const std::string& s) {
