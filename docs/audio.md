@@ -14,7 +14,10 @@ Load it with:
 ### 1. WAV I/O, Playback & Signal Utilities
 - `(audio-load path)` → `(list waveform sample-rate)` (`float32` in `[-1, 1]`, `[N]` mono or `[C, N]` multi-channel; supports 8/16-bit PCM & 32-bit float WAV)
 - `(audio-save! sig sr path)` — write 16-bit PCM WAV file
-- `(audio-play sig sr)` — play via `paplay` / `aplay`
+- `(audio-play sig sr)` — play via `afplay` (macOS), `paplay`, or `aplay` (Linux)
+- `(audio-record dur-sec [sr=16000] [channels=1] [device=#f])` — record from microphone into a `float32` tensor via `parec`/`arecord`/`rec`
+- `(audio-input-devices)` — discover available microphones and monitor sources as `(device-id . label)` pairs
+- `(audio-read-pcm-s16 path [byte-offset=0] [channels=1])` — compiled native C++17 streaming raw `s16le` PCM reader for live capture UIs
 - `(audio-to-mono x)`, `(audio-normalize x [peak=0.95])`, `(audio-rms x)`, `(audio-db x [eps])`, `(audio-from-db db)`, `(audio-zcr x)`
 - `(audio-preemphasis x [coef=0.97])`, `(audio-deemphasis x [coef=0.97])`, `(audio-resample x orig-sr new-sr)`
 
@@ -92,7 +95,13 @@ Load it with:
 (audio-save! shifted sr "shifted.wav")
 ```
 
-## Automated Tests
+## Interactive Demos & Automated Tests
+Run the interactive Qt 6 demos (DSP analyzer or live microphone capture + playback studio):
+```bash
+./litorch examples/audio/audio_demo.scm
+./litorch examples/audio/audio_capture_gui_demo.scm
+```
+
 Run the full audio & speech DSP test suite (WAV I/O, biquads, STFT/ISTFT, Mel/MFCC, CQT, Cepstrum, LPC, YIN, TD-PSOLA, and Phase Vocoder):
 ```bash
 ./litorch tests/test_audio.scm

@@ -1625,7 +1625,7 @@ Run the interactive demo: `./litorch examples/vision/image_demo.scm` · Referenc
 (println "Mel shape:" (mel 'shape) "  Estimated F0:" f0 "Hz")  ; => (64 63), ~440.1 Hz
 ```
 
-Reference: [docs/audio.md](audio.md)
+Run the interactive demos: `./litorch examples/audio/audio_demo.scm` (DSP analyzer) and `./litorch examples/audio/audio_capture_gui_demo.scm` (live mic capture + playback studio) · Reference: [docs/audio.md](audio.md)
 
 ### 30.3 Live Camera Capture & FFmpeg Video I/O (`lib/video.scm`)
 

@@ -9,6 +9,7 @@ The `examples/` directory mirrors the sections on the [main documentation front 
 - [`homoiconic-ai/`](homoiconic-ai/) — Homoiconic DL compiler (`dl_opt`/`shape_verify`/`ad_compile`), AOT Triton GPU kernels (`triton`), and CWM VM tracing (`trace`)
 - [`gui-plotting/`](gui-plotting/) — Qt 6 OOP GUI widgets (`packages/gui`) and Matplotlib-style scientific plotting (`packages/plot`)
 - [`vision/`](vision/) — Tensor image processing (`lib/image.scm`) and live camera/FFmpeg video (`lib/video.scm`)
+- [`audio/`](audio/) — Audio & speech DSP (`lib/audio.scm`: CQT scalogram, LPC formants, Cepstrum, TD-PSOLA, Phase Vocoder & Qt 6 player)
 - [`system/`](system/) — POSIX/Lisp shell (`packages/os`), binary Tensor RPC (`lib/remote.scm`), and `remote_session`
 
 Domain examples live in their respective sibling repositories (install packages via `./lipip install <pkg>`):
@@ -76,6 +77,13 @@ Domain examples live in their respective sibling repositories (install packages 
 | :--- | :--- | :--- |
 | [`image_demo.scm`](vision/image_demo.scm) | Tensor image processing studio (`lib/image.scm`: filters, Canny, Harris, morphology, FFT, SSIM, Qt 6) | `./litorch examples/vision/image_demo.scm` |
 | [`video_camera_demo.scm`](vision/video_camera_demo.scm) | Live V4L2/AVFoundation Camera & FFmpeg PyTorch Vision Studio (`lib/video.scm`: Sobel edges, motion detector, thermal map & MP4 recording) | `./litorch examples/vision/video_camera_demo.scm` |
+
+## Audio & Speech DSP (`examples/audio/`)
+
+| File | Description | Command |
+| :--- | :--- | :--- |
+| [`audio_demo.scm`](audio/audio_demo.scm) | Audio & speech DSP studio (`lib/audio.scm`: Time-Domain CQT scalogram, LPC formants, Cepstrum, TD-PSOLA & Phase Vocoder pitch shifting, Schroeder reverb, WAV export & Qt 6 player) | `./litorch examples/audio/audio_demo.scm` |
+| [`audio_capture_gui_demo.scm`](audio/audio_capture_gui_demo.scm) | Interactive Qt 6 Live Audio Capture, Spectrogram, DSP & Playback Studio (`lib/audio.scm` + `packages/gui` + `packages/os`: live mic recording, VU meter, oscilloscope, STFT spectrogram, non-blocking playhead, Pitch/Speed/LPF/Reverb FX & WAV I/O) | `./litorch examples/audio/audio_capture_gui_demo.scm` |
 
 ## System & Distributed Computing (`examples/system/`)
 

@@ -354,6 +354,48 @@
         }
       }
       return out;
+   }()"))
+
+  ;; Streaming raw 16-bit signed little-endian PCM reader from `byte-offset` to EOF.
+  ;; Returns float32 tensor [N] (mono) or [C, N] (multi-channel) in [-1, 1], or empty [0].
+  ((%audio-pcm-read-s16-native (path string) (byte-offset int64) (channels int64) -> tensor)
+   (c-inline "[&]() -> torch::Tensor {
+      int64_t ch = std::max<int64_t>(1, v_channels);
+      std::FILE* f = std::fopen(v_path.c_str(), \"rb\");
+      if (!f) return torch::empty({0}, torch::kFloat32);
+      std::fseek(f, 0, SEEK_END);
+      int64_t fsz = static_cast<int64_t>(std::ftell(f));
+      if (fsz <= v_byte_offset) {
+        std::fclose(f);
+        return torch::empty({0}, torch::kFloat32);
+      }
+      int64_t frame_bytes = ch * 2;
+      int64_t avail = fsz - v_byte_offset;
+      int64_t frames = avail / frame_bytes;
+      if (frames <= 0) {
+        std::fclose(f);
+        return torch::empty({0}, torch::kFloat32);
+      }
+      int64_t to_read = frames * frame_bytes;
+      std::vector<uint8_t> raw(static_cast<size_t>(to_read));
+      std::fseek(f, static_cast<long>(v_byte_offset), SEEK_SET);
+      size_t got = std::fread(raw.data(), 1, static_cast<size_t>(to_read), f);
+      std::fclose(f);
+      frames = static_cast<int64_t>(got) / frame_bytes;
+      if (frames <= 0) return torch::empty({0}, torch::kFloat32);
+      torch::Tensor out = (ch == 1) ? torch::empty({frames}, torch::kFloat32)
+                                    : torch::empty({ch, frames}, torch::kFloat32);
+      float* op = out.data_ptr<float>();
+      for (int64_t i = 0; i < frames; ++i) {
+        for (int64_t c = 0; c < ch; ++c) {
+          size_t off = static_cast<size_t>((i * ch + c) * 2);
+          int16_t s = static_cast<int16_t>(uint16_t(raw[off]) | (uint16_t(raw[off + 1]) << 8));
+          float val = static_cast<float>(s) / 32768.0f;
+          if (ch == 1) op[i] = val;
+          else op[c * frames + i] = val;
+        }
+      }
+      return out;
    }()")))
 
 ;; ==================== 2. Audio I/O, Playback & Utilities ====================
@@ -387,6 +429,108 @@ Waveform is a float32 tensor in [-1, 1] of shape [N] (mono) or [C, N] (multi-cha
           (= (car res) 0)))
       (catch err
         (remove-path! tmp)
+        (error err)))))
+
+(define (audio-read-pcm-s16 path . rest)
+  "Read raw 16-bit signed little-endian PCM bytes from `path` starting at optional `[byte-offset=0]`
+and `[channels=1]`. Returns a float32 tensor `[N]` (mono) or `[C, N]` in `[-1, 1]` (or empty `[0]`)."
+  (let ((byte-off (if (>= (length rest) 1) (car rest) 0))
+        (channels (if (>= (length rest) 2) (cadr rest) 1)))
+    (%audio-pcm-read-s16-native path byte-off channels)))
+
+(define (%audio-split-char str ch)
+  (let ((n (string-length str)))
+    (let loop ((i 0) (start 0) (acc '()))
+      (cond
+        ((>= i n) (reverse (cons (substring str start n) acc)))
+        ((eq? (string-ref str i) ch)
+         (loop (+ i 1) (+ i 1) (cons (substring str start i) acc)))
+        (else (loop (+ i 1) start acc))))))
+
+(define (%audio-str-contains? hay needle)
+  (let ((nh (string-length hay)) (nn (string-length needle)))
+    (let loop ((i 0))
+      (cond ((> (+ i nn) nh) #f)
+            ((string=? (substring hay i (+ i nn)) needle) #t)
+            (else (loop (+ i 1)))))))
+
+(define (audio-input-devices)
+  "Return available audio input devices as a list of `(device-id . friendly-label)` pairs.
+Always includes `(\"default\" . \"System Default Microphone\")` first."
+  (let ((base (list (cons "default" "System Default Microphone"))))
+    (if (eq? (os-platform) 'macos)
+        base
+        (try
+          (let ((res (exec-argv (list "pactl" "list" "short" "sources"))))
+            (if (not (= (car res) 0))
+                base
+                (let* ((lines (%audio-split-char (cadr res) #\newline))
+                       (parsed
+                         (let loop ((ls lines) (mics '()) (mons '()))
+                           (if (null? ls)
+                               (append (reverse mics) (reverse mons))
+                               (let* ((ln (car ls))
+                                      (cols (%audio-split-char ln #\tab)))
+                                 (if (< (length cols) 2)
+                                     (loop (cdr ls) mics mons)
+                                     (let* ((dev (cadr cols))
+                                            (is-mon? (%audio-str-contains? dev ".monitor"))
+                                            (tag (if is-mon? "[Monitor] " "[Mic] "))
+                                            (short (if (> (string-length dev) 56)
+                                                       (string-append (substring dev 0 53) "...")
+                                                       dev))
+                                            (entry (cons dev (string-append tag short))))
+                                       (if is-mon?
+                                           (loop (cdr ls) mics (cons entry mons))
+                                           (loop (cdr ls) (cons entry mics) mons)))))))))
+                  (append base parsed))))
+          (catch _ base)))))
+
+(define (audio-record dur-sec . rest)
+  "Record `dur-sec` seconds of audio from the microphone into a float32 tensor in `[-1, 1]`.
+Usage: `(audio-record dur-sec [sr=16000] [channels=1] [device=#f])`
+Uses PulseAudio/PipeWire (`parec`), ALSA (`arecord`), or SoX (`rec`)."
+  (let* ((sr       (if (>= (length rest) 1) (car rest) 16000))
+         (channels (if (>= (length rest) 2) (cadr rest) 1))
+         (device   (if (>= (length rest) 3) (caddr rest) #f))
+         (tmp      (format "~a/litorch_audio_rec_~a.pcm"
+                           (system-temp-dir)
+                           (inexact->exact (floor (* 1000.0 (time-ms))))))
+         (n-target (max 1 (inexact->exact (round (* dur-sec sr)))))
+         (sr-s     (format "~a" sr))
+         (ch-s     (format "~a" channels))
+         (dur-s    (format "~a" (+ dur-sec 0.15)))
+         (use-dev? (and (string? device) (> (string-length device) 0) (not (string=? device "default")))))
+    (try
+      (begin
+        (let ((r
+               (if (eq? (os-platform) 'macos)
+                   (exec-argv (list "rec" "-q" "-t" "raw" "-b" "16" "-e" "signed-integer"
+                                    "-L" "-r" sr-s "-c" ch-s tmp "trim" "0" (format "~a" dur-sec)))
+                   (let* ((parec-args (append (list "timeout" "-s" "INT" dur-s
+                                                    "parec" "--raw" "--format=s16le"
+                                                    (string-append "--rate=" sr-s)
+                                                    (string-append "--channels=" ch-s)
+                                                    "--latency-msec=25")
+                                              (if use-dev? (list "-d" device) '())
+                                              (list tmp)))
+                          (r1 (try (exec-argv parec-args) (catch _ (list 127 "")))))
+                     (if (or (= (car r1) 0) (= (car r1) 124) (= (car r1) 130))
+                         r1
+                         (exec-argv (append (list "arecord" "-q" "-t" "raw" "-f" "S16_LE"
+                                                  "-r" sr-s "-c" ch-s
+                                                  "-d" (format "~a" (max 1 (inexact->exact (ceiling dur-sec)))))
+                                            (if use-dev? (list "-D" device) '())
+                                            (list tmp))))))))
+          (let ((wav (audio-read-pcm-s16 tmp 0 channels)))
+            (remove-path! tmp)
+            (when (= (wav 'numel) 0)
+              (error (format "audio-record: captured 0 samples (backend exit ~a: ~a)" (car r) (cadr r))))
+            (if (= channels 1)
+                (if (> (wav 'size 0) n-target) (wav [:n-target]) wav)
+                (if (> (wav 'size 1) n-target) (wav [:, :n-target]) wav)))))
+      (catch err
+        (when (file-exists? tmp) (remove-path! tmp))
         (error err)))))
 
 (define (audio-to-mono x)
