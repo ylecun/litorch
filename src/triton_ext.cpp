@@ -179,6 +179,8 @@ struct CuApi {
     void* handle = nullptr;
     CUresult (*ModuleLoadData)(CUmodule*, const void*) = nullptr;
     CUresult (*ModuleGetFunction)(CUfunction*, CUmodule, const char*) = nullptr;
+    CUresult (*FuncSetAttribute)(CUfunction, int, int) = nullptr;
+    CUresult (*FuncGetParamInfo)(CUfunction, size_t, size_t*, size_t*) = nullptr;
     CUresult (*LaunchKernel)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
                              unsigned, CUstream, void**, void**) = nullptr;
 
@@ -192,6 +194,8 @@ struct CuApi {
         if (!handle) throw LispError("triton(cuda): failed to dlopen libcuda.so.1");
         ModuleLoadData = reinterpret_cast<decltype(ModuleLoadData)>(dlsym(handle, "cuModuleLoadData"));
         ModuleGetFunction = reinterpret_cast<decltype(ModuleGetFunction)>(dlsym(handle, "cuModuleGetFunction"));
+        FuncSetAttribute = reinterpret_cast<decltype(FuncSetAttribute)>(dlsym(handle, "cuFuncSetAttribute"));
+        FuncGetParamInfo = reinterpret_cast<decltype(FuncGetParamInfo)>(dlsym(handle, "cuFuncGetParamInfo"));
         LaunchKernel = reinterpret_cast<decltype(LaunchKernel)>(dlsym(handle, "cuLaunchKernel"));
         if (!ModuleLoadData || !ModuleGetFunction || !LaunchKernel) {
             throw LispError("triton(cuda): required CUDA Driver API symbols missing");
@@ -220,6 +224,7 @@ struct LoadedTritonKernel {
 #if defined(LITORCH_TRITON_HAS_CUDA)
     CUmodule cu_mod = nullptr;
     CUfunction cu_fn = nullptr;
+    size_t cu_total_params = 0;
 #endif
 #if defined(LITORCH_TRITON_HAS_MPS)
     void* mps_pso = nullptr;
@@ -335,6 +340,22 @@ int64_t load_triton_kernel(const std::string& backend,
         rc = g_cu.ModuleGetFunction(&k->cu_fn, k->cu_mod, kernel_name.c_str());
         if (rc != 0) {
             throw LispError("triton(cuda): cuModuleGetFunction('" + kernel_name + "') failed (code " + std::to_string(rc) + ")");
+        }
+        // Enable >48KB dynamic shared memory (e.g. Hopper H100/H200 up to 227KB) when needed:
+        // CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES = 8
+        if (k->shared_bytes > 49152 && g_cu.FuncSetAttribute) {
+            (void)g_cu.FuncSetAttribute(k->cu_fn, 8, k->shared_bytes);
+        }
+        // Triton 3.x appends trailing implicit pointers (`global_scratch`, `profile_scratch`)
+        // to the CUBIN entry signature. Query exact parameter count via cuFuncGetParamInfo
+        // (CUDA 12.4+), with safe fallback padding.
+        k->cu_total_params = arg_kinds.size() + 8;
+        if (g_cu.FuncGetParamInfo) {
+            size_t cnt = 0, off = 0, sz = 0;
+            while (cnt < arg_kinds.size() + 16 && g_cu.FuncGetParamInfo(k->cu_fn, cnt, &off, &sz) == 0) {
+                ++cnt;
+            }
+            if (cnt >= arg_kinds.size()) k->cu_total_params = cnt;
         }
 #else
         throw LispError("triton-load-kernel!: liblitorch_triton.so was built without CUDA support");
@@ -475,7 +496,10 @@ void launch_triton_kernel(int64_t handle,
 #endif
     } else if (k->backend == "cuda") {
 #if defined(LITORCH_TRITON_HAS_CUDA)
-        std::vector<void*> kparams(slots.size());
+        // Pad trailing implicit Triton parameters (global_scratch, profile_scratch) with null/0
+        uint64_t zero_scratch = 0;
+        size_t n_params = std::max(slots.size() + 8, k->cu_total_params);
+        std::vector<void*> kparams(n_params, &zero_scratch);
         for (size_t i = 0; i < slots.size(); ++i) kparams[i] = &slots[i];
         CUstream stream = reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream().stream());
         unsigned block_x = static_cast<unsigned>(k->num_warps * k->threads_per_warp);

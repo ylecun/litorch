@@ -14,6 +14,82 @@
 ;; ==================== 1. Native C++17 Sequential DSP Kernels ====================
 
 (define-native-module
+  (c-macos-ldflags "-framework" "AudioToolbox" "-framework" "CoreAudio" "-framework" "CoreFoundation")
+  (c-preamble "
+#ifdef __APPLE__
+#include <AudioToolbox/AudioToolbox.h>
+#include <CoreAudio/CoreAudio.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <atomic>
+#include <chrono>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+namespace {
+static std::string lt_cfstring_to_utf8(CFStringRef s) {
+  if (!s) return \"\";
+  CFIndex max_sz = CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), kCFStringEncodingUTF8) + 1;
+  std::vector<char> buf(static_cast<size_t>(max_sz), 0);
+  if (CFStringGetCString(s, buf.data(), max_sz, kCFStringEncodingUTF8)) {
+    return std::string(buf.data());
+  }
+  return \"\";
+}
+
+struct LtMacAudioCap {
+  AudioQueueRef queue = nullptr;
+  int64_t sr = 16000;
+  int64_t channels = 1;
+  std::atomic<bool> running{false};
+  std::mutex mu;
+  std::vector<float> pending;
+};
+
+static void lt_aq_input_cb(void* user_data,
+                           AudioQueueRef aq,
+                           AudioQueueBufferRef buf,
+                           const AudioTimeStamp*,
+                           UInt32 num_packets,
+                           const AudioStreamPacketDescription*) {
+  auto* sess = static_cast<LtMacAudioCap*>(user_data);
+  if (sess && num_packets > 0 && buf && buf->mAudioDataByteSize >= sizeof(float)) {
+    const float* p = static_cast<const float*>(buf->mAudioData);
+    size_t n = buf->mAudioDataByteSize / sizeof(float);
+    std::lock_guard<std::mutex> lk(sess->mu);
+    sess->pending.insert(sess->pending.end(), p, p + n);
+  }
+  if (sess && sess->running.load(std::memory_order_relaxed)) {
+    AudioQueueEnqueueBuffer(aq, buf, 0, nullptr);
+  }
+}
+
+static torch::Tensor lt_interleaved_to_tensor(const std::vector<float>& samples, int64_t ch) {
+  int64_t frames = static_cast<int64_t>(samples.size()) / std::max<int64_t>(1, ch);
+  if (frames <= 0) return torch::empty({0}, torch::kFloat32);
+  if (ch == 1) {
+    auto t = torch::empty({frames}, torch::kFloat32);
+    std::memcpy(t.data_ptr<float>(), samples.data(), static_cast<size_t>(frames) * sizeof(float));
+    return t;
+  }
+  auto t = torch::empty({ch, frames}, torch::kFloat32);
+  float* op = t.data_ptr<float>();
+  for (int64_t i = 0; i < frames; ++i) {
+    for (int64_t c = 0; c < ch; ++c) {
+      op[c * frames + i] = samples[static_cast<size_t>(i * ch + c)];
+    }
+  }
+  return t;
+}
+
+static std::mutex g_mac_cap_mu;
+static int64_t g_mac_cap_next_id = 1;
+static std::map<int64_t, std::shared_ptr<LtMacAudioCap>> g_mac_caps;
+} // namespace
+#endif
+")
+
   ;; Direct Form II Transposed IIR difference equation:
   ;;   a[0]*y[n] = sum_k b[k]*x[n-k] - sum_{k>=1} a[k]*y[n-k]
   ((%audio-lfilter-native (b tensor) (a tensor) (x tensor) -> tensor)
@@ -396,6 +472,217 @@
         }
       }
       return out;
+   }()"))
+
+  ;; macOS CoreAudio input device enumeration ("uid\tname\n...")
+  ((%audio-macos-input-devices-native -> string)
+   (c-inline "[&]() -> std::string {
+#ifdef __APPLE__
+      AudioObjectPropertyAddress addr_devs = {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        static_cast<AudioObjectPropertyElement>(0)
+      };
+      UInt32 data_sz = 0;
+      if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &addr_devs, 0, nullptr, &data_sz) != noErr || data_sz == 0) {
+        return std::string(\"\");
+      }
+      size_t n_devs = data_sz / sizeof(AudioDeviceID);
+      std::vector<AudioDeviceID> devs(n_devs);
+      if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr_devs, 0, nullptr, &data_sz, devs.data()) != noErr) {
+        return std::string(\"\");
+      }
+      std::string out;
+      for (AudioDeviceID dev : devs) {
+        AudioObjectPropertyAddress addr_cfg = {
+          kAudioDevicePropertyStreamConfiguration,
+          kAudioDevicePropertyScopeInput,
+          static_cast<AudioObjectPropertyElement>(0)
+        };
+        UInt32 cfg_sz = 0;
+        if (AudioObjectGetPropertyDataSize(dev, &addr_cfg, 0, nullptr, &cfg_sz) != noErr || cfg_sz == 0) continue;
+        std::vector<uint8_t> cfg_buf(cfg_sz);
+        auto* abl = reinterpret_cast<AudioBufferList*>(cfg_buf.data());
+        if (AudioObjectGetPropertyData(dev, &addr_cfg, 0, nullptr, &cfg_sz, abl) != noErr) continue;
+        UInt32 in_ch = 0;
+        for (UInt32 b = 0; b < abl->mNumberBuffers; ++b) in_ch += abl->mBuffers[b].mNumberChannels;
+        if (in_ch == 0) continue;
+
+        AudioObjectPropertyAddress addr_uid = {
+          kAudioDevicePropertyDeviceUID,
+          kAudioObjectPropertyScopeGlobal,
+          static_cast<AudioObjectPropertyElement>(0)
+        };
+        CFStringRef uid_cf = nullptr;
+        UInt32 uid_sz = sizeof(uid_cf);
+        std::string uid;
+        if (AudioObjectGetPropertyData(dev, &addr_uid, 0, nullptr, &uid_sz, &uid_cf) == noErr && uid_cf) {
+          uid = lt_cfstring_to_utf8(uid_cf);
+          CFRelease(uid_cf);
+        }
+
+        AudioObjectPropertyAddress addr_name = {
+          kAudioObjectPropertyName,
+          kAudioObjectPropertyScopeGlobal,
+          static_cast<AudioObjectPropertyElement>(0)
+        };
+        CFStringRef name_cf = nullptr;
+        UInt32 name_sz = sizeof(name_cf);
+        std::string name;
+        if (AudioObjectGetPropertyData(dev, &addr_name, 0, nullptr, &name_sz, &name_cf) == noErr && name_cf) {
+          name = lt_cfstring_to_utf8(name_cf);
+          CFRelease(name_cf);
+        }
+        if (!uid.empty() && !name.empty()) {
+          if (!out.empty()) out.push_back('\\n');
+          out += uid + \"\\t\" + name;
+        }
+      }
+      return out;
+#else
+      return std::string(\"\");
+#endif
+   }()"))
+
+  ;; Start native macOS CoreAudio / AudioToolbox microphone capture stream
+  ((%audio-macos-cap-start-native (sr int64) (channels int64) (device string) -> int64)
+   (c-inline "[&]() -> int64_t {
+#ifdef __APPLE__
+      int64_t sr = std::max<int64_t>(4000, v_sr);
+      int64_t ch = std::max<int64_t>(1, v_channels);
+      auto sess = std::make_shared<LtMacAudioCap>();
+      sess->sr = sr;
+      sess->channels = ch;
+
+      AudioStreamBasicDescription fmt{};
+      fmt.mSampleRate       = static_cast<Float64>(sr);
+      fmt.mFormatID         = kAudioFormatLinearPCM;
+      fmt.mFormatFlags      = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+      fmt.mFramesPerPacket  = 1;
+      fmt.mChannelsPerFrame = static_cast<UInt32>(ch);
+      fmt.mBitsPerChannel   = 32;
+      fmt.mBytesPerFrame    = static_cast<UInt32>(ch * sizeof(float));
+      fmt.mBytesPerPacket   = fmt.mBytesPerFrame;
+
+      OSStatus st = AudioQueueNewInput(&fmt, lt_aq_input_cb, sess.get(), nullptr, nullptr, 0, &sess->queue);
+      if (st != noErr || !sess->queue) {
+        throw litorch::LispError(\"audio-capture-start: CoreAudio AudioQueueNewInput failed (OSStatus=\" + std::to_string(st) + \")\");
+      }
+
+      if (!v_device.empty() && v_device != \"default\") {
+        CFStringRef uid_cf = CFStringCreateWithCString(kCFAllocatorDefault, v_device.c_str(), kCFStringEncodingUTF8);
+        if (uid_cf) {
+          OSStatus dev_st = AudioQueueSetProperty(sess->queue, kAudioQueueProperty_CurrentDevice, &uid_cf, sizeof(uid_cf));
+          CFRelease(uid_cf);
+          if (dev_st != noErr) {
+            AudioQueueDispose(sess->queue, true);
+            throw litorch::LispError(\"audio-capture-start: failed to select CoreAudio device '\" + v_device + \"' (OSStatus=\" + std::to_string(dev_st) + \")\");
+          }
+        }
+      }
+
+      sess->running.store(true);
+      UInt32 frames_per_buf = static_cast<UInt32>(std::max<int64_t>(256, sr / 50));
+      UInt32 buf_bytes = frames_per_buf * fmt.mBytesPerFrame;
+      for (int i = 0; i < 4; ++i) {
+        AudioQueueBufferRef buf = nullptr;
+        st = AudioQueueAllocateBuffer(sess->queue, buf_bytes, &buf);
+        if (st != noErr || !buf) {
+          sess->running.store(false);
+          AudioQueueDispose(sess->queue, true);
+          throw litorch::LispError(\"audio-capture-start: AudioQueueAllocateBuffer failed (OSStatus=\" + std::to_string(st) + \")\");
+        }
+        AudioQueueEnqueueBuffer(sess->queue, buf, 0, nullptr);
+      }
+
+      st = AudioQueueStart(sess->queue, nullptr);
+      if (st != noErr) {
+        sess->running.store(false);
+        AudioQueueDispose(sess->queue, true);
+        throw litorch::LispError(\"audio-capture-start: CoreAudio AudioQueueStart failed (OSStatus=\" + std::to_string(st) + \" — check macOS Microphone permissions)\");
+      }
+
+      std::lock_guard<std::mutex> lk(g_mac_cap_mu);
+      int64_t id = g_mac_cap_next_id++;
+      g_mac_caps[id] = sess;
+      return id;
+#else
+      (void)v_sr; (void)v_channels; (void)v_device;
+      throw litorch::LispError(\"CoreAudio capture is only available on macOS\");
+#endif
+   }()"))
+
+  ((%audio-macos-cap-read-native (id int64) -> tensor)
+   (c-inline "[&]() -> torch::Tensor {
+#ifdef __APPLE__
+      std::shared_ptr<LtMacAudioCap> sess;
+      {
+        std::lock_guard<std::mutex> lk(g_mac_cap_mu);
+        auto it = g_mac_caps.find(v_id);
+        if (it == g_mac_caps.end()) return torch::empty({0}, torch::kFloat32);
+        sess = it->second;
+      }
+      std::vector<float> chunk;
+      {
+        std::lock_guard<std::mutex> lk(sess->mu);
+        chunk.swap(sess->pending);
+      }
+      return lt_interleaved_to_tensor(chunk, sess->channels);
+#else
+      (void)v_id;
+      return torch::empty({0}, torch::kFloat32);
+#endif
+   }()"))
+
+  ((%audio-macos-cap-alive-native (id int64) -> bool)
+   (c-inline "[&]() -> bool {
+#ifdef __APPLE__
+      std::lock_guard<std::mutex> lk(g_mac_cap_mu);
+      auto it = g_mac_caps.find(v_id);
+      return it != g_mac_caps.end() && it->second->running.load(std::memory_order_relaxed);
+#else
+      (void)v_id;
+      return false;
+#endif
+   }()"))
+
+  ((%audio-macos-cap-stop-native (id int64) -> tensor)
+   (c-inline "[&]() -> torch::Tensor {
+#ifdef __APPLE__
+      std::shared_ptr<LtMacAudioCap> sess;
+      {
+        std::lock_guard<std::mutex> lk(g_mac_cap_mu);
+        auto it = g_mac_caps.find(v_id);
+        if (it == g_mac_caps.end()) return torch::empty({0}, torch::kFloat32);
+        sess = it->second;
+        g_mac_caps.erase(it);
+      }
+      sess->running.store(false);
+      if (sess->queue) {
+        AudioQueueStop(sess->queue, true);
+        AudioQueueDispose(sess->queue, true);
+        sess->queue = nullptr;
+      }
+      std::vector<float> tail;
+      {
+        std::lock_guard<std::mutex> lk(sess->mu);
+        tail.swap(sess->pending);
+      }
+      return lt_interleaved_to_tensor(tail, sess->channels);
+#else
+      (void)v_id;
+      return torch::empty({0}, torch::kFloat32);
+#endif
+   }()"))
+
+  ((%audio-sleep-ms-native (ms int64) -> bool)
+   (c-inline "[&]() -> bool {
+#ifdef __APPLE__
+      std::this_thread::sleep_for(std::chrono::milliseconds(std::max<int64_t>(1, v_ms)));
+#else
+      (void)v_ms;
+#endif
+      return true;
    }()")))
 
 ;; ==================== 2. Audio I/O, Playback & Utilities ====================
@@ -456,10 +743,27 @@ and `[channels=1]`. Returns a float32 tensor `[N]` (mono) or `[C, N]` in `[-1, 1
 
 (define (audio-input-devices)
   "Return available audio input devices as a list of `(device-id . friendly-label)` pairs.
-Always includes `(\"default\" . \"System Default Microphone\")` first."
+Always includes `(\"default\" . \"System Default Microphone\")` first.
+Enumerates native CoreAudio input devices on macOS and PipeWire/PulseAudio sources on Linux."
   (let ((base (list (cons "default" "System Default Microphone"))))
     (if (eq? (os-platform) 'macos)
-        base
+        (try
+          (let ((raw (%audio-macos-input-devices-native)))
+            (if (= (string-length raw) 0)
+                base
+                (let* ((lines (%audio-split-char raw #\newline))
+                       (parsed
+                         (let loop ((ls lines) (acc '()))
+                           (if (null? ls)
+                               (reverse acc)
+                               (let ((cols (%audio-split-char (car ls) #\tab)))
+                                 (if (< (length cols) 2)
+                                     (loop (cdr ls) acc)
+                                     (loop (cdr ls)
+                                           (cons (cons (car cols) (string-append "[Mic] " (cadr cols)))
+                                                 acc))))))))
+                  (append base parsed))))
+          (catch _ base))
         (try
           (let ((res (exec-argv (list "pactl" "list" "short" "sources"))))
             (if (not (= (car res) 0))
@@ -486,52 +790,169 @@ Always includes `(\"default\" . \"System Default Microphone\")` first."
                   (append base parsed))))
           (catch _ base)))))
 
+(define %audio-os-mod #f)
+(define (%audio-os!)
+  (unless %audio-os-mod
+    (set! %audio-os-mod (import-module "os")))
+  %audio-os-mod)
+
+(define (audio-capture-start . rest)
+  "Start non-blocking live microphone capture and return a capture handle.
+Usage: `(audio-capture-start [sr=16000] [channels=1] [device=\"default\"])`
+On macOS, streams directly in-process via native CoreAudio / AudioToolbox (`AudioQueueNewInput`)
+with zero external CLI dependencies. On Linux, streams via `parec` or `arecord`."
+  (let* ((sr       (if (>= (length rest) 1) (car rest) 16000))
+         (channels (if (>= (length rest) 2) (cadr rest) 1))
+         (device0  (if (>= (length rest) 3) (caddr rest) "default"))
+         (device   (if (and (string? device0) (> (string-length device0) 0)) device0 "default")))
+    (if (eq? (os-platform) 'macos)
+        (let ((id (%audio-macos-cap-start-native sr channels device)))
+          (make-dict 'backend 'coreaudio 'id id 'sr sr 'channels channels 'device device))
+        (let* ((os-m     (%audio-os!))
+               (spawn-fn (module-ref os-m 'spawn))
+               (sr-s     (format "~a" sr))
+               (ch-s     (format "~a" channels))
+               (use-dev? (not (string=? device "default")))
+               (pcm-path (format "~a/litorch_live_cap_~a.pcm"
+                                 (system-temp-dir)
+                                 (inexact->exact (floor (* 1000.0 (time-ms))))))
+               (proc     (try
+                           (spawn-fn (append (list "parec" "--raw" "--format=s16le"
+                                                   (string-append "--rate=" sr-s)
+                                                   (string-append "--channels=" ch-s)
+                                                   "--latency-msec=25")
+                                             (if use-dev? (list "-d" device) '())
+                                             (list pcm-path))
+                                     'stdin #f 'stdout #f 'stderr #t)
+                           (catch _
+                             (spawn-fn (append (list "arecord" "-q" "-t" "raw" "-f" "S16_LE"
+                                                     "-r" sr-s "-c" ch-s)
+                                               (if use-dev? (list "-D" device) '())
+                                               (list pcm-path))
+                                       'stdin #f 'stdout #f 'stderr #t)))))
+          (make-dict 'backend 'pcm-proc 'proc proc 'file pcm-path 'byte-offset 0
+                     'sr sr 'channels channels 'device device)))))
+
+(define (audio-capture-read cap)
+  "Drain and return newly captured audio samples since the previous call as a `float32` tensor
+(`[N]` for mono, `[C, N]` for multi-channel, or empty `[0]` if no new samples arrived yet)."
+  (if (eq? (dict-ref cap 'backend) 'coreaudio)
+      (%audio-macos-cap-read-native (dict-ref cap 'id))
+      (let ((path (dict-ref cap 'file))
+            (off  (dict-ref cap 'byte-offset))
+            (ch   (dict-ref cap 'channels)))
+        (if (and path (file-exists? path))
+            (let* ((chunk (audio-read-pcm-s16 path off ch))
+                   (frames (if (= ch 1) (chunk 'numel) (if (= (chunk 'numel) 0) 0 (chunk 'size 1)))))
+              (when (> frames 0)
+                (dict-set! cap 'byte-offset (+ off (* frames ch 2))))
+              chunk)
+            (tensor-empty '(0) 'dtype 'float32)))))
+
+(define (audio-capture-alive? cap)
+  "Return `#t` while the live capture session `cap` is actively running."
+  (if (eq? (dict-ref cap 'backend) 'coreaudio)
+      (%audio-macos-cap-alive-native (dict-ref cap 'id))
+      (let ((p (dict-ref cap 'proc #f)))
+        (and p (try (p 'alive?) (catch _ #f))))))
+
+(define (audio-capture-stop! cap)
+  "Stop live microphone capture session `cap`, clean up OS handles / temporary files,
+and return any remaining unread audio samples as a `float32` tensor."
+  (if (eq? (dict-ref cap 'backend) 'coreaudio)
+      (%audio-macos-cap-stop-native (dict-ref cap 'id))
+      (let ((p    (dict-ref cap 'proc #f))
+            (path (dict-ref cap 'file #f))
+            (off  (dict-ref cap 'byte-offset 0))
+            (ch   (dict-ref cap 'channels 1)))
+        (when p
+          (try (p 'terminate!) (catch _ #f))
+          (try (p 'wait 0.4)   (catch _ #f))
+          (when (try (p 'alive?) (catch _ #f))
+            (try (p 'kill! 'SIGKILL) (catch _ #f))
+            (try (p 'wait 0.2)       (catch _ #f)))
+          (dict-set! cap 'proc #f))
+        (let ((tail (if (and path (file-exists? path))
+                        (audio-read-pcm-s16 path off ch)
+                        (tensor-empty '(0) 'dtype 'float32))))
+          (when (and path (file-exists? path))
+            (try (remove-path! path) (catch _ #f)))
+          (dict-set! cap 'file #f)
+          tail))))
+
 (define (audio-record dur-sec . rest)
   "Record `dur-sec` seconds of audio from the microphone into a float32 tensor in `[-1, 1]`.
 Usage: `(audio-record dur-sec [sr=16000] [channels=1] [device=#f])`
-Uses PulseAudio/PipeWire (`parec`), ALSA (`arecord`), or SoX (`rec`)."
+Uses native CoreAudio (`AudioQueueNewInput`) on macOS, or PulseAudio/PipeWire (`parec`) / ALSA (`arecord`) on Linux."
   (let* ((sr       (if (>= (length rest) 1) (car rest) 16000))
          (channels (if (>= (length rest) 2) (cadr rest) 1))
          (device   (if (>= (length rest) 3) (caddr rest) #f))
-         (tmp      (format "~a/litorch_audio_rec_~a.pcm"
-                           (system-temp-dir)
-                           (inexact->exact (floor (* 1000.0 (time-ms))))))
-         (n-target (max 1 (inexact->exact (round (* dur-sec sr)))))
-         (sr-s     (format "~a" sr))
-         (ch-s     (format "~a" channels))
-         (dur-s    (format "~a" (+ dur-sec 0.15)))
-         (use-dev? (and (string? device) (> (string-length device) 0) (not (string=? device "default")))))
-    (try
-      (begin
-        (let ((r
-               (if (eq? (os-platform) 'macos)
-                   (exec-argv (list "rec" "-q" "-t" "raw" "-b" "16" "-e" "signed-integer"
-                                    "-L" "-r" sr-s "-c" ch-s tmp "trim" "0" (format "~a" dur-sec)))
-                   (let* ((parec-args (append (list "timeout" "-s" "INT" dur-s
-                                                    "parec" "--raw" "--format=s16le"
-                                                    (string-append "--rate=" sr-s)
-                                                    (string-append "--channels=" ch-s)
-                                                    "--latency-msec=25")
-                                              (if use-dev? (list "-d" device) '())
-                                              (list tmp)))
-                          (r1 (try (exec-argv parec-args) (catch _ (list 127 "")))))
-                     (if (or (= (car r1) 0) (= (car r1) 124) (= (car r1) 130))
-                         r1
-                         (exec-argv (append (list "arecord" "-q" "-t" "raw" "-f" "S16_LE"
-                                                  "-r" sr-s "-c" ch-s
-                                                  "-d" (format "~a" (max 1 (inexact->exact (ceiling dur-sec)))))
-                                            (if use-dev? (list "-D" device) '())
-                                            (list tmp))))))))
-          (let ((wav (audio-read-pcm-s16 tmp 0 channels)))
-            (remove-path! tmp)
-            (when (= (wav 'numel) 0)
-              (error (format "audio-record: captured 0 samples (backend exit ~a: ~a)" (car r) (cadr r))))
-            (if (= channels 1)
-                (if (> (wav 'size 0) n-target) (wav [:n-target]) wav)
-                (if (> (wav 'size 1) n-target) (wav [:, :n-target]) wav)))))
-      (catch err
-        (when (file-exists? tmp) (remove-path! tmp))
-        (error err)))))
+         (n-target (max 1 (inexact->exact (round (* dur-sec sr))))))
+    (if (eq? (os-platform) 'macos)
+        (let* ((dev-str (if (and (string? device) (> (string-length device) 0)) device "default"))
+               (cap     (audio-capture-start sr channels dev-str))
+               (end-ms  (+ (time-ms) (* (+ dur-sec 0.08) 1000.0)))
+               (chunks  '())
+               (got     0))
+          (try
+            (begin
+              (let loop ()
+                (when (and (< got n-target) (< (time-ms) end-ms))
+                  (%audio-sleep-ms-native 20)
+                  (let* ((c  (audio-capture-read cap))
+                         (nf (if (= channels 1) (c 'numel) (if (= (c 'numel) 0) 0 (c 'size 1)))))
+                    (when (> nf 0)
+                      (set! chunks (cons c chunks))
+                      (set! got (+ got nf))))
+                  (loop)))
+              (let* ((tail (audio-capture-stop! cap))
+                     (nt   (if (= channels 1) (tail 'numel) (if (= (tail 'numel) 0) 0 (tail 'size 1)))))
+                (when (> nt 0)
+                  (set! chunks (cons tail chunks))
+                  (set! got (+ got nt)))
+                (when (= got 0)
+                  (error "audio-record: captured 0 samples from CoreAudio microphone (check macOS Microphone permissions)"))
+                (let ((wav (tensor-cat (reverse chunks) (if (= channels 1) 0 1))))
+                  (if (= channels 1)
+                      (if (> (wav 'size 0) n-target) (wav [:n-target]) wav)
+                      (if (> (wav 'size 1) n-target) (wav [:, :n-target]) wav)))))
+            (catch err
+              (try (audio-capture-stop! cap) (catch _ #f))
+              (error err))))
+        (let* ((tmp      (format "~a/litorch_audio_rec_~a.pcm"
+                                 (system-temp-dir)
+                                 (inexact->exact (floor (* 1000.0 (time-ms))))))
+               (sr-s     (format "~a" sr))
+               (ch-s     (format "~a" channels))
+               (dur-s    (format "~a" (+ dur-sec 0.15)))
+               (use-dev? (and (string? device) (> (string-length device) 0) (not (string=? device "default")))))
+          (try
+            (begin
+              (let* ((parec-args (append (list "timeout" "-s" "INT" dur-s
+                                               "parec" "--raw" "--format=s16le"
+                                               (string-append "--rate=" sr-s)
+                                               (string-append "--channels=" ch-s)
+                                               "--latency-msec=25")
+                                         (if use-dev? (list "-d" device) '())
+                                         (list tmp)))
+                     (r1 (try (exec-argv parec-args) (catch _ (list 127 ""))))
+                     (r  (if (or (= (car r1) 0) (= (car r1) 124) (= (car r1) 130))
+                             r1
+                             (exec-argv (append (list "arecord" "-q" "-t" "raw" "-f" "S16_LE"
+                                                      "-r" sr-s "-c" ch-s
+                                                      "-d" (format "~a" (max 1 (inexact->exact (ceiling dur-sec)))))
+                                                (if use-dev? (list "-D" device) '())
+                                                (list tmp))))))
+                (let ((wav (audio-read-pcm-s16 tmp 0 channels)))
+                  (remove-path! tmp)
+                  (when (= (wav 'numel) 0)
+                    (error (format "audio-record: captured 0 samples (backend exit ~a: ~a)" (car r) (cadr r))))
+                  (if (= channels 1)
+                      (if (> (wav 'size 0) n-target) (wav [:n-target]) wav)
+                      (if (> (wav 'size 1) n-target) (wav [:, :n-target]) wav)))))
+            (catch err
+              (when (file-exists? tmp) (remove-path! tmp))
+              (error err)))))))
 
 (define (audio-to-mono x)
   "Convert stereo/multi-channel [C, N] waveform to mono [N] by channel averaging."
