@@ -150,11 +150,14 @@
           (dict-ref hw 'ov-devices)))
 
 (define (%at-tensor-max-abs-err ref cand)
+  "Compute scale-normalized max error `max(|ref - cand|) / max(1.0, max(|ref|))` so deep
+networks whose output logits exceed 1.0 are judged consistently across scales."
   (no-grad
-    (let* ((a ((ref  'detach) 'to 'cpu 'float32))
-           (b ((cand 'detach) 'to 'cpu 'float32))
-           (diff (abs (- a b)))
-           (mx   ((diff 'max) 'item))
+    (let* ((a     ((ref  'detach) 'to 'cpu 'float32))
+           (b     ((cand 'detach) 'to 'cpu 'float32))
+           (scale (max 1.0 (((abs a) 'max) 'item)))
+           (diff  (/ (abs (- a b)) scale))
+           (mx    ((diff 'max) 'item))
            ;; NaN check: NaN != NaN
            (finite? (and (= mx mx) (< mx 1e30))))
       (if finite? mx 1e30))))
@@ -595,7 +598,11 @@ inference wrappers plus the full ranked benchmark leaderboard."
                                     (with-autocast dev amp (model 'forward xd))
                                     (model 'forward xd))))
                      (err (%at-tensor-max-abs-err ref-out chk-out))
-                     (tol (if amp atol (min 1e-2 atol))))
+                     ;; On NVIDIA Ampere+/Hopper, default cuDNN FP32 convolutions use TF32 (10-bit mantissa),
+                     ;; which has ~0.01-0.04 normalized drift across deep ConvNets vs IEEE-754 CPU FP32.
+                     (tol (cond (amp atol)
+                                ((eq? dev 'cuda) (min 0.06 atol))
+                                (else (min 1e-2 atol)))))
                 (if (> err tol)
                     (begin
                       (dict-set! c 'max-err err)
@@ -668,7 +675,9 @@ inference wrappers plus the full ranked benchmark leaderboard."
                                       (with-autocast dev amp (m0 'forward xd))
                                       (m0 'forward xd))))
                            (err (%at-tensor-max-abs-err ref-out out))
-                           (tol (if amp atol (min 1e-2 atol))))
+                           (tol (cond (amp atol)
+                                      ((eq? dev 'cuda) (min 0.06 atol))
+                                      (else (min 1e-2 atol)))))
                       (if (> err tol)
                           (begin
                             (dict-set! c 'max-err err)

@@ -25,13 +25,13 @@ Always **profile before optimizing**, then climb this ladder from highest-levera
 
 | Priority | Bottleneck | Tool in LiTorch | Effort | Typical Speedup |
 | :---: | :--- | :--- | :---: | :---: |
-| **0 (Auto)** | Don't know which backend/precision is fastest | `packages/dl_opt` (`auto-tune-model`) | 1 call | Automatically picks best plan (**3×–76×**) |
+| **0 (Auto)** | Don't know which backend/precision is fastest | `packages/dl_opt` (`auto-tune-model`) | 1 call | Automatically picks best plan (**3×–206×**) |
 | **1** | Shape bugs / wasted runs | `packages/shape_verify` (`verify-model-shapes`) | 1 line | Zero runtime cost |
 | **2** | Unknown hotspot | `lib/profile.scm` (`profile-model`, `profile-run`, `memory-report`) | 2 lines | Finds true bottleneck |
 | **3** | Data-loading & augmentation stalls | `DataLoader` `'num-workers 4` (`lib/data.scm` C++17 `PrefetchDataLoader`) | 1 arg | **2×–4×** loader throughput |
 | **4** | CPU-bound tensor math | `(net 'to! (torch-default-device))` (CUDA / XPU / MPS) | 1 line | **5×–20×** |
 | **5** | FP32 memory / compute bound on GPU | `(with-autocast dev 'bfloat16 ...)` (AMP) | 1 form | **1.5×–3×** on Convs & Transformers |
-| **6** | Memory-bound norms / SwiGLU / LLM head | `packages/triton` (`nn-enable-triton!`, `triton-cross-entropy`, `define-triton-fused`) | 0–1 lines | **1.6×–5.9×** on GPU |
+| **6** | Memory-bound norms / SwiGLU / LLM head | `packages/triton` (`nn-enable-triton!`, `triton-cross-entropy`, `define-triton-fused`) | 0–1 lines | **1.6×–6.5×** on GPU |
 | **7** | Custom elementwise / mathematical subgraphs | `packages/dl_opt` (`define-optimized`, `dl-opt-matmul`) & `packages/ad_compile` (`define-native-vjp-batch`) | 1 macro | **1.5×–15×** |
 | **8** | Scalar / preprocessing / custom-op loops | `define-native` + OpenMP `parallel-for` + `define-native-autograd` + `c-inline` | 1 function | **3.5×** (OpenMP) to **76×** (vs VM/Python) |
 | **9** | Static inference latency | `(model 'eval!)`, `(no-grad ...)`, `(optimize-sequential model)`, `(ov-export-module ...)` | 2 lines | **2×–76×** vs eager CPU |
@@ -83,6 +83,18 @@ Running [`examples/homoiconic-ai/autotune_model_demo.scm`](../examples/homoiconi
 | **4-Layer MLP** (`B=256, 512→1024→10`) | `xpu-fp32` (`3.37 ms`) | **4.18×** | `openvino-GPU-fp16` (`0.24 ms`) | **10.25×** |
 | **Sequential ConvNet** (`Conv+BN+Drop, B=32`) | `xpu-amp-bf16` (`1.73 ms`) | **11.27×** | `openvino-GPU-fp32` (`0.29 ms`) | **10.74×** |
 | **LLaMA-Style GPT** (`4L/6H/384D, V=4096`) | `xpu-amp-bf16-triton` (`34.52 ms`) | **3.31×** | `xpu-amp-bf16-triton` (`3.95 ms`) | **9.61×** |
+
+Running the same auto-tuner on an **NVIDIA H200 SXM** (`141 GB HBM3e @ 4.8 TB/s`, PyTorch `2.15.0+cu132`, CUDA `13.4`, Triton `3.9.0`) demonstrates how `auto-tune-model` adapts not only to the **architecture**, but also to the **batch/token scale**:
+
+| Model (on NVIDIA H200 SXM) | Selected Training Plan | Train Speedup | Selected Inference Plan | Infer Speedup |
+| :--- | :--- | :---: | :--- | :---: |
+| **4-Layer MLP** (`B=256, 512→1024×3→10`) | `cuda-fp32-triton` (`0.89 ms`) | **10.23×** | `cuda-fp32-triton` (`0.11 ms`) | **16.68×** |
+| **Sequential ConvNet** (`Conv+BN+Drop, B=32`) | `cuda-fp32-triton` (`1.29 ms`) | **10.86×** | `cuda-fp32-folded` (`0.13 ms`) | **10.56×** |
+| **ResNet-18** (`small-stem, 3×64×64, B=32`) | `cuda-amp-bf16` (`8.02 ms`) | **130.88×** | `cuda-amp-bf16-triton` (`1.44 ms`) | **205.87×** |
+| **Small GPT** (`6L/6H/384D, V=8192, B=4, T=128`) | `cuda-fp32` (`11.13 ms`) | **6.85×** | `cuda-fp32` (`2.01 ms`) | **9.59×** |
+| **Datacenter GPT** (`6L/8H/512D, V=32k, B=32, T=256`) | `cuda-amp-bf16-triton` (`17.52 ms`) | **143.10×** | `cuda-amp-bf16-triton` (`4.83 ms`) | **128.45×** |
+
+> **Why auto-tuning matters on datacenter GPUs:** On an H200 (`4.8 TB/s`), a tiny `B=4, T=128` GPT executes each layer in tens of microseconds—so AMP autocast & custom-kernel wrapper dispatch cost *more* than the bandwidth saved (`11.13 ms` `cuda-fp32` vs `15.18 ms` `cuda-amp-bf16-triton`). At production batch (`B=32, T=256, V=32,000`), Tensor Cores and memory bandwidth dominate and `auto-tune-model` automatically flips to `cuda-amp-bf16-triton` (`17.52 ms` vs `21.71 ms` `cuda-fp32`).
 
 ---
 
@@ -158,6 +170,48 @@ Measured on macOS (**Apple M5 GPU**, zero Python even on cache misses) with `./l
 | `nnlib` `RMSNorm` (`[4096 × 1024]`, auto-dispatched) | 1.48 ms | **0.29 ms** | **5.03×** |
 | Streaming `triton-cross-entropy` (`N=512, V=32,000`) | 2.19 ms | **0.53 ms** | **4.11×** |
 | `dl_opt` `define-optimized` (9-op gated block, 4M floats) | 2.75 ms | **0.47 ms** | **5.89×** |
+
+### 3.7 NVIDIA H200 SXM Datacenter Benchmarks & Python PyTorch Comparison
+
+Measured on Linux (**NVIDIA H200 SXM**, 141 GB HBM3e @ 4.8 TB/s, Hopper `sm_90a`, 16 CPU threads, PyTorch `2.15.0+cu132`, CUDA `13.4`, Triton `3.9.0`, `g++ 13.3 -O3 -march=native`), comparing LiTorch **without auto-tune**, **with AOT Triton CUBIN**, **with `auto-tune-model`**, and **head-to-head against Python PyTorch (`Eager` & `torch.compile`)** on the exact same GPU and `libtorch_cuda.so`:
+
+#### 3.7.1 Core H200 Compute, AOT Triton CUBIN Kernels & OpenMP
+
+| Workload | Baseline | LiTorch Optimized | Result / Speedup |
+| :--- | :---: | :---: | :---: |
+| **BF16 Tensor Core GEMM** (`[8192 × 8192]`) | — | **1.38 ms** (`matmul`) | **795.7 TFLOPS** |
+| **BF16 `RMSNorm`** (`[65536 × 4096]`, fwd) | 1.68 ms (eager CUDA) | **0.304 ms** (`triton-rmsnorm`) | **5.50×** |
+| **Streaming `triton-cross-entropy`** (`[4096 × 128,256]` Llama-3 vocab, BF16 fwd) | 2.80 ms (eager CUDA) | **0.428 ms** (AOT Triton CUBIN) | **6.53×** (zero 2 GiB `[N,V]` buffer) |
+| **Streaming `triton-cross-entropy`** (`[4096 × 128,256]` BF16 fwd + bwd) | 7.66 ms (LiTorch eager) / 6.13 ms (PyTorch eager) | **2.22 ms** (AOT Triton CUBIN) | **3.45× vs LiTorch / 2.76× vs PyTorch eager** |
+| **`dl_opt` `define-optimized`** (9-op gated block, `67M` fp32 = 805 MB I/O, fwd) | 0.948 ms (eager CUDA) | **0.188 ms** (AOT Triton CUBIN) | **5.03× (4.28 TB/s HBM3e)** |
+| **`define-triton-fused`** (9-op gated block, `67M` fp32, fwd + bwd) | 3.82 ms (LiTorch eager) / 3.03 ms (PyTorch eager) | **1.10 ms** (AOT Triton CUBIN) | **3.47× vs LiTorch / 2.75× vs PyTorch eager** |
+| **Custom Native C++17 Kernel** (`4.19M` floats on CPU) | 15.07 ms (1 thread) | **1.92 ms** (`parallel-for` OpenMP 16 thr) | **7.83×** |
+
+#### 3.7.2 End-to-End Architecture Ablation (No Auto-Tune vs Triton vs `auto-tune-model` vs Python PyTorch)
+
+*All latencies below are synchronized `ms/step` (Train: `zero-grad` + fwd + loss + `backward!` + `AdamW step!`) and `ms/batch` (Infer: `eval!` + `no-grad` fwd) on the same H200 GPU:*
+
+| Architecture & Mode | CPU FP32 | LiTorch CUDA FP32 *(no Triton)* | LiTorch CUDA + Triton *(FP32 / AMP bf16)* | LiTorch `auto-tune-model` *(Winner)* | Python PyTorch Eager *(FP32 / AMP bf16)* | Python `torch.compile` *(AMP bf16)* |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **4-Layer MLP** (`B=256, 512→1024×3→10`) — **Train** | 9.93 ms | 0.89 ms | 0.89 / 1.22 ms | **0.89 ms** *(`cuda-fp32-triton`)* | 0.95 / 1.14 ms | 1.21 ms |
+| **4-Layer MLP** (`B=256`) — **Infer** | 2.12 ms | 0.12 ms | 0.11 / 0.14 ms | **0.11 ms** *(`cuda-fp32-triton`)* | 0.12 / 0.20 ms | 0.20 ms |
+| **ResNet-18** (`3×64×64, B=32`) — **Train** | 761.26 ms | 9.07 ms | 8.64 / 8.05 ms | **8.02 ms** *(`cuda-amp-bf16`)* | 7.42 / 6.49 ms | **5.64 ms** |
+| **ResNet-18** (`3×64×64, B=32`) — **Infer** | 151.25 ms | 1.78 ms | 1.78 / 1.44 ms | **1.44 ms** *(`cuda-amp-bf16-triton`)* | 1.78 / 1.98 ms | **0.90 ms** |
+| **TransformerBlock** (`D=512, H=8, B=8, T=256`) — **Train** | 47.75 ms | 1.87 ms | 2.80 / 3.08 ms | **1.87 ms** *(`cuda-fp32`)* | 1.99 / 2.42 ms | 2.03 ms |
+| **TransformerBlock** (`D=512, H=8, B=8, T=256`) — **Infer** | 13.48 ms | 0.35 ms | 0.53 / 0.61 ms | **0.35 ms** *(`cuda-fp32`)* | 0.36 / 0.61 ms | **0.33 ms** |
+| **TransformerBlock** (`D=1024, H=16, B=32, T=512`) — **Train** | — | 14.53 ms | 14.16 / **7.67 ms** | **7.67 ms** *(`cuda-amp-bf16-triton`)* | 13.34 / 7.05 ms | **3.70 ms** |
+| **TransformerBlock** (`D=1024, H=16, B=32, T=512`) — **Infer** | — | 4.57 ms | 4.21 / **2.38 ms** | **2.38 ms** *(`cuda-amp-bf16-triton`)* | 4.17 / 2.32 ms | **1.02 ms** |
+| **Small GPT** (`6L/6H/384D, V=8k, B=4, T=128`) — **Train** | 101.17 ms | 11.13 ms | 13.45 / 15.18 ms | **11.13 ms** *(`cuda-fp32`, 46k tok/s)* | 11.29 / 11.81 ms | **5.76 ms** |
+| **Small GPT** (`6L/6H/384D, V=8k, B=4, T=128`) — **Infer** | 20.91 ms | 2.01 ms | 3.18 / 3.69 ms | **2.01 ms** *(`cuda-fp32`, 255k tok/s)* | 2.32 / 3.18 ms | **1.23 ms** |
+| **Datacenter GPT** (`6L/8H/512D, V=32k, B=32, T=256`) — **Train** | 2,507.5 ms | 23.28 ms | 21.05 / **16.81 ms**† | **16.81 ms**† *(`487k tok/s`)* | 20.34 / 16.19 ms | **8.97 ms** |
+| **Datacenter GPT** (`6L/8H/512D, V=32k, B=32, T=256`) — **Infer** | 620.9 ms | 5.93 ms | 5.27 / **4.83 ms** | **4.83 ms** *(`1.70M tok/s`)* | 5.30 / 4.81 ms | **2.06 ms** |
+
+*(†`16.81 ms` uses `cuda-amp-bf16-triton` + `triton-cross-entropy`; standard `gpt 'loss` with `cuda-amp-bf16-triton` is `17.52 ms`.)*
+
+> **Key takeaways from the H200 LiTorch vs Python PyTorch comparison:**
+> 1. **Zero-Python C++ dispatch beats Eager Python PyTorch on latency-sensitive workloads:** On small/medium batches (`MLP`, small `TransformerBlock`, small `GPT`, and `ResNet-18` inference), LiTorch's C++ bytecode VM + direct `libtorch` calls match or **outperform Eager Python PyTorch** (`0.89 ms` vs `0.95 ms` MLP train; `1.87 ms` vs `1.99 ms` TransformerBlock train; `2.01 ms` vs `2.32 ms` GPT infer; `1.44 ms` vs `1.78 ms` ResNet-18 infer)—and even beat `torch.compile` on 4-layer MLP (`0.89 ms` vs `1.21 ms`).
+> 2. **Parity with Eager PyTorch at datacenter scale, with 2.7×–6.5× wins on targeted Triton ops:** On large `B=32, T=256, V=32k` GPT (`487,258 tok/s` train, `1.70M tok/s` prefill infer), LiTorch matches Eager Python PyTorch (`16.81 ms` vs `16.19 ms` train; `4.83 ms` vs `4.81 ms` infer) with zero Python runtime, while `triton-cross-entropy` (`2.22 ms` vs `6.13 ms` PyTorch Eager) and `define-triton-fused` (`1.10 ms` vs `3.03 ms` PyTorch Eager) beat Eager PyTorch by **2.75×**!
+> 3. **Where `torch.compile` still leads (and how to close the gap in LiTorch):** On multi-layer Transformers at large batch sizes, `torch.compile` (TorchInductor) gains an extra ~1.8×–2.3× (`8.97 ms` vs `16.81 ms`) by fusing QKV split/reshape/transpose + residual adds + linear epilogues across whole blocks and capturing CUDA Graphs. In LiTorch, use `triton-add-rmsnorm` (fusing residual + RMSNorm) and `define-triton-fused` / `define-optimized` on custom residual/gating paths to capture the bulk of those bandwidth savings without Python or Dynamo graph breaks.
 
 ---
 
@@ -507,7 +561,8 @@ make -j$(nproc) USE_CUDA=1 NATIVE_ARCH=1 torch data triton
   - On **Ampere / Ada / Hopper / Blackwell** (RTX 30xx/40xx/50xx, A100, H100, B200): always wrap forward+loss in **`(with-autocast 'cuda 'bfloat16 ...)`** (zero loss-scaling hassle, full Tensor Core throughput).
   - On **Volta / Turing** (V100, T4, RTX 20xx): use `'float16`.
   - **Dimension alignment**: Keep hidden sizes, channel counts, batch sizes, and vocabulary sizes multiples of **8** (FP16/BF16) or **16/64** (Hopper/Blackwell TMA) to maximize Tensor Core occupancy.
-- **Zero-Python AOT Triton CUBIN/PTX**: `packages/triton` compiles kernels via `triton` once per content hash to `.cubin`/`.ptx` in `build/triton_cache/`, then launches them straight through the CUDA Driver API (`libcuda.so.1`) onto `c10::cuda::getCurrentCUDAStream()` with **zero Python overhead**.
+- **Zero-Python AOT Triton CUBIN/PTX**: `packages/triton` compiles kernels via `triton` once per content hash to `.cubin`/`.ptx` in `build/triton_cache/`, then launches them straight through the CUDA Driver API (`libcuda.so.1`) onto `c10::cuda::getCurrentCUDAStream()` with **zero Python overhead** (reaching **4.28 TB/s** HBM3e bandwidth and **5.0×–6.5×** speedups on NVIDIA H200 — see [Section 3.7](#37-nvidia-h200-sxm-datacenter-benchmarks--python-pytorch-comparison)).
+- **Batch-scale auto-tuning (`auto-tune-model`)**: On ultra-high-bandwidth GPUs like H100/H200/B200 (where cuDNN/cuBLAS use `TF32` Tensor Cores automatically even in FP32 mode), micro-batches can run faster in `cuda-fp32` while large batches win in `cuda-amp-bf16-triton`; run `(auto-tune-model model sample-x)` to benchmark and cache the exact winner per `(model, shape)`.
 - **Autotuning**: Wrap custom `define-triton` kernels with **`triton-autotune`** across `BLOCK` (`128..2048`) and `num-warps` (`2, 4, 8`) to saturate SM warps on your exact GPU generation.
 - **Zero-GIL DataLoader + Timing**: Use `(DataLoader X Y 'batch-size 128 'num-workers 4 'prefetch 8 'device 'cuda)` to keep the GPU fed, and always call `(torch-cuda-synchronize!)` before measuring latency.
 - **Multi-GPU & Slurm HPC**: Use `packages/remote_session` (`(rs.connect 'host "..." 'gpu 0 'slurm '((partition . "gpu") (gres . "gpu:1") ...))`) or `WorkerPool` across multiple worker processes (each pinned via `CUDA_VISIBLE_DEVICES`).
