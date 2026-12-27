@@ -120,8 +120,12 @@ def build_target(backend_req):
     elif backend == "cuda":
         if not torch.cuda.is_available():
             raise RuntimeError("Requested backend=cuda, but torch.cuda.is_available() is False")
-        maj, minor = torch.cuda.get_device_capability(0)
-        return "cuda", GPUTarget("cuda", maj * 10 + minor, 32)
+        try:
+            import triton
+            return "cuda", triton.runtime.driver.active.get_current_target()
+        except Exception:
+            maj, minor = torch.cuda.get_device_capability(0)
+            return "cuda", GPUTarget("cuda", maj * 10 + minor, 32)
     else:
         raise ValueError(f"Unsupported Triton backend: {backend}")
 
