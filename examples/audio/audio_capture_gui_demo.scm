@@ -7,8 +7,9 @@
 ;; in a single interactive Qt 6 GUI built purely in LiTorch (`lib/audio.scm`,
 ;; `lib/image.scm`, `packages/gui`, `packages/os`):
 ;;
-;;   - Live non-blocking microphone capture (PipeWire/PulseAudio `parec`, ALSA
-;;     `arecord`, or macOS SoX `rec`) with device & sample-rate selection
+;;   - Live non-blocking microphone capture (native macOS CoreAudio / AudioToolbox
+;;     `AudioQueueNewInput`, PipeWire/PulseAudio `parec`, or ALSA `arecord`) with
+;;     device & sample-rate selection
 ;;   - Real-time VU Peak/RMS dB meter, live scrolling oscilloscope waveform,
 ;;     live rolling STFT spectrogram (Magma colormap), and live YIN pitch readout
 ;;   - Non-blocking background playback (`paplay` / `aplay` / `afplay`) with a
@@ -107,28 +108,6 @@
 
 ;; ==================== Subprocess Helpers ====================
 
-(define (spawn-recorder-process sr device pcm-path)
-  (let* ((sr-s     (format "~a" sr))
-         (use-dev? (and (string? device) (> (string-length device) 0) (not (string=? device "default")))))
-    (if (eq? (os-platform) 'macos)
-        (os.spawn (list "rec" "-q" "-t" "raw" "-b" "16" "-e" "signed-integer"
-                        "-L" "-r" sr-s "-c" "1" pcm-path)
-                  'stdin #f 'stdout #f 'stderr #t)
-        (try
-          (os.spawn (append (list "parec" "--raw" "--format=s16le"
-                                  (string-append "--rate=" sr-s)
-                                  "--channels=1"
-                                  "--latency-msec=25")
-                            (if use-dev? (list "-d" device) '())
-                            (list pcm-path))
-                    'stdin #f 'stdout #f 'stderr #t)
-          (catch _
-            (os.spawn (append (list "arecord" "-q" "-t" "raw" "-f" "S16_LE"
-                                    "-r" sr-s "-c" "1")
-                              (if use-dev? (list "-D" device) '())
-                              (list pcm-path))
-                      'stdin #f 'stdout #f 'stderr #t))))))
-
 (define (spawn-player-process wav-path)
   (if (eq? (os-platform) 'macos)
       (os.spawn (list "afplay" wav-path) 'stdin #f 'stdout #f 'stderr #t)
@@ -153,9 +132,7 @@
 
     ;; Live recording state
     (recording? #f)
-    (rec-proc #f)
-    (rec-file #f)
-    (rec-byte-offset 0)
+    (rec-cap #f)
     (rec-chunks '())
     (rec-total-samples 0)
     (live-ring #f)
@@ -293,16 +270,11 @@
   ;; ---- Start / Stop Microphone Capture ----
   (method (start-recording!)
     (self 'stop-playback!)
-    (let* ((dev  (self 'selected-device))
-           (path (format "~a/litorch_live_cap_~a.pcm"
-                         (system-temp-dir)
-                         (inexact->exact (floor (* 1000.0 (time-ms)))))))
+    (let ((dev (self 'selected-device)))
       (try
-        (let ((p (spawn-recorder-process sr dev path)))
+        (let ((cap (audio-capture-start sr 1 dev)))
           (setq recording?        #t
-                rec-proc          p
-                rec-file          path
-                rec-byte-offset   0
+                rec-cap           cap
                 rec-chunks        '()
                 rec-total-samples 0
                 live-ring         (tensor-zeros (list (inexact->exact (round (* 2.5 sr)))))
@@ -317,27 +289,19 @@
   (method (stop-recording!)
     (when recording?
       (setq recording? #f)
-      (when rec-proc
-        (try (rec-proc 'terminate!) (catch _ #f))
-        (try (rec-proc 'wait 0.4)   (catch _ #f))
-        (when (try (rec-proc 'alive?) (catch _ #f))
-          (try (rec-proc 'kill! 'SIGKILL) (catch _ #f))
-          (try (rec-proc 'wait 0.2)       (catch _ #f)))
-        (setq rec-proc #f))
-      ;; Drain final PCM bytes written before termination
-      (when (and rec-file (file-exists? rec-file))
-        (let ((tail (audio-read-pcm-s16 rec-file rec-byte-offset 1)))
+      (when rec-cap
+        (let ((tail (try (audio-capture-stop! rec-cap)
+                         (catch _ (tensor-empty '(0) 'dtype 'float32)))))
           (when (> (tail 'numel) 0)
-            (setq rec-chunks (cons tail rec-chunks)
+            (setq rec-chunks        (cons tail rec-chunks)
                   rec-total-samples (+ rec-total-samples (tail 'numel)))))
-        (try (remove-path! rec-file) (catch _ #f))
-        (setq rec-file #f))
+        (setq rec-cap #f))
       (rec-btn 'set-text! "● Record")
       (if (pair? rec-chunks)
           (let ((full (tensor-cat (reverse rec-chunks) 0)))
             (setq rec-chunks '())
             (self 'set-captured-audio! full "Captured from microphone"))
-          (status-lbl 'set-text! "Recording stopped (0 samples captured — check microphone input)."))))
+          (status-lbl 'set-text! "Recording stopped (0 samples captured — check microphone input / permissions)."))))
 
   ;; ---- Install a New Audio Clip & Refresh Analysis / Views ----
   (method (set-captured-audio! sig source-desc)
@@ -498,14 +462,13 @@
   ;; ---- 33ms Live Timer Tick ----
   (method (on-tick!)
     (cond
-      ;; Active Microphone Capture: read newly appended PCM bytes & update live displays
+      ;; Active Microphone Capture: read newly captured samples & update live displays
       (recording?
-       (when (and rec-file (file-exists? rec-file))
-         (let* ((chunk (audio-read-pcm-s16 rec-file rec-byte-offset 1))
+       (when rec-cap
+         (let* ((chunk (audio-capture-read rec-cap))
                 (nnew  (chunk 'numel)))
            (when (> nnew 0)
-             (setq rec-byte-offset   (+ rec-byte-offset (* nnew 2))
-                   rec-chunks        (cons chunk rec-chunks)
+             (setq rec-chunks        (cons chunk rec-chunks)
                    rec-total-samples (+ rec-total-samples nnew))
              ;; Update rolling 2.5s ring buffer
              (let* ((rlen (live-ring 'numel)))
@@ -535,7 +498,7 @@
              (self 'draw-waveform! #f)
              (self 'draw-spectrogram! #f))))
        ;; Check if recorder exited unexpectedly
-       (when (and rec-proc (not (try (rec-proc 'alive?) (catch _ #f))))
+       (when (and rec-cap (not (audio-capture-alive? rec-cap)))
          (self 'stop-recording!)))
 
       ;; Active Background Playback: animate playhead cursor

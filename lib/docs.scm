@@ -91,7 +91,7 @@
 (set-doc! 'audio
   "LiTorch Audio & Speech DSP Library (lib/audio.scm):
   Load via `(import \"audio\")`.
-  I/O & Synth:     audio-load, audio-save!, audio-play, audio-sine, audio-chirp, audio-sawtooth, audio-pulse-train, audio-resample
+  I/O & Synth:     audio-load, audio-save!, audio-play, audio-record, audio-input-devices, audio-capture-start/read/alive?/stop!, audio-sine, audio-chirp, audio-sawtooth, audio-pulse-train, audio-resample
   Filters:         audio-lfilter, audio-filtfilt, audio-fir-lowpass/highpass/bandpass, audio-fir-filter, audio-biquad-*, audio-lowpass/highpass/bandpass/notch/peaking-eq, audio-freqz
   Transforms:      audio-stft, audio-istft, audio-mel-spectrogram, audio-mfcc, audio-cqt-time (Time-Domain CQT), audio-icqt-time
   Cepstrum:        audio-real-cepstrum, audio-power-cepstrum, audio-complex-cepstrum, audio-cepstral-lifter, audio-cepstral-envelope, audio-cepstral-pitch
