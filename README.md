@@ -114,7 +114,7 @@ Self-contained core packages bundled in `packages/` (immediately importable with
   - [Implicit Fixed-Point Dynamics, RBP, DEQ & OptNet (`packages/fixedpoint`)](docs/fixedpoint.md) — Constant $O(1)$-memory implicit differentiation (Almeida 1987, Pineda 1987, LeCun 1988, Bai et al. 2019, Amos OptNet) without BPTT or energy/vector-field constraints: Picard/Anderson/Broyden/ODE solvers, matrix-free RBP/Anderson/GMRES/BiCGSTAB/Exact/JFB/Phantom adjoints, `AlmeidaPinedaRNN`, `DEQLayer`, `MonotoneDEQ`, non-conservative `AttractorMemory`, differentiable box/simplex/QP `ImplicitOptLayer` & `EnergyFixedPoint` bilevel EBM bridge
 - **Homoiconic DL Compiler, Symbolic AI, Reasoning & World Models**
   - [Homoiconic Deep Learning Compiler Suite (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`)](docs/dl_compiler.md) — Graph fusion, Z3 static shape proofs & zero-tape OpenMP AD
-  - [Zero-Python AOT Triton GPU Kernels (`packages/triton`)](docs/triton.md) — Homoiconic S-expression Triton DSL, SPIR-V (Intel Arc XPU) & CUBIN/PTX (CUDA) AOT launcher, autograd & auto-fused forward+backward GPU ops
+  - [Zero-Python AOT Triton GPU Kernels (`packages/triton`)](docs/triton.md) — Homoiconic S-expression Triton DSL, Apple Silicon Metal (MPS), SPIR-V (Intel Arc XPU) & CUBIN/PTX (CUDA) AOT launcher, autograd & auto-fused forward+backward GPU ops
   - [Symbolic Codegen & Z3 SMT (`packages/sym`, `packages/z3`)](docs/advanced_libraries.md) — Symbolic algebra, differentiation, fused C++17/GPU autograd kernels & Microsoft Z3 SMT FFI bridge
   - [Execution Tracing for Code World Models (`packages/trace`)](docs/tracing.md) — C++ VM state-transition JSONL traces
   - [DWIM Code Synthesis & Bidirectional PyTorch ↔ LiTorch Translators (`packages/dwim`, `packages/translate`, `packages/py_compat`)](docs/translators.md)
@@ -157,7 +157,7 @@ Browse all 36 core runnable examples in **[examples/README.md](examples/README.m
 
 # Homoiconic DL Compiler & Execution Tracing
 ./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm    # Graph Fusion + Z3 Shape Proofs + Zero-Tape AD
-./litorch examples/homoiconic-ai/triton_gpu_demo.scm                # Zero-Python AOT Triton SPIR-V/CUBIN GPU kernels & 7x fusion benchmark
+./litorch examples/homoiconic-ai/triton_gpu_demo.scm                # Zero-Python AOT Triton Metal/SPIR-V/CUBIN GPU kernels & fusion benchmark
 ./litorch examples/homoiconic-ai/cwm_trace_demo.scm                 # C++ VM execution traces for Code World Models
 
 # GUI, Plotting, Vision & System

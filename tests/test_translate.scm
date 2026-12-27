@@ -5,6 +5,9 @@
 
 (println "=== Running test_translate.scm ===")
 
+(define *test-py-bin*
+  (if (file-exists? ".venv/bin/python3") ".venv/bin/python3" "python3"))
+
 ;; ---- 1. LiTorch -> PyTorch AST tests ----
 (define lt-sample-1
   "(import \"nnlib\")
@@ -36,7 +39,7 @@
 (assert (string-contains? py-out "while True:") "lowers named let to while True")
 (assert (string-contains? py-out "t[2:6]") "lowers bracket slice")
 (write-file "/tmp/test_lt2py_unit.py" py-out)
-(define py-run (shell-exec "python3 /tmp/test_lt2py_unit.py"))
+(define py-run (shell-exec (string-append *test-py-bin* " /tmp/test_lt2py_unit.py")))
 (assert (= (car py-run) 0) (format "python3 exit nonzero: ~a" py-run))
 (assert (string-contains? (cadr py-run) "LT2PY_OK") (format "python3 execution failed: ~a" py-run))
 (println "  [PASS] litorch->torch (Module, named-let, slicing, live python3 execution)")
@@ -51,7 +54,7 @@
 
 (define py-out-2 (litorch->torch lt-sample-2))
 (write-file "/tmp/test_lt2py_unit2.py" py-out-2)
-(define py-run-2 (shell-exec "python3 /tmp/test_lt2py_unit2.py"))
+(define py-run-2 (shell-exec (string-append *test-py-bin* " /tmp/test_lt2py_unit2.py")))
 (assert (= (car py-run-2) 0) (format "python3 hoist exit nonzero: ~a" py-run-2))
 (assert (string-contains? (cadr py-run-2) "LT2PY_HOIST_OK") (format "python3 hoist test failed: ~a" py-run-2))
 (println "  [PASS] litorch->torch (dot-notation nnlib + expression hoisting)")

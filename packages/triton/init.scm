@@ -31,7 +31,7 @@
 ;;     (triton-source fn) / (triton-fused-source name params expr [modes])
 ;;     (triton-clear-cache!) / (triton-stats)
 
-(define __doc__ "Zero-Python-at-runtime AOT Triton GPU kernels for Intel Arc XPU (SPIR-V via SYCL/Level Zero) and NVIDIA CUDA (CUBIN/PTX). Provides effortless inline fusion (`triton-map`, `triton-fuse`, `define-triton-fused` with scalar & 1D broadcast autograd), ready-made differentiable GPU ops (`triton-rmsnorm`, `triton-add-rmsnorm`, `triton-layernorm`, `triton-softmax`, `triton-swiglu`, `triton-geglu`, `triton-cross-entropy`), persistent kernel autotuning (`triton-autotune`), homoiconic S-expression DSL (`define-triton`), inline Python `@triton.jit` (`define-triton-py`), and custom `define-triton-autograd`.")
+(define __doc__ "Zero-Python-at-runtime AOT Triton GPU kernels for Apple Silicon Metal/MPS (`.metal` via `MPSStream`), Intel Arc XPU (SPIR-V via SYCL/Level Zero), and NVIDIA CUDA (CUBIN/PTX). Provides effortless inline fusion (`triton-map`, `triton-fuse`, `define-triton-fused` with scalar & 1D broadcast autograd), ready-made differentiable GPU ops (`triton-rmsnorm`, `triton-add-rmsnorm`, `triton-layernorm`, `triton-softmax`, `triton-swiglu`, `triton-geglu`, `triton-cross-entropy`), persistent kernel autotuning (`triton-autotune`), homoiconic S-expression DSL (`define-triton`), inline Python `@triton.jit` (`define-triton-py`), and custom `define-triton-autograd`.")
 
 ;; Ensure LibTorch is loaded first so XPU/CUDA streams are initialized cleanly
 (torch-devices)
@@ -53,9 +53,10 @@
         (substring p 0 (- (string-length p) (string-length "/dsl.scm")))
         "packages/triton")))
 
-;; Load DSL & homoiconic fuser submodules
+;; Load DSL, homoiconic fuser, and native Apple Metal (MPS) compiler submodules
 (load (string-append %triton-pkg-dir "/dsl.scm"))
 (load (string-append %triton-pkg-dir "/fuse.scm"))
+(load (string-append %triton-pkg-dir "/metal.scm"))
 
 ;; ==================== Configuration & Runtime State ====================
 
@@ -75,11 +76,11 @@
 (define *triton-mem-hits* 0)
 
 (define (triton-backend)
-  "Return active GPU backend symbol for Triton (`'xpu`, `'cuda`, or `'none`)."
+  "Return active GPU backend symbol for Triton (`'xpu`, `'cuda`, `'mps`, or `'none`)."
   (triton-runtime-backend))
 
 (define (triton-available?)
-  "Return `#t` if a GPU backend (Intel Arc XPU or NVIDIA CUDA) is available for Triton."
+  "Return `#t` if a GPU backend (Apple Silicon MPS, Intel Arc XPU, or NVIDIA CUDA) is available for Triton."
   (not (eq? (triton-runtime-backend) 'none)))
 
 (define (triton-cdiv n d)
@@ -270,9 +271,19 @@
            (cons pname (if (eq? pty 'auto) (%triton-infer-arg-type arg) pty))))
        rt-specs call-args))
 
-(define (%triton-ensure-loaded py-src py-kernel-name sig-alist ce-alist num-warps num-stages)
+(define (%triton-find-py2sexpr-script)
+  (let ((exe-dir (executable-dir)))
+    (or (resolve-load-path "scripts/triton_py_to_sexpr.py")
+        (and (file-exists? "scripts/triton_py_to_sexpr.py") "scripts/triton_py_to_sexpr.py")
+        (and exe-dir (file-exists? (string-append exe-dir "/scripts/triton_py_to_sexpr.py"))
+             (string-append exe-dir "/scripts/triton_py_to_sexpr.py"))
+        (error "triton: scripts/triton_py_to_sexpr.py not found"))))
+
+(define (%triton-ensure-loaded py-src py-kernel-name sig-alist ce-alist num-warps num-stages . rest)
   ;; Return integer native kernel handle from RAM cache, disk cache, or AOT compile.
-  (let* ((backend (symbol->string (triton-runtime-backend)))
+  ;; Optional 7th arg `sexpr-body`: homoiconic S-expr body for direct zero-Python Metal/MPS codegen!
+  (let* ((sexpr-body (and (pair? rest) (car rest)))
+         (backend (symbol->string (triton-runtime-backend)))
          (sig-str (string-join (map (lambda (kv) (string-append (car kv) ":" (cdr kv))) sig-alist) ","))
          (ce-str  (string-join (map (lambda (kv)
                                       (let ((v (cdr kv)))
@@ -297,36 +308,66 @@
           (mkdir-p *triton-cache-dir*)
           (if (file-exists? meta-path)
               (set! *triton-disk-hits* (+ *triton-disk-hits* 1))
-              (begin
-                ;; Cache miss: invoke Python + Triton AOT compiler ONCE via shell-free exec-argv
-                (write-file src-path py-src)
-                (let* ((py (%triton-find-python))
-                       (script (%triton-find-aot-script))
-                       (sys-libstd "/usr/lib/x86_64-linux-gnu/libstdc++.so.6")
-                       (base-argv (if (file-exists? sys-libstd)
-                                      (list "env" (string-append "LD_PRELOAD=" sys-libstd) py script)
-                                      (list py script)))
-                       (opt-args (append
-                                   (list "--src" src-path
-                                         "--kernel" py-kernel-name
-                                         "--sig" sig-str)
-                                   (if (> (string-length ce-str) 0)
-                                       (list "--constexprs" ce-str)
-                                       '())
-                                   (list "--out-prefix" prefix
-                                         "--backend" backend
-                                         "--num-warps" (number->string num-warps)
-                                         "--num-stages" (number->string num-stages))))
-                       (argv (append base-argv opt-args))
-                       (res (begin
-                              (when *triton-verbose*
-                                (println "[triton] AOT compiling" py-kernel-name "(" backend ") ->" prefix))
-                              (exec-argv argv)))
-                       (code (car res))
-                       (out (cadr res)))
-                  (unless (= code 0)
-                    (error (string-append "triton AOT compilation failed for " py-kernel-name ":\n" out)))
-                  (set! *triton-compile-count* (+ *triton-compile-count* 1)))))
+              (if (string=? backend "mps")
+                  ;; Apple Silicon Metal (MPS): compile S-expr directly to .metal + .json!
+                  (let* ((body-forms
+                           (or sexpr-body
+                               (begin
+                                 (write-file src-path py-src)
+                                 (let* ((py (%triton-find-python))
+                                        (sc (%triton-find-py2sexpr-script))
+                                        (sx-path (string-append prefix ".sexpr"))
+                                        (res (exec-argv (list py sc src-path py-kernel-name))))
+                                   (unless (= (car res) 0)
+                                     (error (string-append "triton(mps): @triton.jit AST lowering failed for "
+                                                           py-kernel-name ":\n" (cadr res))))
+                                   (write-file sx-path (cadr res))
+                                   (let ((forms (%read-file-forms sx-path)))
+                                     (remove-path! sx-path)
+                                     (car forms))))))
+                         (compiled  (triton-dsl->metal py-kernel-name body-forms sig-alist ce-alist num-warps))
+                         (msl-src   (list-ref compiled 0))
+                         (tg-size   (list-ref compiled 1))
+                         (arg-kinds (list-ref compiled 2))
+                         (msl-path  (string-append prefix ".metal"))
+                         (types-json (string-join (map (lambda (t) (string-append "\"" t "\"")) arg-kinds) ", ")))
+                    (when *triton-verbose*
+                      (println "[triton] Compiling Metal MSL" py-kernel-name "(tg=" tg-size ") ->" msl-path))
+                    (write-file msl-path msl-src)
+                    (write-file meta-path
+                      (format "{\n  \"backend\": \"mps\",\n  \"binary_path\": \"~a\",\n  \"kernel_name\": \"~a\",\n  \"num_warps\": 1,\n  \"threads_per_warp\": ~a,\n  \"shared\": 0,\n  \"build_flags\": \"\",\n  \"arg_types\": [~a]\n}\n"
+                              msl-path py-kernel-name tg-size types-json))
+                    (set! *triton-compile-count* (+ *triton-compile-count* 1)))
+                  ;; Intel Arc XPU / NVIDIA CUDA: invoke Python + Triton AOT compiler ONCE via shell-free exec-argv
+                  (begin
+                    (write-file src-path py-src)
+                    (let* ((py (%triton-find-python))
+                           (script (%triton-find-aot-script))
+                           (sys-libstd "/usr/lib/x86_64-linux-gnu/libstdc++.so.6")
+                           (base-argv (if (file-exists? sys-libstd)
+                                          (list "env" (string-append "LD_PRELOAD=" sys-libstd) py script)
+                                          (list py script)))
+                           (opt-args (append
+                                       (list "--src" src-path
+                                             "--kernel" py-kernel-name
+                                             "--sig" sig-str)
+                                       (if (> (string-length ce-str) 0)
+                                           (list "--constexprs" ce-str)
+                                           '())
+                                       (list "--out-prefix" prefix
+                                             "--backend" backend
+                                             "--num-warps" (number->string num-warps)
+                                             "--num-stages" (number->string num-stages))))
+                           (argv (append base-argv opt-args))
+                           (res (begin
+                                  (when *triton-verbose*
+                                    (println "[triton] AOT compiling" py-kernel-name "(" backend ") ->" prefix))
+                                  (exec-argv argv)))
+                           (code (car res))
+                           (out (cadr res)))
+                      (unless (= code 0)
+                        (error (string-append "triton AOT compilation failed for " py-kernel-name ":\n" out)))
+                      (set! *triton-compile-count* (+ *triton-compile-count* 1))))))
           ;; Load native binary from disk into GPU runtime (ZERO Python!)
           (let* ((meta (%triton-parse-json (read-file meta-path)))
                  (m-backend (dict-ref meta "backend"))
@@ -337,7 +378,10 @@
                  (m-shared  (dict-ref meta "shared"))
                  (m-flags   (dict-ref meta "build_flags"))
                  (m-types   (dict-ref meta "arg_types"))
-                 (handle (triton-load-kernel! m-backend m-bin m-name m-warps m-tpw m-shared m-flags m-types)))
+                 (handle (try (triton-load-kernel! m-backend m-bin m-name m-warps m-tpw m-shared m-flags m-types)
+                              (catch err
+                                (when (file-exists? meta-path) (remove-path! meta-path))
+                                (error err)))))
             (dict-set! *triton-handle-cache* cache-key handle)
             handle)))))
 
@@ -358,13 +402,14 @@
       ((null? xs) (error "triton: too few runtime arguments for kernel"))
       (else (loop (+ i 1) (cdr xs) (cons (car xs) pos))))))
 
-(define (%triton-make-kernel-callable name py-src rt-specs ce-specs)
-  (let* ((py-name (%triton-ident name))
+(define (%triton-make-kernel-callable name py-src rt-specs ce-specs . rest)
+  (let* ((sexpr-body (and (pair? rest) (car rest)))
+         (py-name (%triton-ident name))
          (n-rt (length rt-specs))
          (fn
            (lambda (grid . rest)
              (unless (triton-available?)
-               (error "triton: no XPU or CUDA GPU device available"))
+               (error "triton: no MPS, XPU, or CUDA GPU device available"))
              (let* ((split (%triton-split-call-args n-rt rest))
                     (rt-args (car split))
                     (opts (cadr split))
@@ -392,7 +437,7 @@
                                  (cons k v)))
                              ce-specs))
                       (g (%triton-parse-grid grid))
-                      (handle (%triton-ensure-loaded py-src py-name sig-alist ce-alist num-warps num-stages)))
+                      (handle (%triton-ensure-loaded py-src py-name sig-alist ce-alist num-warps num-stages sexpr-body)))
                  (triton-launch! handle (car g) (cadr g) (caddr g) rt-args))))))
     (dict-set! *triton-source-registry* name py-src)
     (dict-set! *triton-source-registry* fn py-src)
@@ -510,7 +555,7 @@ Usage:
          (ce-specs (cadr parsed))
          (py-src (triton-dsl->python kname params body)))
     `(define ,kname
-       (,%triton-make-kernel-callable ',kname ,py-src ',rt-specs ',ce-specs))))
+       (,%triton-make-kernel-callable ',kname ,py-src ',rt-specs ',ce-specs ',body))))
 
 (define-macro (define-triton-py name params py-source)
   "Define a Triton GPU kernel from raw inline `@triton.jit` Python source, compiled AOT and cached."
@@ -530,7 +575,8 @@ Usage:
   (and (tensor? t)
        (let ((dev (symbol->string (tensor-device t))))
          (or (%triton-string-starts-with? dev "xpu")
-             (%triton-string-starts-with? dev "cuda")))))
+             (%triton-string-starts-with? dev "cuda")
+             (%triton-string-starts-with? dev "mps")))))
 
 (define (%triton-last-elem lst)
   (if (null? (cdr lst)) (car lst) (%triton-last-elem (cdr lst))))
@@ -587,6 +633,9 @@ Usage:
          (srcs     (triton-fused-source vname params expr modes))
          (fwd-src  (car srcs))
          (bwd-src  (cadr srcs))
+         (sexprs   (triton-fused-sexpr-bodies params expr modes))
+         (fwd-sx   (car sexprs))
+         (bwd-sx   (cadr sexprs))
          (base     (%triton-ident vname))
          (in-rt-specs
            (map (lambda (p m)
@@ -610,9 +659,9 @@ Usage:
          (bwd-rt-specs (append in-rt-specs (list (cons 'grad_out_ptr 'auto)) grad-rt-specs tail-specs))
          (ce-specs (list (cons 'BLOCK 256)))
          (fwd-kernel (%triton-make-kernel-callable (string->symbol (string-append base "_fwd"))
-                                                   fwd-src fwd-rt-specs ce-specs))
+                                                   fwd-src fwd-rt-specs ce-specs fwd-sx))
          (bwd-kernel (%triton-make-kernel-callable (string->symbol (string-append base "_bwd"))
-                                                   bwd-src bwd-rt-specs ce-specs))
+                                                   bwd-src bwd-rt-specs ce-specs bwd-sx))
          (ag-fn
            (autograd-function
              (lambda (ctx . inputs)

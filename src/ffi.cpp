@@ -459,6 +459,19 @@ void register_ffi(EnvObj* env) {
                 // Fall through and report original dlopen error
             }
         }
+#if defined(__APPLE__)
+        if (cpath) {
+            std::string sp(cpath);
+            auto pos = sp.find(".so");
+            if (pos != std::string::npos &&
+                (pos + 3 == sp.size() || sp[pos + 3] == '.')) {
+                std::string dylib_cand = sp.substr(0, pos) + ".dylib";
+                std::string err_dy;
+                handle = dl_open_lib(dylib_cand.c_str(), /*global_scope=*/false, now_binding, err_dy);
+                if (handle) return handle;
+            }
+        }
+#endif
         err_out = first_err;
         return nullptr;
     };

@@ -209,11 +209,18 @@ inline void dl_close_lib(void* handle) {
 #endif
 }
 
-// Resolve extension library paths across platforms:
-// On Windows, maps Unix-style "build/liblitorch_foo.so" to existing ".dll" candidates
-// in the same directory, `<exe_dir>`, `build/Release`, etc.
+// Resolve extension and standard C library paths across platforms:
+// - Maps portable/Linux C runtime names ("libc.so.6", "libm.so.6", "libc", "libm", ...)
+//   to "/usr/lib/libSystem.B.dylib" on macOS and "ucrtbase.dll" on Windows.
+// - Resolves relative extension paths (e.g. "build/libcpp_ext_sample.so") against `<exe_dir>`
+//   when invoked outside the repository root, and checks ".dylib" / "_macos.so" / ".dll" variants.
 inline std::string resolve_native_lib_path(const std::string& path) {
+    if (path.empty()) return path;
 #if defined(_WIN32)
+    if (path == "libc" || path == "libc.so" || path == "libc.so.6" ||
+        path == "libm" || path == "libm.so" || path == "libm.so.6") {
+        return "ucrtbase.dll";
+    }
     std::error_code ec;
     if (std::filesystem::exists(path, ec)) return path;
 
@@ -261,7 +268,53 @@ inline std::string resolve_native_lib_path(const std::string& path) {
         }
     }
     return path;
+#elif defined(__APPLE__)
+    if (path == "libc" || path == "libc.so" || path == "libc.so.6" ||
+        path == "libm" || path == "libm.so" || path == "libm.so.6" ||
+        path == "libdl" || path == "libdl.so" || path == "libdl.so.2" ||
+        path == "libpthread" || path == "libpthread.so" || path == "libpthread.so.0") {
+        return "/usr/lib/libSystem.B.dylib";
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec)) return path;
+
+    std::vector<std::string> rel_cands;
+    rel_cands.push_back(path);
+    if (path.size() > 3 && path.compare(path.size() - 3, 3, ".so") == 0) {
+        std::string stem = path.substr(0, path.size() - 3);
+        rel_cands.push_back(stem + ".dylib");
+        rel_cands.push_back(stem + "_macos.so");
+    } else if (path.size() > 6 && path.compare(path.size() - 6, 6, ".dylib") == 0) {
+        rel_cands.push_back(path.substr(0, path.size() - 6) + ".so");
+    }
+
+    for (const auto& c : rel_cands) {
+        if (std::filesystem::exists(c, ec)) return c;
+    }
+
+    std::filesystem::path p(path);
+    if (p.is_relative()) {
+        std::string exe = get_executable_path();
+        if (!exe.empty()) {
+            auto exe_dir = std::filesystem::path(exe).parent_path();
+            for (const auto& c : rel_cands) {
+                auto cand = exe_dir / c;
+                if (std::filesystem::exists(cand, ec)) return cand.string();
+            }
+        }
+    }
+    return path;
 #else
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec)) return path;
+    std::filesystem::path p(path);
+    if (p.is_relative() && p.has_parent_path()) {
+        std::string exe = get_executable_path();
+        if (!exe.empty()) {
+            auto cand = std::filesystem::path(exe).parent_path() / p;
+            if (std::filesystem::exists(cand, ec)) return cand.string();
+        }
+    }
     return path;
 #endif
 }

@@ -40,7 +40,7 @@ All acceleration features are **completely optional and switchable**:
 | `make -j$(nproc) USE_XPU=1` | Build with **Intel Arc GPU (XPU / SYCL)** support (auto-selects `.opt/torch-xpu` if installed) |
 | `make -j$(nproc) NATIVE_ARCH=1` | Add `-march=native` when compiling the `litorch` binary itself (`define-native` always uses `-march=native`) |
 | `make openvino` | Build the optional **OpenVINO** inference extension (`build/liblitorch_ov.so`) |
-| `make USE_XPU=1 triton` / `make USE_CUDA=1 triton` | Build the optional **Zero-Python AOT Triton GPU** launcher extension (`build/liblitorch_triton.so`, see [docs/triton.md](triton.md)) |
+| `make USE_XPU=1 triton` / `make USE_CUDA=1 triton` *(auto-built by `make` on macOS)* | Build the **Zero-Python AOT Triton GPU** launcher extension (`build/liblitorch_triton.so`: Apple Silicon Metal/MPS, Intel XPU SPIR-V & CUDA, see [docs/triton.md](triton.md)) |
 
 A convenience helper script is provided in [scripts/setup_intel_accel.sh](../scripts/setup_intel_accel.sh):
 ```bash
@@ -128,7 +128,7 @@ Loading `lib/openvino.scm` is safe on all machines: if `build/liblitorch_ov.so` 
 
 ## 5. Apple Silicon GPU (`mps`) on macOS
 
-On Apple Silicon Macs (M1 / M2 / M3 / M4), LiTorch compiles natively with Apple Clang against Homebrew dependencies and PyTorch's Metal Performance Shaders (**MPS**) backend—no extra build flags are needed:
+On Apple Silicon Macs (M1 / M2 / M3 / M4 / M5), LiTorch compiles natively with Apple Clang against Homebrew dependencies and PyTorch's Metal Performance Shaders (**MPS**) backend—no extra build flags are needed:
 
 ```bash
 # Automated Homebrew + PyTorch + LiTorch build:
@@ -148,6 +148,10 @@ bash scripts/setup_macos.sh
 (torch-mps-synchronize!)   ; wait for Metal command buffer before benchmarking
 (define c-cpu (c 'to 'cpu))
 ```
+
+### Native Triton GPU Kernels on Apple Silicon (`packages/triton`)
+
+Although upstream Python Triton does not support Apple Silicon, LiTorch's [`packages/triton`](triton.md) (`build/liblitorch_triton.so`, built automatically by `make` on macOS) compiles homoiconic Triton S-expression kernels (`define-triton`), fused elementwise autograd ops (`define-triton-fused`, `triton-map`, `triton-fuse`), `dl_opt` `define-optimized`, and all built-in ops (`triton-rmsnorm`, `triton-layernorm`, `triton-softmax`, `triton-swiglu`, `triton-cross-entropy`) **directly in pure LiTorch Scheme to Apple Metal Shading Language (`.metal`)** with **zero Python required**, launching them onto PyTorch's active `MPSStream` (4×–6× faster than eager PyTorch MPS on Apple M5; `nn.RMSNorm` and `nn.SwiGLUMLP` dispatch to it automatically on `'mps`).
 
 > **Tip:** Prefer `float32` (or `float16`/`bfloat16` via `with-autocast`) on Apple MPS; Metal does not support `float64` tensors. All `lib/nnlib` modules (`(net 'to! 'mps)`) and `(torch-default-device)` automatically select `'mps` on Apple Silicon Macs.
 

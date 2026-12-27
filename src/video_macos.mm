@@ -13,6 +13,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 
+#define LITORCH_SKIP_ABI_EXPORT 1
 #include "litorch_ffi.hpp"
 
 #include <atomic>

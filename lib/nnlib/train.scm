@@ -214,8 +214,11 @@ Usage:
 ;; ============================================================================
 
 (define (%nn-sync-device dev)
-  (cond ((eq? dev 'xpu)  (torch-xpu-synchronize!))
-        ((eq? dev 'cuda) (torch-cuda-synchronize!))))
+  (let* ((s (if (symbol? dev) (symbol->string dev) (format "~a" dev)))
+         (n (string-length s)))
+    (cond ((and (>= n 3) (string=? (substring s 0 3) "xpu"))  (torch-xpu-synchronize!))
+          ((and (>= n 4) (string=? (substring s 0 4) "cuda")) (torch-cuda-synchronize!))
+          ((and (>= n 3) (string=? (substring s 0 3) "mps"))  (torch-mps-synchronize!)))))
 
 (define (%nn-round-digits x d)
   (let ((s (expt 10.0 d)))

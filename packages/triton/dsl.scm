@@ -86,7 +86,12 @@
 (define (%triton-emit-expr e)
   (cond
     ((boolean? e) (if e "True" "False"))
-    ((number? e)  (number->string e))
+    ((number? e)
+     (let ((s (number->string e)))
+       (cond ((or (string=? s "inf") (string=? s "+inf") (string=? s "+inf.0")) "float('inf')")
+             ((or (string=? s "-inf") (string=? s "-inf.0")) "(-float('inf'))")
+             ((or (string=? s "nan") (string=? s "+nan.0") (string=? s "-nan.0")) "float('nan')")
+             (else s))))
     ((string? e)  (string-append "\"" e "\""))
     ((symbol? e)
      (let ((dt (assq e %triton-dtype-map)))

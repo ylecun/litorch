@@ -37,7 +37,7 @@
 
 (define dev (triton-backend))
 (assert-true "triton-backend returns valid symbol"
-             (not (not (memq dev '(xpu cuda none)))))
+             (not (not (memq dev '(xpu cuda mps none)))))
 
 ;; Always test DSL & fuser source generation (works even on CPU-only hosts)
 (define-triton (vec-add (x-ptr ptr) (y-ptr ptr) (out-ptr ptr) (n i32) (BLOCK constexpr 256))

@@ -126,12 +126,21 @@
          (dict-set! spec 'widget cmb)
          cmb)))))
 
+(define (%plt-ui-font-family)
+  (let ((plat (try (os-platform) (catch _ 'linux))))
+    (cond ((eq? plat 'macos)   "'.AppleSystemUIFont', 'Helvetica Neue', sans-serif")
+          ((eq? plat 'windows) "'Segoe UI', Arial, sans-serif")
+          (else                "'DejaVu Sans', sans-serif"))))
+
 (define (%plt-build-interactive-window! fig opts)
   "Construct the interactive Qt 6 viewer Window for `fig` with optional Controls side panel,
 canvas mouse pan/3D-rotate, and any attached custom user widgets."
   (%plt-ensure-qt!)
   (let* ((cfg          (%plt-parse-kw opts))
-         (block?       (dict-ref cfg 'block? #f))
+         (default-blk  (and (not *interactive*)
+                            (not (try (qt-running?) (catch _ #f)))
+                            (not (equal? (or (getenv "QT_QPA_PLATFORM") "") "offscreen"))))
+         (block?       (dict-ref cfg 'block? default-blk))
          (interactive? (dict-ref cfg 'interactive? #t))
          (builtin?     (dict-ref cfg 'builtin-controls? #t))
          (custom-specs (fig 'custom-widgets))
@@ -228,7 +237,8 @@ canvas mouse pan/3D-rotate, and any attached custom user widgets."
 
     ;; Style window & controls cleanly
     (win 'set-style!
-      "QWidget { background: #111827; color: #f1f5f9; font-family: 'DejaVu Sans', sans-serif; font-size: 11px; }
+      (format
+        "QWidget { background: #111827; color: #f1f5f9; font-family: ~a; font-size: 11px; }
        QPushButton { background: #1f2937; color: #f1f5f9; border: 1px solid #374151; border-radius: 4px; padding: 4px 8px; }
        QPushButton:hover { background: #374151; border-color: #60a5fa; }
        QPushButton:pressed { background: #2563eb; }
@@ -237,7 +247,8 @@ canvas mouse pan/3D-rotate, and any attached custom user widgets."
        QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid #64748b; border-radius: 3px; background: #1e293b; }
        QCheckBox::indicator:checked { background: #38bdf8; border-color: #38bdf8; }
        QSlider::groove:horizontal { height: 5px; background: #334155; border-radius: 2px; }
-       QSlider::handle:horizontal { width: 13px; margin: -4px 0; background: #38bdf8; border-radius: 6px; }")
+       QSlider::handle:horizontal { width: 13px; margin: -4px 0; background: #38bdf8; border-radius: 6px; }"
+        (%plt-ui-font-family)))
 
     (cv 'set-min-size! (min w 560) (min h 360))
     (cv 'set-keep-aspect! #t)

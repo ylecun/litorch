@@ -48,7 +48,7 @@ Swap every `nn-relu` in any computation graph to `nn-gelu` (or apply the same pa
 ;; out: (4 2)   W1.grad: (8 3)
 ```
 
-The bundled **[Homoiconic DL Compiler Suite](dl_compiler.md)** (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`) and **[Zero-Python AOT Triton GPU Kernels](triton.md)** (`packages/triton`) build directly on this pattern for algebraic/numerical stability rewrites, DP matrix-chain re-association (up to 8× fewer FLOPs), common subexpression elimination, and automatic forward + backward kernel fusion on both CPU (C++17) and GPU (Triton SPIR-V on Intel Arc XPU & CUBIN/PTX on NVIDIA CUDA):
+The bundled **[Homoiconic DL Compiler Suite](dl_compiler.md)** (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`) and **[Zero-Python AOT Triton GPU Kernels](triton.md)** (`packages/triton`) build directly on this pattern for algebraic/numerical stability rewrites, DP matrix-chain re-association (up to 8× fewer FLOPs), common subexpression elimination, and automatic forward + backward kernel fusion on both CPU (C++17) and GPU (Apple Metal on Apple Silicon MPS, Triton SPIR-V on Intel Arc XPU & CUBIN/PTX on NVIDIA CUDA):
 
 ```scheme
 (import "dl_opt")
@@ -65,7 +65,7 @@ The bundled **[Homoiconic DL Compiler Suite](dl_compiler.md)** (`packages/dl_opt
 (define h (triton-rmsnorm x weight 1e-6))
 ```
 
-Because `packages/triton` compiles S-expression kernels Ahead-of-Time once into content-hashed `.spv`/`.cubin` binaries (`build/triton_cache/`), every subsequent call launches directly onto PyTorch's active GPU stream with **zero Python at runtime**. See **[docs/triton.md](triton.md)** for the S-expression Triton DSL (`define-triton`, `define-triton-fused`) and persistent autotuning (`triton-autotune`).
+Because `packages/triton` compiles S-expression kernels Ahead-of-Time once into content-hashed `.metal`/`.spv`/`.cubin` shaders & binaries (`build/triton_cache/`), every subsequent call launches directly onto PyTorch's active GPU stream with **zero Python at runtime** (and zero Python even on cache misses on Apple Silicon MPS). See **[docs/triton.md](triton.md)** for the S-expression Triton DSL (`define-triton`, `define-triton-fused`) and persistent autotuning (`triton-autotune`).
 
 ---
 

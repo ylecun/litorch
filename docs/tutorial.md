@@ -1656,7 +1656,7 @@ In addition to the 8 built-in standard libraries in `lib/` (`nnlib`, `image`, `a
 | Category | Bundled Packages (`packages/`) | Highlights | Docs |
 | :--- | :--- | :--- | :--- |
 | **Deep Learning (3)** | `jepa`, `diffusion`, `fixedpoint` | Multi-modal 5D `State` JEPA/XP-JEPA/CTP-JEPA; unified EBM Diffusion/Score/Flow Matching/Consistency/DAE; $O(1)$-memory implicit fixed-point RBP/DEQ/monDEQ/OptNet | [jepa.md](jepa.md), [diffusion.md](diffusion.md), [fixedpoint.md](fixedpoint.md) |
-| **Compilers, GPU & Symbolic (6)** | `dl_opt`, `shape_verify`, `ad_compile`, `triton`, `sym`, `z3` | Homoiconic DL graph rewrites/DP MatMul/fusion; Z3 static symbolic tensor shape proofs; source-to-source VJP/JVP → OpenMP C++17; zero-Python AOT Triton GPU kernels (XPU SPIR-V & CUDA CUBIN); symbolic algebra/calculus → fused C++17; Microsoft Z3 SMT solver FFI | [dl_compiler.md](dl_compiler.md), [triton.md](triton.md), [advanced_libraries.md](advanced_libraries.md) |
+| **Compilers, GPU & Symbolic (6)** | `dl_opt`, `shape_verify`, `ad_compile`, `triton`, `sym`, `z3` | Homoiconic DL graph rewrites/DP MatMul/fusion; Z3 static symbolic tensor shape proofs; source-to-source VJP/JVP → OpenMP C++17; zero-Python AOT Triton GPU kernels (Apple Metal/MPS, XPU SPIR-V & CUDA CUBIN); symbolic algebra/calculus → fused C++17; Microsoft Z3 SMT solver FFI | [dl_compiler.md](dl_compiler.md), [triton.md](triton.md), [advanced_libraries.md](advanced_libraries.md) |
 | **AI & Translation (4)** | `trace`, `dwim`, `translate`, `py_compat` | Zero-overhead C++ VM execution tracer for Code World Models (CWM); compile-time natural-language `dwim` synthesis; offline bidirectional PyTorch ↔ LiTorch AST translators & runtime shims | [tracing.md](tracing.md), [translators.md](translators.md) |
 | **GUI, Plotting & IDE (3)** | `gui`, `plot`, `ide` | Qt 6 OOP GUI toolkit with live non-blocking REPL multiplexing; Matplotlib-style 2D/3D `plot` (`pyplot` & OOP `Figure`/`Axes`, PNG/SVG); self-hosted Qt 6 LiTorch IDE (`./scripts/litorch-ide`) | [gui.md](gui.md), [plot.md](plot.md), [ide.md](ide.md) |
 | **System & Example (3)** | `os`, `remote_session`, `vecmath` | Native C++17 POSIX & Lisp shell (`Path`, safe `Process`/`sh-pipe`, `ls`/`grep`/`tar`, sockets/HTTP, regex, SHA-256, JSON/CSV/TOML); remote SSH/Slurm Qt 6 cluster monitor; reference package template | [os.md](os.md), [remote_session.md](remote_session.md), [packages.md](packages.md) |
@@ -1673,7 +1673,7 @@ In addition to the 8 built-in standard libraries in `lib/` (`nnlib`, `image`, `a
 Try the bundled showcase demos:
 ```bash
 ./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm  # dl_opt + shape_verify + ad_compile
-./litorch examples/homoiconic-ai/triton_gpu_demo.scm              # AOT Triton GPU kernels (XPU / CUDA)
+./litorch examples/homoiconic-ai/triton_gpu_demo.scm              # AOT Triton GPU kernels (MPS / XPU / CUDA)
 ./litorch examples/system/os_shell_demo.scm                       # Native POSIX & Lisp shell pipelines
 ```
 

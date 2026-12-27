@@ -15,6 +15,11 @@ fi
 echo "==> Installing Homebrew dependencies (libffi, readline, qt@6, ffmpeg, pkg-config)..."
 brew install libffi readline qt@6 ffmpeg pkg-config
 
+if [[ -f .venv/bin/activate ]]; then
+  # shellcheck disable=SC1091
+  source .venv/bin/activate
+fi
+
 if ! python3 -c "import torch" >/dev/null 2>&1; then
   echo "==> PyTorch not found in active python3. Creating .venv and installing torch..."
   python3 -m venv .venv

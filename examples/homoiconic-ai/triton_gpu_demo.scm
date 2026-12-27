@@ -18,7 +18,7 @@
 (println "=====================================================================")
 
 (unless (triton-available?)
-  (println "No XPU or CUDA GPU detected. Build with `make USE_XPU=1 torch triton` (or USE_CUDA=1).")
+  (println "No MPS, XPU, or CUDA GPU detected. Build with `make triton` (macOS) or `make USE_XPU=1 torch triton` / `USE_CUDA=1`.")
   (exit 0))
 
 (define dev (triton-backend))

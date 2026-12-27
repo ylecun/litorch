@@ -50,6 +50,13 @@ if(NOT TORCH_PREFIX AND DEFINED ENV{TORCH_PREFIX})
 endif()
 
 if(NOT TORCH_PREFIX)
+    if(NOT Python3_EXECUTABLE)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin/python3")
+            set(Python3_EXECUTABLE "${CMAKE_CURRENT_SOURCE_DIR}/.venv/bin/python3")
+        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.venv/Scripts/python.exe")
+            set(Python3_EXECUTABLE "${CMAKE_CURRENT_SOURCE_DIR}/.venv/Scripts/python.exe")
+        endif()
+    endif()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_FOUND)
         execute_process(

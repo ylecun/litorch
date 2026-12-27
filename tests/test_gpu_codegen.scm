@@ -471,6 +471,31 @@
       (assert-true "sym->native-autograd broadcast grad x matches PyTorch" (< diff-gx 1e-5))
       (assert-true "sym->native-autograd broadcast grad y matches PyTorch" (< diff-gy 1e-5)))))
 
+;; Live Apple Silicon Metal/MPS execution check when MPS hardware is available
+(when (torch-mps-available?)
+  (let* ((x  (((tensor-randn '(4 5)) 'to 'mps) 'requires-grad! #t))
+         (y  (((tensor-randn '(1 5)) 'to 'mps) 'requires-grad! #t))
+         (x2 (((x 'detach) 'clone) 'requires-grad! #t))
+         (y2 (((y 'detach) 'clone) 'requires-grad! #t))
+         (o1 (gpu_test_gate x y))
+         (o2 (+ (* 2.0 (nn-sigmoid (+ x2 y2))) (+ (tanh x2) (* 0.25 (nn-softplus (- x2 y2))))))
+         (diff-fwd (tensor-item (tensor-max (abs (- o1 o2))))))
+    ((tensor-sum o1) 'backward!)
+    ((tensor-sum o2) 'backward!)
+    (let ((diff-gx (tensor-item (tensor-max (abs (- (x 'grad) (x2 'grad))))))
+          (diff-gy (tensor-item (tensor-max (abs (- (y 'grad) (y2 'grad)))))))
+      (assert-true "Live MPS Metal broadcast forward matches PyTorch" (< diff-fwd 1e-5))
+      (assert-true "Live MPS Metal broadcast grad x matches PyTorch" (< diff-gx 1e-5))
+      (assert-true "Live MPS Metal broadcast grad y matches PyTorch" (< diff-gy 1e-5))))
+  (compile-native-vjp-batch 'mps_rosen_batch '(x y) rosen-body)
+  (let* ((pts-cpu (tensor '((1.2 1.5) (-0.5 0.8) (1.0 1.0)) 'dtype 'float32))
+         (pts-mps (pts-cpu 'to 'mps))
+         (out-mps (mps_rosen_batch pts-mps))
+         (out-cpu ((mps_rosen_batch pts-cpu) 'to 'float32))
+         (diff-vjp (tensor-item (tensor-max (abs (- (out-mps 'to 'cpu) out-cpu))))))
+    (assert-true "Live MPS Metal zero-tape batched VJP matches CPU"
+                 (and (eq? (out-mps 'device) 'mps:0) (< diff-vjp 1e-4)))))
+
 ;; Verify dl-optimize with explicit 'gpu? 'off restores *gpu-codegen* cleanly
 (let* ((before *gpu-codegen*)
        (r (dl-optimize '(+ (* 2.0 (nn-sigmoid (+ x y))) (tanh x)) 'gpu? 'off)))

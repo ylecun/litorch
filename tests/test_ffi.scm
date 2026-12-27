@@ -2,7 +2,7 @@
 
 (println "=== Running test_ffi.scm ===")
 
-;; 1. Dynamic C calls into libm
+;; 1. Dynamic C calls into libm ("libm.so.6" resolves portably on Linux/macOS/Windows)
 (define libm (ffi-open "libm.so.6"))
 (define c-hypot (ffi-fn libm "hypot" 'double '(double double)))
 (define c-pow   (ffi-fn libm "pow"   'double '(double double)))

@@ -994,9 +994,11 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
 
 (set-doc! 'triton
   "Zero-Python-at-Runtime AOT Triton GPU Kernels (packages/triton, native build/liblitorch_triton.so):
-  Load via `(import \"triton\")` (build with `make USE_XPU=1 triton` for Intel Arc XPU or `make USE_CUDA=1 triton` for CUDA).
-  Compiles Triton kernels AOT to native SPIR-V (XPU) or CUBIN/PTX (CUDA) once per content hash into `build/triton_cache/`,
-  then launches directly on PyTorch's active SYCL/CUDA stream with zero Python overhead at runtime.
+  Load via `(import \"triton\")` (built automatically by `make` on macOS Apple Silicon MPS; on Linux build with
+  `make USE_XPU=1 triton` for Intel Arc XPU or `make USE_CUDA=1 triton` for CUDA).
+  Compiles Triton kernels AOT to Apple Metal `.metal` (MPS, pure Scheme with zero Python even on cache misses),
+  SPIR-V `.spv` (XPU), or CUBIN/PTX (CUDA) once per content hash into `build/triton_cache/`, then launches directly
+  on PyTorch's active MPS/SYCL/CUDA stream with zero Python overhead at runtime.
   Effortless APIs: triton-map, triton-fuse, define-triton-fused (with scalar & 1D broadcast autograd),
   triton-rmsnorm, triton-add-rmsnorm, triton-layernorm, triton-softmax, triton-swiglu, triton-geglu,
   triton-cross-entropy, triton-autotune.

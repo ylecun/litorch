@@ -34,6 +34,7 @@
 #include <QScrollBar>
 #include <QSlider>
 #include <QSplitter>
+#include <QSurfaceFormat>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
 #include <QTextCharFormat>
@@ -218,6 +219,7 @@ struct CallbackSlot {
 
 // Persistent QApplication singleton.
 QApplication* g_app = nullptr;
+bool g_app_running = false;
 int g_argc = 1;
 char g_arg0[] = "litorch";
 char* g_argv[] = {g_arg0, nullptr};
@@ -252,6 +254,18 @@ QApplication* ensure_app() {
                     qputenv("QT_QPA_PLATFORM", "xcb");
                 }
             }
+#endif
+#ifdef __APPLE__
+            // macOS Cocoa forbids sharing between Legacy 2.1 and OpenGL 3.3 Core contexts.
+            // QOpenGLWidget requires QSurfaceFormat::setDefaultFormat() BEFORE QApplication
+            // is constructed so the window compositor context and 3D widget context can share FBOs.
+            QSurfaceFormat gl_fmt;
+            gl_fmt.setVersion(3, 3);
+            gl_fmt.setProfile(QSurfaceFormat::CoreProfile);
+            gl_fmt.setDepthBufferSize(24);
+            gl_fmt.setStencilBufferSize(8);
+            gl_fmt.setSamples(4);
+            QSurfaceFormat::setDefaultFormat(gl_fmt);
 #endif
             g_app = new QApplication(g_argc, g_argv);
             g_app->setQuitOnLastWindowClosed(true);
@@ -614,7 +628,8 @@ public:
 
     explicit LiTorchCodeEditor(bool show_line_nums = true, bool lisp_hl = true, QWidget* parent = nullptr)
         : QPlainTextEdit(parent), show_line_numbers_(show_line_nums) {
-        QFont f("Monospace", 11);
+        QFont f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        f.setPointSize(11);
         f.setStyleHint(QFont::TypeWriter);
         f.setFixedPitch(true);
         setFont(f);
@@ -665,7 +680,14 @@ public:
     }
 
     void setEditorFont(const QString& family, int pt) {
-        QFont f(family, pt > 0 ? std::max(6, std::min(48, pt)) : font().pointSize());
+        int target_pt = pt > 0 ? std::max(6, std::min(48, pt)) : font().pointSize();
+        QFont f;
+        if (family.isEmpty() || (family == "Monospace" && !QFontDatabase::hasFamily(family))) {
+            f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+            f.setPointSize(target_pt);
+        } else {
+            f = QFont(family, target_pt);
+        }
         f.setStyleHint(QFont::TypeWriter);
         f.setFixedPitch(true);
         setFont(f);
@@ -880,7 +902,16 @@ extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
         ensure_app();
         return Val::make_bool(true);
     });
+    def("qt-running?", [](const std::vector<Val>&, EnvObj*) -> Val {
+        return Val::make_bool(g_app_running);
+    });
     def("qt-run", [](const std::vector<Val>&, EnvObj*) -> Val {
+        if (g_app_running) return Val::make_int(0);
+        struct RunGuard {
+            bool& flag;
+            ~RunGuard() { flag = false; }
+        } guard{g_app_running};
+        g_app_running = true;
         return Val::make_int(ensure_app()->exec());
     });
     def("qt-quit", [](const std::vector<Val>&, EnvObj*) -> Val {
@@ -898,7 +929,12 @@ extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
         return wrap_qobj(new QWidget(), "QWidget");
     });
     def("qt-widget-show", [](const std::vector<Val>& args, EnvObj*) -> Val {
-        unwrap_qobj<QWidget>(args.at(0), "qt-widget-show")->show();
+        auto* w = unwrap_qobj<QWidget>(args.at(0), "qt-widget-show");
+        w->show();
+        if (w->isWindow() && QGuiApplication::platformName() != "offscreen") {
+            w->raise();
+            w->activateWindow();
+        }
         qt_pump_events();
         return Val::make_void();
     });

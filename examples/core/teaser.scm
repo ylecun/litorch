@@ -13,7 +13,9 @@
 ;;   ./litorch examples/core/teaser.scm
 
 (import "nnlib")
-(import "nummath.optim")
+(define *has-optim*
+  (try (begin (import "optim") #t)
+       (catch _ #f)))
 (torch-manual-seed! 42)
 
 (define (fmt x dec)
@@ -110,23 +112,38 @@
                      (net 'num-parameters) (fmt dt 1) preds))))
 
 ;; ----------------------------------------------------------------------------
-;; 5. Second-Order / Quasi-Newton Optimization (`packages/nummath/optim.scm`: L-BFGS)
+;; 5. Second-Order / Quasi-Newton Optimization (L-BFGS on 2D Rosenbrock)
 ;; ----------------------------------------------------------------------------
-(println "\n[5] Numerical Optimization (`packages/nummath/optim.scm`: L-BFGS on 2D Rosenbrock)")
+(println "\n[5] Second-Order Optimization (L-BFGS on 2D Rosenbrock)")
 (define (rosenbrock x)
   (let ((x0 (x 'select 0 0)) (x1 (x 'select 0 1)))
     {(1.0 - x0)**2 + 100.0 * (x1 - x0**2)**2}))
 
-(let ((res (minimize rosenbrock (tensor '(-1.2 1.0)) 'method 'lbfgs 'tol 1e-7)))
-  (println (format "  x* = ~a | f(x*) = ~a | iters = ~a"
-                   (map (lambda (v) (fmt v 5)) ((dict-ref res 'x) '->list))
-                   (fmt (dict-ref res 'fun) 8)
-                   (dict-ref res 'nit))))
+(if *has-optim*
+    (let ((res (minimize rosenbrock (tensor '(-1.2 1.0)) 'method 'lbfgs 'tol 1e-7)))
+      (println (format "  x* = ~a | f(x*) = ~a | iters = ~a"
+                       (map (lambda (v) (fmt v 5)) ((dict-ref res 'x) '->list))
+                       (fmt (dict-ref res 'fun) 8)
+                       (dict-ref res 'nit))))
+    (begin
+      (define-class RosenbrockEBM (EBM)
+        (method (energy x y)
+          (let ((y0 (y 'select -1 0)) (y1 (y 'select -1 1)))
+            {(1.0 - y0)**2 + 100.0 * (y1 - y0**2)**2})))
+      (let* ((ebm  (RosenbrockEBM))
+             (info (ebm 'infer-info (tensor '((0.0)) 'dtype 'float64)
+                        'method 'lbfgs 'steps 80 'step-size 0.2 'history 10 'tol 1e-9
+                        'y-init (tensor '((-1.2 1.0)) 'dtype 'float64)))
+             (ystar (((dict-ref info 'y) 'reshape '(2)) '->list)))
+        (println (format "  x* = ~a | E(x*) = ~a | steps = ~a (EBM LBFGSInfer)"
+                         (map (lambda (v) (fmt v 5)) ystar)
+                         (fmt ((dict-ref info 'energy) 'item) 8)
+                         (dict-ref info 'steps-run))))))
 
 ;; ----------------------------------------------------------------------------
-;; 6. Differentiable Key-Value AssociativeMemory + Meta FAISS (`HNSW32`)
+;; 6. Differentiable Key-Value AssociativeMemory (`top-m` + `entmax15`)
 ;; ----------------------------------------------------------------------------
-(println "\n[6] Differentiable Key-Value AssociativeMemory x Meta FAISS (10,000 slots)")
+(println "\n[6] Differentiable Key-Value AssociativeMemory (10,000 slots, top-m + entmax15)")
 (let* ((mem (AssociativeMemory 10000 32 16
               'similarity 'cosine 'normalization 'entmax15
               'temperature 0.15 'top-m 16 'faiss-factory "HNSW32"))
@@ -135,10 +152,11 @@
        (ret (mem 'retrieve q))
        (dt  (- (time-ms) t0))
        (y   (dict-ref ret 'output))
-       (loss ((* y y) 'sum)))
+       (loss ((* y y) 'sum))
+       (be  (if (mem 'faiss-index) "FAISS HNSW32" "PyTorch topk")))
   (loss 'backward!)
-  (println (format "  Retrieved [8, 16] from 10k slots via HNSW32+entmax15 in ~a ms | grad(q) norm = ~a"
-                   (fmt dt 2)
+  (println (format "  Retrieved [8, 16] from 10k slots via ~a+entmax15 in ~a ms | grad(q) norm = ~a"
+                   be (fmt dt 2)
                    (fmt ((tensor-sqrt ((* (q 'grad) (q 'grad)) 'sum)) 'item) 4))))
 
 ;; ----------------------------------------------------------------------------
@@ -147,7 +165,7 @@
 (let ((cached (%hub-find-cached "timm/resnet18.a1_in1k" "model.safetensors")))
   (when cached
     (println "\n[7] Hugging Face Pretrained Checkpoint (native C++17 .safetensors)")
-    (let* ((dev   (if (torch-xpu-available?) 'xpu 'cpu))
+    (let* ((dev   (torch-default-device))
            (model (hf-load-pretrained 'resnet18 'device dev))
            (t0    (time-ms))
            (out   (no-grad (model (tensor-randn '(4 3 224 224) 'device dev))))

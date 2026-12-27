@@ -34,6 +34,29 @@
 #define LITORCH_TRITON_HAS_CUDA 1
 #endif
 
+#if defined(LITORCH_WITH_MPS) && LITORCH_WITH_MPS
+#define LITORCH_TRITON_HAS_MPS 1
+namespace litorch_triton_mps {
+struct MpsBufferArg {
+    const void* mtl_buffer = nullptr;
+    uint64_t byte_offset = 0;
+};
+bool is_available();
+void synchronize();
+void* compile_msl_pipeline(const std::string& msl_source, const std::string& kernel_name);
+void destroy_msl_pipeline(void* p);
+void launch_msl_pipeline(void* p,
+                         uint32_t gx, uint32_t gy, uint32_t gz,
+                         uint32_t threads_per_tg,
+                         uint32_t shared_bytes,
+                         const uint8_t* is_ptr_arg,
+                         const MpsBufferArg* buf_args,
+                         const void* const* scalar_ptrs,
+                         const size_t* scalar_sizes,
+                         size_t num_args);
+}  // namespace litorch_triton_mps
+#endif
+
 namespace {
 
 using namespace litorch;
@@ -198,6 +221,15 @@ struct LoadedTritonKernel {
     CUmodule cu_mod = nullptr;
     CUfunction cu_fn = nullptr;
 #endif
+#if defined(LITORCH_TRITON_HAS_MPS)
+    void* mps_pso = nullptr;
+    ~LoadedTritonKernel() {
+        if (mps_pso) {
+            litorch_triton_mps::destroy_msl_pipeline(mps_pso);
+            mps_pso = nullptr;
+        }
+    }
+#endif
 };
 
 static std::mutex g_reg_mutex;
@@ -307,6 +339,13 @@ int64_t load_triton_kernel(const std::string& backend,
 #else
         throw LispError("triton-load-kernel!: liblitorch_triton.so was built without CUDA support");
 #endif
+    } else if (backend == "mps") {
+#if defined(LITORCH_TRITON_HAS_MPS)
+        std::string msl_src(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        k->mps_pso = litorch_triton_mps::compile_msl_pipeline(msl_src, kernel_name);
+#else
+        throw LispError("triton-load-kernel!: liblitorch_triton.so was built without Apple MPS support");
+#endif
     } else {
         throw LispError("triton-load-kernel!: unsupported backend '" + backend + "'");
     }
@@ -329,6 +368,17 @@ void* extract_gpu_ptr(const Val& v, size_t arg_idx, const std::string& expected_
         if (expected_backend == "cuda" && !t.is_cuda()) {
             throw LispError("triton-launch!: argument " + std::to_string(arg_idx) +
                             " is a " + t.device().str() + " tensor, expected CUDA tensor");
+        }
+        if (expected_backend == "mps") {
+            if (!t.is_mps()) {
+                throw LispError("triton-launch!: argument " + std::to_string(arg_idx) +
+                                " is a " + t.device().str() + " tensor, expected MPS tensor");
+            }
+            if (!t.is_contiguous()) {
+                throw LispError("triton-launch!: tensor argument " + std::to_string(arg_idx) +
+                                " must be contiguous (call (t 'contiguous))");
+            }
+            return const_cast<void*>(t.storage().data());
         }
         if (!t.is_contiguous()) {
             throw LispError("triton-launch!: tensor argument " + std::to_string(arg_idx) +
@@ -436,12 +486,49 @@ void launch_triton_kernel(int64_t handle,
             throw LispError("triton(cuda): cuLaunchKernel failed (code " + std::to_string(rc) + ")");
         }
 #endif
+    } else if (k->backend == "mps") {
+#if defined(LITORCH_TRITON_HAS_MPS)
+        const size_t n = slots.size();
+        std::vector<uint8_t> is_ptr(n, 0);
+        std::vector<litorch_triton_mps::MpsBufferArg> buf_args(n);
+        std::vector<const void*> scalar_ptrs(n, nullptr);
+        std::vector<size_t> scalar_sizes(n, 0);
+        for (size_t i = 0; i < n; ++i) {
+            switch (k->arg_kinds[i]) {
+                case ArgKind::Ptr: {
+                    is_ptr[i] = 1;
+                    buf_args[i].mtl_buffer = slots[i].ptr;
+                    if (call_args[i].is_tensor()) {
+                        const torch::Tensor& t = call_args[i].as_tensor()->tensor();
+                        buf_args[i].byte_offset = static_cast<uint64_t>(t.storage_offset()) *
+                                                  static_cast<uint64_t>(t.element_size());
+                    }
+                    break;
+                }
+                case ArgKind::I8:
+                case ArgKind::U8:  scalar_ptrs[i] = &slots[i]; scalar_sizes[i] = 1; break;
+                case ArgKind::I16:
+                case ArgKind::U16: scalar_ptrs[i] = &slots[i]; scalar_sizes[i] = 2; break;
+                case ArgKind::I32:
+                case ArgKind::U32:
+                case ArgKind::F32: scalar_ptrs[i] = &slots[i]; scalar_sizes[i] = 4; break;
+                case ArgKind::I64:
+                case ArgKind::U64:
+                case ArgKind::F64: scalar_ptrs[i] = &slots[i]; scalar_sizes[i] = 8; break;
+            }
+        }
+        uint32_t tg_threads = static_cast<uint32_t>(std::max(1, k->num_warps * k->threads_per_warp));
+        litorch_triton_mps::launch_msl_pipeline(
+            k->mps_pso, gx, gy, gz, tg_threads,
+            static_cast<uint32_t>(std::max(0, k->shared_bytes)),
+            is_ptr.data(), buf_args.data(), scalar_ptrs.data(), scalar_sizes.data(), n);
+#endif
     }
 }
 
 }  // namespace
 
-extern "C" void litorch_init(litorch::EnvObj* env) {
+extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     auto def = [&](const char* name, litorch::BuiltinFn fn) {
         litorch::ffi::register_raw(env, name, std::move(fn));
     };
@@ -454,6 +541,9 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
 #if defined(LITORCH_TRITON_HAS_CUDA)
         if (torch::cuda::is_available()) return make_symbol("cuda");
 #endif
+#if defined(LITORCH_TRITON_HAS_MPS)
+        if (litorch_triton_mps::is_available()) return make_symbol("mps");
+#endif
         return make_symbol("none");
     });
 
@@ -464,6 +554,9 @@ extern "C" void litorch_init(litorch::EnvObj* env) {
 #endif
 #if defined(LITORCH_TRITON_HAS_CUDA)
         if (torch::cuda::is_available()) torch::cuda::synchronize();
+#endif
+#if defined(LITORCH_TRITON_HAS_MPS)
+        if (litorch_triton_mps::is_available()) litorch_triton_mps::synchronize();
 #endif
         return Val::make_void();
     });

@@ -144,10 +144,12 @@ When enabled and a GPU (`xpu`/`cuda`) tensor enters `RMSNorm` or `SwiGLUMLP`, `n
        (let ((d (t 'device)))
          (or (eq? d 'xpu)
              (eq? d 'cuda)
+             (eq? d 'mps)
              (let* ((s (symbol->string d))
                     (n (string-length s)))
                (or (and (>= n 4) (string=? (substring s 0 4) "xpu:"))
-                   (and (>= n 5) (string=? (substring s 0 5) "cuda:"))))))))
+                   (and (>= n 5) (string=? (substring s 0 5) "cuda:"))
+                   (and (>= n 4) (string=? (substring s 0 4) "mps:"))))))))
 
 (define (%nn-ensure-triton!)
   (cond

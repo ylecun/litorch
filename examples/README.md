@@ -58,7 +58,7 @@ Domain examples live in their respective sibling repositories (install packages 
 | File | Description | Command |
 | :--- | :--- | :--- |
 | [`homoiconic_dl_compiler_demo.scm`](homoiconic-ai/homoiconic_dl_compiler_demo.scm) | Homoiconic DL Compiler Suite (`packages/dl_opt`, `shape_verify`, `ad_compile`): algebraic graph optimizer + C++17 fusion, Z3 static shape proofs, and zero-tape OpenMP AD | `./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm` |
-| [`triton_gpu_demo.scm`](homoiconic-ai/triton_gpu_demo.scm) | Zero-Python AOT Triton GPU Kernels (`packages/triton`): homoiconic S-expr DSL RMSNorm, `define-triton-fused` auto forward+backward SPIR-V/CUBIN fusion & live GPU benchmark | `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` |
+| [`triton_gpu_demo.scm`](homoiconic-ai/triton_gpu_demo.scm) | Zero-Python AOT Triton GPU Kernels (`packages/triton`): homoiconic S-expr DSL RMSNorm, `define-triton-fused` auto forward+backward Metal/SPIR-V/CUBIN fusion & live GPU benchmark | `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` |
 | [`cwm_trace_demo.scm`](homoiconic-ai/cwm_trace_demo.scm) | C++ VM execution tracer (`packages/trace`) generating `(state_t, instruction, state_t1, delta)` JSONL Code World Model trajectories | `./litorch examples/homoiconic-ai/cwm_trace_demo.scm` |
 
 ## IDE, GUI & Plotting (`examples/gui-plotting/`)

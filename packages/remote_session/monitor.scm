@@ -96,7 +96,8 @@ Usage:
             is-open? #t)
 
       (win 'set-style!
-        "QWidget { background: #0b1120; color: #f1f5f9; font-family: 'DejaVu Sans', sans-serif; font-size: 11px; }
+        (format
+          "QWidget { background: #0b1120; color: #f1f5f9; font-family: ~a; font-size: 11px; }
          QPushButton { background: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 4px; padding: 4px 8px; }
          QPushButton:hover { background: #334155; border-color: #38bdf8; }
          QPushButton:pressed { background: #0284c7; }
@@ -105,7 +106,11 @@ Usage:
          QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid #64748b; border-radius: 3px; background: #1e293b; }
          QCheckBox::indicator:checked { background: #38bdf8; border-color: #38bdf8; }
          QSlider::groove:horizontal { height: 5px; background: #334155; border-radius: 2px; }
-         QSlider::handle:horizontal { width: 13px; margin: -4px 0; background: #38bdf8; border-radius: 6px; }")
+         QSlider::handle:horizontal { width: 13px; margin: -4px 0; background: #38bdf8; border-radius: 6px; }"
+          (let ((plat (try (os-platform) (catch _ 'linux))))
+            (cond ((eq? plat 'macos)   "'.AppleSystemUIFont', 'Helvetica Neue', sans-serif")
+                  ((eq? plat 'windows) "'Segoe UI', Arial, sans-serif")
+                  (else                "'DejaVu Sans', sans-serif")))))
 
       (plot-cv 'set-min-size! (min pw 520) (min ph 220))
       (plot-cv 'set-keep-aspect! #t)
@@ -165,7 +170,12 @@ Usage:
 
         (log-box 'set-readonly! #t)
         (log-box 'set-min-size! (- panel-w 24) 110)
-        (log-box 'set-style! "QTextEdit { background: #020617; color: #cbd5e1; font-family: 'DejaVu Sans Mono', monospace; font-size: 10px; }")
+        (log-box 'set-style!
+          (format "QTextEdit { background: #020617; color: #cbd5e1; font-family: ~a; font-size: 10px; }"
+                  (let ((plat (try (os-platform) (catch _ 'linux))))
+                    (cond ((eq? plat 'macos)   "'Menlo', monospace")
+                          ((eq? plat 'windows) "'Consolas', monospace")
+                          (else                "'DejaVu Sans Mono', monospace")))))
         (eval-input 'set-placeholder! "Remote eval (e.g. (+ 1 2) or (session-param 'lr))")
 
         ;; Execution callbacks

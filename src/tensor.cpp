@@ -833,8 +833,8 @@ static void register_tensor_impl(EnvObj* env) {
         torch::Tensor t = expect_tensor("tensor-to", args[0]);
         for (size_t i = 1; i < args.size(); ++i) {
             std::string s = sym_or_str(args[i], "tensor-to");
-            if (s == "cpu" || s.rfind("cuda", 0) == 0 || s.rfind("xpu", 0) == 0 ||
-                s == "mps" || s == "meta") {
+            if (s.rfind("cpu", 0) == 0 || s.rfind("cuda", 0) == 0 || s.rfind("xpu", 0) == 0 ||
+                s.rfind("mps", 0) == 0 || s.rfind("meta", 0) == 0) {
                 t = t.to(torch::Device(s));
             } else {
                 t = t.to(parse_dtype(args[i]));
@@ -2442,9 +2442,9 @@ static void register_tensor_impl(EnvObj* env) {
         at::DeviceType dt = at::kCPU;
         if (!args.empty()) {
             std::string d = sym_or_str(args[0], "torch-autocast-enabled?");
-            if (d == "cuda") dt = at::kCUDA;
-            else if (d == "xpu") dt = at::kXPU;
-            else if (d == "mps") dt = at::kMPS;
+            if (d.rfind("cuda", 0) == 0) dt = at::kCUDA;
+            else if (d.rfind("xpu", 0) == 0) dt = at::kXPU;
+            else if (d.rfind("mps", 0) == 0) dt = at::kMPS;
             else dt = at::kCPU;
         }
         return Val::make_bool(at::autocast::is_autocast_enabled(dt));
@@ -2455,10 +2455,10 @@ static void register_tensor_impl(EnvObj* env) {
         }
         std::string d = sym_or_str(args[0], "torch-autocast-call");
         at::DeviceType dev_type = at::kCPU;
-        if (d == "cuda") dev_type = at::kCUDA;
-        else if (d == "xpu") dev_type = at::kXPU;
-        else if (d == "mps") dev_type = at::kMPS;
-        else if (d == "cpu") dev_type = at::kCPU;
+        if (d.rfind("cuda", 0) == 0) dev_type = at::kCUDA;
+        else if (d.rfind("xpu", 0) == 0) dev_type = at::kXPU;
+        else if (d.rfind("mps", 0) == 0) dev_type = at::kMPS;
+        else if (d.rfind("cpu", 0) == 0) dev_type = at::kCPU;
         else throw LispError("torch-autocast-call: unsupported device '" + d + "'");
 
         at::ScalarType amp_dtype = parse_dtype(args[1]);

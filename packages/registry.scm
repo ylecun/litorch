@@ -133,7 +133,7 @@
    (alias . "triton")
    (native-so . "build/liblitorch_triton.so")
    (make-target . "triton")
-   (description . "Zero-Python-at-runtime AOT Triton GPU kernels: homoiconic S-expr DSL, SPIR-V (Intel Arc XPU) & CUBIN/PTX (CUDA) launcher, autograd, and auto-fused forward+backward GPU ops"))
+   (description . "Zero-Python-at-runtime AOT Triton GPU kernels: homoiconic S-expr DSL, Apple Silicon Metal (MPS), SPIR-V (Intel Arc XPU) & CUBIN/PTX (CUDA) launcher, autograd, and auto-fused forward+backward GPU ops"))
 
   ((name . "dwim")
    (version . "1.0.0")

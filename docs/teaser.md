@@ -170,7 +170,7 @@ LiTorch's own `{infix}` math, `[slice]` syntax, algebraic `match`, and `dwim` ar
 (import "dl_opt")        ; Algebraic rewrites, DP MatMul, CSE, C++17 / Triton kernel fusion
 (import "shape_verify")  ; Microsoft Z3 static symbolic tensor shape verifier
 (import "ad_compile")    ; Source-to-source Reverse (VJP) & Forward (JVP) -> OpenMP C++17
-(import "triton")        ; Zero-Python AOT Triton GPU kernels (Intel XPU SPIR-V & NVIDIA CUDA)
+(import "triton")        ; Zero-Python AOT Triton GPU kernels (Apple Metal/MPS, Intel XPU SPIR-V & NVIDIA CUDA)
 
 ;; 1. Automatically fuse elementwise ops into 1 C++17 or Triton GPU autograd kernel:
 (define-optimized (fused-gate x y)
@@ -188,10 +188,10 @@ LiTorch's own `{infix}` math, `[slice]` syntax, algebraic `match`, and `dwim` ar
 
 ;; 4. Zero-Python AOT Triton GPU kernels: 1-line inline fusion & ready-made fused GPU ops:
 (define y (triton-map (lambda (u bias s) (+ (* s (nn-silu u)) bias)) x bias 0.5))
-(define h (triton-rmsnorm x weight 1e-6))   ; fused fwd + backward on XPU/CUDA (auto-used by nn.RMSNorm)
+(define h (triton-rmsnorm x weight 1e-6))   ; fused fwd + backward on MPS/XPU/CUDA (auto-used by nn.RMSNorm)
 ```
 
-With [**`packages/triton`**](triton.md), kernels written in LiTorch's homoiconic S-expression DSL (or fused automatically via `triton-map`, `triton-fuse`, or `define-optimized`) compile Ahead-of-Time once into cached SPIR-V (Intel Arc XPU) or CUBIN/PTX (NVIDIA CUDA) binaries and launch straight onto PyTorch's active GPU stream with **zero Python at runtime**—while `lib/nnlib` layers like `RMSNorm` and `SwiGLUMLP` dispatch to fused Triton kernels automatically on GPU. See **[Zero-Python AOT Triton GPU Kernels (`docs/triton.md`)](triton.md)** for full details and benchmarks.
+With [**`packages/triton`**](triton.md), kernels written in LiTorch's homoiconic S-expression DSL (or fused automatically via `triton-map`, `triton-fuse`, or `define-optimized`) compile Ahead-of-Time once into cached Apple Metal shaders (`.metal` on Apple Silicon MPS, with zero Python even on cache misses), SPIR-V (Intel Arc XPU), or CUBIN/PTX (NVIDIA CUDA) binaries and launch straight onto PyTorch's active GPU stream with **zero Python at runtime**—while `lib/nnlib` layers like `RMSNorm` and `SwiGLUMLP` dispatch to fused Triton kernels automatically on GPU. See **[Zero-Python AOT Triton GPU Kernels (`docs/triton.md`)](triton.md)** for full details and benchmarks.
 
 More broadly, having **homoiconicity (mastery over discrete program structure)** and **PyTorch autograd (mastery over continuous parameters)** operate on the exact same representation enables differentiable program synthesis (mutating executable S-expressions while fitting continuous weights via gradient descent), hybrid symbolic–numeric AD and implicit-differentiation macros, counterexample-guided verification-in-the-loop training with Z3/Lean, self-modifying architectures, macro-compiled probabilistic programming, and closed-loop code/proof world models — see **[Why Homoiconicity + Autograd? Superpowers Unlocked](homoiconicity_autograd.md)** for runnable examples.
 

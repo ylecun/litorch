@@ -184,32 +184,37 @@
 ;; ----------------------------------------------------------------------------
 ;; 5. Top-m FAISS vs PyTorch topk exact parity + sparse gradient verification
 ;; ----------------------------------------------------------------------------
-(let* ((N 200) (Dk 16) (Dv 8) (m 12)
-       (K (tensor-randn (list N Dk)))
-       (V (tensor-randn (list N Dv)))
-       (q (tensor-randn (list 5 Dk))))
-  (for-each
-    (lambda (sim)
-      (let* ((mem-pt (AssociativeMemory 'from-tensors K V
-                       'similarity sim 'normalization 'softmax
-                       'top-m m 'use-faiss #f))
-             (mem-fa (AssociativeMemory 'from-tensors K V
-                       'similarity sim 'normalization 'softmax
-                       'top-m m 'use-faiss #t 'faiss-factory "Flat"))
-             (y-pt (mem-pt q))
-             (y-fa (mem-fa q)))
-        (assert-true (not (eq? (mem-fa 'faiss-index) #f)) "FAISS index built")
-        (assert-true (< (max-abs-diff y-pt y-fa) 1e-4)
-                     (format "FAISS Flat top-m matches PyTorch topk for ~a" sim))))
-    '(dot scaled-dot cosine neg-l2 neg-l2-sq rbf neg-l1)))
+(define has-faiss? (%mem-ensure-faiss! #f))
+(unless has-faiss?
+  (println "  [SKIP] packages/faiss not installed — testing PyTorch topk top-m path ('use-faiss 'auto)"))
 
-;; Verify autograd through FAISS top-m flows accurately into q, retrieved keys & retrieved values
+(when has-faiss?
+  (let* ((N 200) (Dk 16) (Dv 8) (m 12)
+         (K (tensor-randn (list N Dk)))
+         (V (tensor-randn (list N Dv)))
+         (q (tensor-randn (list 5 Dk))))
+    (for-each
+      (lambda (sim)
+        (let* ((mem-pt (AssociativeMemory 'from-tensors K V
+                         'similarity sim 'normalization 'softmax
+                         'top-m m 'use-faiss #f))
+               (mem-fa (AssociativeMemory 'from-tensors K V
+                         'similarity sim 'normalization 'softmax
+                         'top-m m 'use-faiss #t 'faiss-factory "Flat"))
+               (y-pt (mem-pt q))
+               (y-fa (mem-fa q)))
+          (assert-true (not (eq? (mem-fa 'faiss-index) #f)) "FAISS index built")
+          (assert-true (< (max-abs-diff y-pt y-fa) 1e-4)
+                       (format "FAISS Flat top-m matches PyTorch topk for ~a" sim))))
+      '(dot scaled-dot cosine neg-l2 neg-l2-sq rbf neg-l1))))
+
+;; Verify autograd through top-m flows accurately into q, retrieved keys & retrieved values
 ;; AND leaves unretrieved key/value rows with EXACTLY zero gradient!
 (let* ((N 100) (Dk 8) (Dv 4) (m 6)
        (mem (AssociativeMemory N Dk Dv
               'similarity 'cosine 'normalization 'softmax 'temperature 0.5
               'learnable-temp #t
-              'top-m m 'use-faiss #t 'faiss-factory "Flat"))
+              'top-m m 'use-faiss (if has-faiss? #t #f) 'faiss-factory "Flat"))
        (q   (tensor-requires-grad! (tensor-randn (list 2 Dk)) #t))
        (ret (mem 'retrieve q))
        (y   (dict-ref ret 'output))
@@ -230,10 +235,10 @@
     (assert-true (and (> v-nonzero 0) (<= v-nonzero 12))
                  (format "FAISS top-m sparse grad(values) only on retrieved slots (got ~a)" v-nonzero))))
 
-;; Numerical finite-difference gradient check for FAISS top-m wrt query q!
+;; Numerical finite-difference gradient check for top-m wrt query q!
 (let* ((mem (AssociativeMemory 64 6 4
               'similarity 'neg-l2-sq 'normalization 'softmax 'temperature 1.0
-              'top-m 8 'use-faiss #t 'faiss-factory "Flat"))
+              'top-m 8 'use-faiss (if has-faiss? #t #f) 'faiss-factory "Flat"))
        (q0  (tensor-randn '(1 6)))
        (q   (tensor-requires-grad! (q0 'clone) #t))
        (y   (mem q))
@@ -259,43 +264,47 @@
 ;; ----------------------------------------------------------------------------
 ;; 6. Large-scale approximate FAISS backends (HNSW32 & IVF32,Flat) + dynamic ops
 ;; ----------------------------------------------------------------------------
-(let* ((N 1500) (Dk 16) (Dv 8)
-       (K (tensor-randn (list N Dk)))
-       (V (tensor-randn (list N Dv)))
-       (q (tensor-randn (list 8 Dk)))
-       (mem-hnsw (AssociativeMemory 'from-tensors K V
-                   'similarity 'neg-l2-sq 'normalization 'softmax 'temperature 0.5
-                   'top-m 16 'use-faiss #t 'faiss-factory "HNSW32" 'faiss-ef-search 64))
-       (mem-ivf  (AssociativeMemory 'from-tensors K V
-                   'similarity 'cosine 'normalization 'sparsemax
-                   'top-m 16 'use-faiss #t 'faiss-factory "IVF32,Flat" 'faiss-nprobe 16)))
-  (assert-equal ((mem-hnsw q) 'shape) '(8 8) "HNSW32 output shape")
-  (assert-equal ((mem-ivf  q) 'shape) '(8 8) "IVF32,Flat output shape")
-  ;; Dynamic append! (incremental FAISS add), write!, clear!
-  (let ((mem-dyn (AssociativeMemory 0 4 2 'similarity 'cosine 'normalization 'softmax
-                   'temperature 0.05 'top-m 2 'use-faiss #t 'faiss-factory "Flat")))
-    (assert-equal (mem-dyn 'size) 0 "empty dynamic memory")
-    (mem-dyn 'append! (tensor '((1.0 0.0 0.0 0.0) (0.0 1.0 0.0 0.0) (0.0 0.0 1.0 0.0)) 'dtype 'float32)
-                      (tensor '((10.0 0.0) (20.0 0.0) (30.0 0.0)) 'dtype 'float32))
-    (assert-equal (mem-dyn 'size) 3 "size after first append")
-    ;; Query builds FAISS index (since N=3 > top-m=2)
-    (assert-near (((mem-dyn (tensor '(1.0 0.0 0.0 0.0) 'dtype 'float32)) 'select 0 0) 'item)
-                 10.0 1e-3 "dynamic query before incremental append")
-    (assert-equal ((mem-dyn 'faiss-index) 'ntotal) 3 "FAISS ntotal built on first query")
-    ;; Second append updates FAISS index incrementally!
-    (mem-dyn 'append! (tensor '((0.0 0.0 0.0 1.0)) 'dtype 'float32)
-                      (tensor '((40.0 0.0)) 'dtype 'float32))
-    (assert-equal (mem-dyn 'size) 4 "size after incremental append")
-    (assert-equal ((mem-dyn 'faiss-index) 'ntotal) 4 "FAISS ntotal updated incrementally")
-    (assert-near (((mem-dyn (tensor '(0.0 0.0 0.0 1.0) 'dtype 'float32)) 'select 0 0) 'item)
-                 40.0 1e-3 "incremental append retrievable via FAISS")
-    ;; Overwrite slot 3 via write!
-    (mem-dyn 'write! '(3) (tensor '((0.0 0.0 0.0 1.0)) 'dtype 'float32)
-                          (tensor '((99.0 0.0)) 'dtype 'float32))
-    (assert-near (((mem-dyn (tensor '(0.0 0.0 0.0 1.0) 'dtype 'float32)) 'select 0 0) 'item)
-                 99.0 1e-3 "write! updated slot value")
-    (mem-dyn 'clear!)
-    (assert-equal (mem-dyn 'size) 0 "clear! resets size to 0")))
+(when has-faiss?
+  (let* ((N 1500) (Dk 16) (Dv 8)
+         (K (tensor-randn (list N Dk)))
+         (V (tensor-randn (list N Dv)))
+         (q (tensor-randn (list 8 Dk)))
+         (mem-hnsw (AssociativeMemory 'from-tensors K V
+                     'similarity 'neg-l2-sq 'normalization 'softmax 'temperature 0.5
+                     'top-m 16 'use-faiss #t 'faiss-factory "HNSW32" 'faiss-ef-search 64))
+         (mem-ivf  (AssociativeMemory 'from-tensors K V
+                     'similarity 'cosine 'normalization 'sparsemax
+                     'top-m 16 'use-faiss #t 'faiss-factory "IVF32,Flat" 'faiss-nprobe 16)))
+    (assert-equal ((mem-hnsw q) 'shape) '(8 8) "HNSW32 output shape")
+    (assert-equal ((mem-ivf  q) 'shape) '(8 8) "IVF32,Flat output shape")))
+
+;; Dynamic append!, write!, clear! (incremental FAISS add when available, else PyTorch topk)
+(let ((mem-dyn (AssociativeMemory 0 4 2 'similarity 'cosine 'normalization 'softmax
+                 'temperature 0.05 'top-m 2 'use-faiss (if has-faiss? #t #f) 'faiss-factory "Flat")))
+  (assert-equal (mem-dyn 'size) 0 "empty dynamic memory")
+  (mem-dyn 'append! (tensor '((1.0 0.0 0.0 0.0) (0.0 1.0 0.0 0.0) (0.0 0.0 1.0 0.0)) 'dtype 'float32)
+                    (tensor '((10.0 0.0) (20.0 0.0) (30.0 0.0)) 'dtype 'float32))
+  (assert-equal (mem-dyn 'size) 3 "size after first append")
+  ;; Query builds FAISS index (since N=3 > top-m=2) when FAISS is installed
+  (assert-near (((mem-dyn (tensor '(1.0 0.0 0.0 0.0) 'dtype 'float32)) 'select 0 0) 'item)
+               10.0 1e-3 "dynamic query before incremental append")
+  (when has-faiss?
+    (assert-equal ((mem-dyn 'faiss-index) 'ntotal) 3 "FAISS ntotal built on first query"))
+  ;; Second append updates index incrementally!
+  (mem-dyn 'append! (tensor '((0.0 0.0 0.0 1.0)) 'dtype 'float32)
+                    (tensor '((40.0 0.0)) 'dtype 'float32))
+  (assert-equal (mem-dyn 'size) 4 "size after incremental append")
+  (when has-faiss?
+    (assert-equal ((mem-dyn 'faiss-index) 'ntotal) 4 "FAISS ntotal updated incrementally"))
+  (assert-near (((mem-dyn (tensor '(0.0 0.0 0.0 1.0) 'dtype 'float32)) 'select 0 0) 'item)
+               40.0 1e-3 "incremental append retrievable")
+  ;; Overwrite slot 3 via write!
+  (mem-dyn 'write! '(3) (tensor '((0.0 0.0 0.0 1.0)) 'dtype 'float32)
+                        (tensor '((99.0 0.0)) 'dtype 'float32))
+  (assert-near (((mem-dyn (tensor '(0.0 0.0 0.0 1.0) 'dtype 'float32)) 'select 0 0) 'item)
+               99.0 1e-3 "write! updated slot value")
+  (mem-dyn 'clear!)
+  (assert-equal (mem-dyn 'size) 0 "clear! resets size to 0"))
 
 ;; ----------------------------------------------------------------------------
 ;; 7. Stateless external K/V query & Modern Hopfield energy decrease
@@ -316,12 +325,12 @@
     (assert-true (< e1 e0) "Modern Hopfield retrieval lowers energy")))
 
 ;; ----------------------------------------------------------------------------
-;; 8. End-to-end differentiable training (keys + values learned via AdamW + FAISS)
+;; 8. End-to-end differentiable training (keys + values learned via AdamW + top-m)
 ;; ----------------------------------------------------------------------------
 (let* ((N 64) (Dk 4) (Dv 2)
        (mem (AssociativeMemory N Dk Dv
               'similarity 'scaled-dot 'normalization 'softmax 'temperature 0.5
-              'top-m 8 'use-faiss #t 'faiss-factory "Flat" 'sync-every 10))
+              'top-m 8 'use-faiss (if has-faiss? #t #f) 'faiss-factory "Flat" 'sync-every 10))
        (opt (optim-adamw (mem 'parameters) 0.08))
        ;; Learn a nonlinear 2D regression function f(x) = [sin(x0)+cos(x1), x2*x3]
        (X   (tensor-randn '(32 4)))
@@ -335,9 +344,9 @@
            (loss (nn-mse-loss pred Y)))
       (loss 'backward!)
       (opt 'step!)))
-  (mem 'rebuild-index!)
+  (when has-faiss? (mem 'rebuild-index!))
   (let ((loss1 ((nn-mse-loss (mem X) Y) 'item)))
-    (println (format "Trainable FAISS top-m memory MSE: ~a -> ~a" loss0 loss1))
-    (assert-true (< loss1 (* 0.25 loss0)) "trainable FAISS memory reduces MSE > 4x")))
+    (println (format "Trainable top-m memory MSE: ~a -> ~a" loss0 loss1))
+    (assert-true (< loss1 (* 0.25 loss0)) "trainable top-m memory reduces MSE > 4x")))
 
 (println "PASS: test_memory.scm")

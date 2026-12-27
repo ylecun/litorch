@@ -211,7 +211,7 @@ Options:
   - `'controls? #f`         — open with the View/Scale/Color/3D Controls side panel expanded (default `#t` if custom widgets were added, else toggleable via toolbar 'Controls' button!)
   - `'interactive? #t`      — enable direct canvas mouse drag (pan 2D, rotate 3D) and live coordinate hover readout
   - `'builtin-controls? #t` — include built-in Theme/Colormap/Color/Scale/Zoom/3D controls in the side panel
-  - `'block? #f`            — set `#t` in standalone scripts to enter Qt event loop; default `#f` stays live in REPL!"
+  - `'block? 'auto`         — enters Qt event loop automatically in standalone CLI scripts (`(not *interactive*)`), while staying non-blocking in the live REPL / IDE!"
     (%plt-build-interactive-window! self opts))
 
   (method (close!)

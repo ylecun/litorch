@@ -57,30 +57,24 @@
          (dx   (* (- m (* x c1)) rstd)))
     (tl-store (+ dx-ptr base offs) (tl-cast dx (attr (attr dx-ptr dtype) element_ty)) 'mask mask)))
 
-(define-triton-py %triton-rmsnorm-bwd-dw-k
-  ((x-ptr ptr) (dy-ptr ptr) (rstd-ptr ptr) (dw-ptr ptr) (n-rows i32) (n-cols i32)
-   (BLOCK_R constexpr 64) (BLOCK_C constexpr 64))
-  "import triton
-import triton.language as tl
-
-@triton.jit
-def _triton_rmsnorm_bwd_dw_k(x_ptr, dy_ptr, rstd_ptr, dw_ptr, n_rows, n_cols,
-                             BLOCK_R: tl.constexpr, BLOCK_C: tl.constexpr):
-    pid_c = tl.program_id(0)
-    col_offs = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
-    cmask = col_offs < n_cols
-    acc = tl.zeros([BLOCK_C], dtype=tl.float32)
-    for r0 in range(0, n_rows, BLOCK_R):
-        row_offs = r0 + tl.arange(0, BLOCK_R)
-        rmask = row_offs < n_rows
-        mask2d = rmask[:, None] & cmask[None, :]
-        ptrs = row_offs[:, None] * n_cols + col_offs[None, :]
-        x = tl.load(x_ptr + ptrs, mask=mask2d, other=0.0).to(tl.float32)
-        dy = tl.load(dy_ptr + ptrs, mask=mask2d, other=0.0).to(tl.float32)
-        r = tl.load(rstd_ptr + row_offs, mask=rmask, other=0.0)[:, None]
-        acc = acc + tl.sum(dy * x * r, axis=0)
-    tl.store(dw_ptr + col_offs, acc.to(dw_ptr.dtype.element_ty), mask=cmask)
-")
+(define-triton (%triton-rmsnorm-bwd-dw-k
+                (x-ptr ptr) (dy-ptr ptr) (rstd-ptr ptr) (dw-ptr ptr)
+                (n-rows i32) (n-cols i32)
+                (BLOCK_R constexpr 64) (BLOCK_C constexpr 64))
+  (define pid-c (tl-program-id 0))
+  (define col-offs (+ (* pid-c BLOCK_C) (tl-arange 0 BLOCK_C)))
+  (define cmask (< col-offs n-cols))
+  (define acc (tl-zeros (tuple BLOCK_C) 'dtype tl-float32))
+  (for (r0 0 n-rows BLOCK_R)
+    (define row-offs (+ r0 (tl-arange 0 BLOCK_R)))
+    (define rmask (< row-offs n-rows))
+    (define mask2d (& (slice rmask 'all 'newaxis) (slice cmask 'newaxis 'all)))
+    (define ptrs (+ (* (slice row-offs 'all 'newaxis) n-cols) (slice col-offs 'newaxis 'all)))
+    (define x (tl-cast (tl-load (+ x-ptr ptrs) 'mask mask2d 'other 0.0) tl-float32))
+    (define dy (tl-cast (tl-load (+ dy-ptr ptrs) 'mask mask2d 'other 0.0) tl-float32))
+    (define r (slice (tl-cast (tl-load (+ rstd-ptr row-offs) 'mask rmask 'other 0.0) tl-float32) 'all 'newaxis))
+    (set! acc (+ acc (tl-sum (* (* dy x) r) 'axis 0))))
+  (tl-store (+ dw-ptr col-offs) (tl-cast acc (attr (attr dw-ptr dtype) element_ty)) 'mask cmask))
 
 (define %triton-rmsnorm-ag
   (autograd-function
@@ -241,24 +235,18 @@ Usage: `(triton-add-rmsnorm x residual weight [eps=1e-6])`"
 
 ;; ==================== 4. Fused Softmax (Forward + Exact Backward) ====================
 
-(define-triton-py %triton-softmax-fwd-k
-  ((x-ptr ptr) (out-ptr ptr) (n-cols i32) (BLOCK constexpr 256))
-  "import triton
-import triton.language as tl
-
-@triton.jit
-def _triton_softmax_fwd_k(x_ptr, out_ptr, n_cols, BLOCK: tl.constexpr):
-    row = tl.program_id(0)
-    offs = tl.arange(0, BLOCK)
-    mask = offs < n_cols
-    base = row * n_cols
-    x = tl.load(x_ptr + base + offs, mask=mask, other=-float('inf')).to(tl.float32)
-    x_max = tl.max(x, axis=0)
-    num = tl.exp(x - x_max)
-    den = tl.sum(num, axis=0)
-    y = num / den
-    tl.store(out_ptr + base + offs, y.to(out_ptr.dtype.element_ty), mask=mask)
-")
+(define-triton (%triton-softmax-fwd-k
+                (x-ptr ptr) (out-ptr ptr) (n-cols i32) (BLOCK constexpr 256))
+  (let* ((row   (tl-program-id 0))
+         (offs  (tl-arange 0 BLOCK))
+         (mask  (< offs n-cols))
+         (base  (* row n-cols))
+         (x     (tl-cast (tl-load (+ x-ptr base offs) 'mask mask 'other -inf) tl-float32))
+         (x-max (tl-max x 'axis 0))
+         (num   (tl-exp (- x x-max)))
+         (den   (tl-sum num 'axis 0))
+         (y     (/ num den)))
+    (tl-store (+ out-ptr base offs) (tl-cast y (attr (attr out-ptr dtype) element_ty)) 'mask mask)))
 
 (define-triton (%triton-softmax-bwd-k
                 (y-ptr ptr) (dy-ptr ptr) (dx-ptr ptr) (n-cols i32)
@@ -320,88 +308,67 @@ Falls back to PyTorch `nn-softmax` on CPU tensors or `dim > 8192`."
 
 ;; ==================== 5. Fused LayerNorm (Forward + Exact Backward) ====================
 
-(define-triton-py %triton-layernorm-fwd-k
-  ((x-ptr ptr) (w-ptr ptr) (b-ptr ptr) (out-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr)
-   (n-cols i32) (eps fp32) (BLOCK constexpr 256))
-  "import triton
-import triton.language as tl
+(define-triton (%triton-layernorm-fwd-k
+                (x-ptr ptr) (w-ptr ptr) (b-ptr ptr) (out-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr)
+                (n-cols i32) (eps fp32) (BLOCK constexpr 256))
+  (let* ((row  (tl-program-id 0))
+         (offs (tl-arange 0 BLOCK))
+         (mask (< offs n-cols))
+         (base (* row n-cols))
+         (x    (tl-cast (tl-load (+ x-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+         (mean (/ (tl-sum x 'axis 0) n-cols))
+         (xc   (tl-where mask (- x mean) 0.0))
+         (var  (/ (tl-sum (* xc xc) 'axis 0) n-cols))
+         (rstd (tl-rsqrt (+ var eps)))
+         (xhat (* xc rstd))
+         (w    (tl-cast (tl-load (+ w-ptr offs) 'mask mask 'other 1.0) tl-float32))
+         (b    (tl-cast (tl-load (+ b-ptr offs) 'mask mask 'other 0.0) tl-float32))
+         (y    (+ (* xhat w) b)))
+    (tl-store (+ mean-ptr row) mean)
+    (tl-store (+ rstd-ptr row) rstd)
+    (tl-store (+ out-ptr base offs) (tl-cast y (attr (attr out-ptr dtype) element_ty)) 'mask mask)))
 
-@triton.jit
-def _triton_layernorm_fwd_k(x_ptr, w_ptr, b_ptr, out_ptr, mean_ptr, rstd_ptr,
-                            n_cols, eps, BLOCK: tl.constexpr):
-    row = tl.program_id(0)
-    offs = tl.arange(0, BLOCK)
-    mask = offs < n_cols
-    base = row * n_cols
-    x = tl.load(x_ptr + base + offs, mask=mask, other=0.0).to(tl.float32)
-    mean = tl.sum(x, axis=0) / n_cols
-    xc = tl.where(mask, x - mean, 0.0)
-    var = tl.sum(xc * xc, axis=0) / n_cols
-    rstd = tl.rsqrt(var + eps)
-    xhat = xc * rstd
-    w = tl.load(w_ptr + offs, mask=mask, other=1.0).to(tl.float32)
-    b = tl.load(b_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-    y = xhat * w + b
-    tl.store(mean_ptr + row, mean)
-    tl.store(rstd_ptr + row, rstd)
-    tl.store(out_ptr + base + offs, y.to(out_ptr.dtype.element_ty), mask=mask)
-")
+(define-triton (%triton-layernorm-bwd-dx-k
+                (x-ptr ptr) (w-ptr ptr) (dy-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr) (dx-ptr ptr)
+                (n-cols i32) (BLOCK constexpr 256))
+  (let* ((row  (tl-program-id 0))
+         (offs (tl-arange 0 BLOCK))
+         (mask (< offs n-cols))
+         (base (* row n-cols))
+         (x    (tl-cast (tl-load (+ x-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+         (w    (tl-cast (tl-load (+ w-ptr offs) 'mask mask 'other 1.0) tl-float32))
+         (dy   (tl-cast (tl-load (+ dy-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+         (mean (tl-load (+ mean-ptr row)))
+         (rstd (tl-load (+ rstd-ptr row)))
+         (xhat (tl-where mask (* (- x mean) rstd) 0.0))
+         (m    (tl-where mask (* dy w) 0.0))
+         (c1   (/ (tl-sum (* m xhat) 'axis 0) n-cols))
+         (c2   (/ (tl-sum m 'axis 0) n-cols))
+         (dx   (* (- (- m (* xhat c1)) c2) rstd)))
+    (tl-store (+ dx-ptr base offs) (tl-cast dx (attr (attr dx-ptr dtype) element_ty)) 'mask mask)))
 
-(define-triton-py %triton-layernorm-bwd-dx-k
-  ((x-ptr ptr) (w-ptr ptr) (dy-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr) (dx-ptr ptr)
-   (n-cols i32) (BLOCK constexpr 256))
-  "import triton
-import triton.language as tl
-
-@triton.jit
-def _triton_layernorm_bwd_dx_k(x_ptr, w_ptr, dy_ptr, mean_ptr, rstd_ptr, dx_ptr,
-                               n_cols, BLOCK: tl.constexpr):
-    row = tl.program_id(0)
-    offs = tl.arange(0, BLOCK)
-    mask = offs < n_cols
-    base = row * n_cols
-    x = tl.load(x_ptr + base + offs, mask=mask, other=0.0).to(tl.float32)
-    w = tl.load(w_ptr + offs, mask=mask, other=1.0).to(tl.float32)
-    dy = tl.load(dy_ptr + base + offs, mask=mask, other=0.0).to(tl.float32)
-    mean = tl.load(mean_ptr + row)
-    rstd = tl.load(rstd_ptr + row)
-    xhat = tl.where(mask, (x - mean) * rstd, 0.0)
-    m = tl.where(mask, dy * w, 0.0)
-    c1 = tl.sum(m * xhat, axis=0) / n_cols
-    c2 = tl.sum(m, axis=0) / n_cols
-    dx = (m - xhat * c1 - c2) * rstd
-    tl.store(dx_ptr + base + offs, dx.to(dx_ptr.dtype.element_ty), mask=mask)
-")
-
-(define-triton-py %triton-layernorm-bwd-dwdb-k
-  ((x-ptr ptr) (dy-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr) (dw-ptr ptr) (db-ptr ptr)
-   (n-rows i32) (n-cols i32) (BLOCK_R constexpr 64) (BLOCK_C constexpr 64))
-  "import triton
-import triton.language as tl
-
-@triton.jit
-def _triton_layernorm_bwd_dwdb_k(x_ptr, dy_ptr, mean_ptr, rstd_ptr, dw_ptr, db_ptr,
-                                 n_rows, n_cols, BLOCK_R: tl.constexpr, BLOCK_C: tl.constexpr):
-    pid_c = tl.program_id(0)
-    col_offs = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
-    cmask = col_offs < n_cols
-    acc_w = tl.zeros([BLOCK_C], dtype=tl.float32)
-    acc_b = tl.zeros([BLOCK_C], dtype=tl.float32)
-    for r0 in range(0, n_rows, BLOCK_R):
-        row_offs = r0 + tl.arange(0, BLOCK_R)
-        rmask = row_offs < n_rows
-        mask2d = rmask[:, None] & cmask[None, :]
-        ptrs = row_offs[:, None] * n_cols + col_offs[None, :]
-        x = tl.load(x_ptr + ptrs, mask=mask2d, other=0.0).to(tl.float32)
-        dy = tl.load(dy_ptr + ptrs, mask=mask2d, other=0.0).to(tl.float32)
-        mu = tl.load(mean_ptr + row_offs, mask=rmask, other=0.0)[:, None]
-        r = tl.load(rstd_ptr + row_offs, mask=rmask, other=0.0)[:, None]
-        xhat = (x - mu) * r
-        acc_w = acc_w + tl.sum(dy * xhat, axis=0)
-        acc_b = acc_b + tl.sum(dy, axis=0)
-    tl.store(dw_ptr + col_offs, acc_w.to(dw_ptr.dtype.element_ty), mask=cmask)
-    tl.store(db_ptr + col_offs, acc_b.to(db_ptr.dtype.element_ty), mask=cmask)
-")
+(define-triton (%triton-layernorm-bwd-dwdb-k
+                (x-ptr ptr) (dy-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr) (dw-ptr ptr) (db-ptr ptr)
+                (n-rows i32) (n-cols i32) (BLOCK_R constexpr 64) (BLOCK_C constexpr 64))
+  (define pid-c (tl-program-id 0))
+  (define col-offs (+ (* pid-c BLOCK_C) (tl-arange 0 BLOCK_C)))
+  (define cmask (< col-offs n-cols))
+  (define acc-w (tl-zeros (tuple BLOCK_C) 'dtype tl-float32))
+  (define acc-b (tl-zeros (tuple BLOCK_C) 'dtype tl-float32))
+  (for (r0 0 n-rows BLOCK_R)
+    (define row-offs (+ r0 (tl-arange 0 BLOCK_R)))
+    (define rmask (< row-offs n-rows))
+    (define mask2d (& (slice rmask 'all 'newaxis) (slice cmask 'newaxis 'all)))
+    (define ptrs (+ (* (slice row-offs 'all 'newaxis) n-cols) (slice col-offs 'newaxis 'all)))
+    (define x (tl-cast (tl-load (+ x-ptr ptrs) 'mask mask2d 'other 0.0) tl-float32))
+    (define dy (tl-cast (tl-load (+ dy-ptr ptrs) 'mask mask2d 'other 0.0) tl-float32))
+    (define mu (slice (tl-cast (tl-load (+ mean-ptr row-offs) 'mask rmask 'other 0.0) tl-float32) 'all 'newaxis))
+    (define r (slice (tl-cast (tl-load (+ rstd-ptr row-offs) 'mask rmask 'other 0.0) tl-float32) 'all 'newaxis))
+    (define xhat (* (- x mu) r))
+    (set! acc-w (+ acc-w (tl-sum (* dy xhat) 'axis 0)))
+    (set! acc-b (+ acc-b (tl-sum dy 'axis 0))))
+  (tl-store (+ dw-ptr col-offs) (tl-cast acc-w (attr (attr dw-ptr dtype) element_ty)) 'mask cmask)
+  (tl-store (+ db-ptr col-offs) (tl-cast acc-b (attr (attr db-ptr dtype) element_ty)) 'mask cmask))
 
 (define %triton-layernorm-ag
   (autograd-function
@@ -475,56 +442,44 @@ Usage: `(triton-layernorm x weight bias [eps=1e-5])`"
 ;; Handles arbitrary vocabulary sizes V (from 10 to 256,000+) in O(1) SRAM without
 ;; ever materializing an [N, V] softmax probability tensor!
 
-(define-triton-py %triton-ce-fwd-k
-  ((logits-ptr ptr) (targets-ptr ptr) (lse-ptr ptr) (loss-ptr ptr) (n-cols i32)
-   (BLOCK constexpr 1024))
-  "import triton
-import triton.language as tl
+(define-triton (%triton-ce-fwd-k
+                (logits-ptr ptr) (targets-ptr ptr) (lse-ptr ptr) (loss-ptr ptr)
+                (n-cols i32) (BLOCK constexpr 1024))
+  (define row (tl-program-id 0))
+  (define base (* row n-cols))
+  (define m-i -inf)
+  (define d-i 0.0)
+  (for (col0 0 n-cols BLOCK)
+    (define offs (+ col0 (tl-arange 0 BLOCK)))
+    (define mask (< offs n-cols))
+    (define x (tl-cast (tl-load (+ logits-ptr base offs) 'mask mask 'other -inf) tl-float32))
+    (define blk-max (tl-max x 'axis 0))
+    (define new-m (tl-maximum m-i blk-max))
+    (set! d-i (+ (tl-where (== d-i 0.0) 0.0 (* d-i (tl-exp (- m-i new-m))))
+                 (tl-sum (tl-exp (- x new-m)) 'axis 0)))
+    (set! m-i new-m))
+  (define lse (+ m-i (tl-log d-i)))
+  (define t-idx (tl-cast (tl-load (+ targets-ptr row)) tl-int64))
+  (define t-val (tl-cast (tl-load (+ logits-ptr base t-idx)) tl-float32))
+  (tl-store (+ lse-ptr row) lse)
+  (tl-store (+ loss-ptr row) (- lse t-val)))
 
-@triton.jit
-def _triton_ce_fwd_k(logits_ptr, targets_ptr, lse_ptr, loss_ptr, n_cols, BLOCK: tl.constexpr):
-    row = tl.program_id(0)
-    base = row * n_cols
-    m_i = -float('inf')
-    d_i = 0.0
-    for col0 in range(0, n_cols, BLOCK):
-        offs = col0 + tl.arange(0, BLOCK)
-        mask = offs < n_cols
-        x = tl.load(logits_ptr + base + offs, mask=mask, other=-float('inf')).to(tl.float32)
-        blk_max = tl.max(x, axis=0)
-        new_m = tl.maximum(m_i, blk_max)
-        d_i = tl.where(d_i == 0.0, 0.0, d_i * tl.exp(m_i - new_m)) + tl.sum(tl.exp(x - new_m), axis=0)
-        m_i = new_m
-    lse = m_i + tl.log(d_i)
-    t_idx = tl.load(targets_ptr + row).to(tl.int64)
-    t_val = tl.load(logits_ptr + base + t_idx).to(tl.float32)
-    tl.store(lse_ptr + row, lse)
-    tl.store(loss_ptr + row, lse - t_val)
-")
-
-(define-triton-py %triton-ce-bwd-k
-  ((logits-ptr ptr) (targets-ptr ptr) (lse-ptr ptr) (go-ptr ptr) (dlogits-ptr ptr)
-   (n-rows i32) (n-cols i32) (BLOCK constexpr 1024))
-  "import triton
-import triton.language as tl
-
-@triton.jit
-def _triton_ce_bwd_k(logits_ptr, targets_ptr, lse_ptr, go_ptr, dlogits_ptr,
-                     n_rows, n_cols, BLOCK: tl.constexpr):
-    row = tl.program_id(0)
-    base = row * n_cols
-    lse = tl.load(lse_ptr + row)
-    t_idx = tl.load(targets_ptr + row).to(tl.int64)
-    scale = tl.load(go_ptr).to(tl.float32) / n_rows
-    for col0 in range(0, n_cols, BLOCK):
-        offs = col0 + tl.arange(0, BLOCK)
-        mask = offs < n_cols
-        x = tl.load(logits_ptr + base + offs, mask=mask, other=-float('inf')).to(tl.float32)
-        p = tl.exp(x - lse)
-        is_t = (offs.to(tl.int64) == t_idx)
-        g = (p - tl.where(is_t, 1.0, 0.0)) * scale
-        tl.store(dlogits_ptr + base + offs, g.to(dlogits_ptr.dtype.element_ty), mask=mask)
-")
+(define-triton (%triton-ce-bwd-k
+                (logits-ptr ptr) (targets-ptr ptr) (lse-ptr ptr) (go-ptr ptr) (dlogits-ptr ptr)
+                (n-rows i32) (n-cols i32) (BLOCK constexpr 1024))
+  (define row (tl-program-id 0))
+  (define base (* row n-cols))
+  (define lse (tl-load (+ lse-ptr row)))
+  (define t-idx (tl-cast (tl-load (+ targets-ptr row)) tl-int64))
+  (define scale (/ (tl-cast (tl-load go-ptr) tl-float32) n-rows))
+  (for (col0 0 n-cols BLOCK)
+    (define offs (+ col0 (tl-arange 0 BLOCK)))
+    (define mask (< offs n-cols))
+    (define x (tl-cast (tl-load (+ logits-ptr base offs) 'mask mask 'other -inf) tl-float32))
+    (define p (tl-exp (- x lse)))
+    (define is-t (== (tl-cast offs tl-int64) t-idx))
+    (define g (* (- p (tl-where is-t 1.0 0.0)) scale))
+    (tl-store (+ dlogits-ptr base offs) (tl-cast g (attr (attr dlogits-ptr dtype) element_ty)) 'mask mask)))
 
 (define %triton-ce-ag
   (autograd-function

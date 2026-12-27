@@ -2,20 +2,24 @@
 
 `packages/triton` brings **OpenAI Triton** GPU kernel programming and **automatic homoiconic forward + backward GPU kernel fusion** to LiTorch — with **zero Python at runtime**.
 
-On a cache miss, LiTorch invokes Triton's compiler **once** (`scripts/triton_aot_compile.py`) to compile the kernel Ahead-of-Time (AOT) into a native GPU binary:
-- **Intel Arc XPU (`USE_XPU=1`)**: SPIR-V (`.spv`) loaded via Level Zero (`libze_loader.so.1`) + SYCL directly onto PyTorch's active XPU queue (`c10::xpu::getCurrentXPUStream().queue()`).
-- **NVIDIA CUDA (`USE_CUDA=1`)**: CUBIN/PTX loaded via the CUDA Driver API (`libcuda.so.1`) directly onto PyTorch's active CUDA stream (`c10::cuda::getCurrentCUDAStream().stream()`).
+On a cache miss, LiTorch compiles the kernel Ahead-of-Time (AOT) into a native GPU binary/shader:
+- **Apple Silicon Metal / MPS (macOS — built automatically by `make`)**: Homoiconic S-expression and fused SSA kernels compile directly in pure LiTorch Scheme to **Apple Metal Shading Language (`.metal`)** with **zero Python even on cache misses**, and launch via `MTLComputeCommandEncoder` directly onto PyTorch's active `at::mps::getCurrentMPSStream()`.
+- **Intel Arc XPU (`USE_XPU=1`)**: SPIR-V (`.spv`) compiled via `scripts/triton_aot_compile.py` and loaded via Level Zero (`libze_loader.so.1`) + SYCL directly onto PyTorch's active XPU queue (`c10::xpu::getCurrentXPUStream().queue()`).
+- **NVIDIA CUDA (`USE_CUDA=1`)**: CUBIN/PTX compiled via `scripts/triton_aot_compile.py` and loaded via the CUDA Driver API (`libcuda.so.1`) directly onto PyTorch's active CUDA stream (`c10::cuda::getCurrentCUDAStream().stream()`).
 
-The compiled binary and JSON launch metadata are cached by content hash in `build/triton_cache/`. Every subsequent call — including in brand-new `./litorch` processes — loads the `.spv`/`.cubin` natively through `build/liblitorch_triton.so` with **no Python interpreter involved**.
+The compiled shader/binary and JSON launch metadata are cached by content hash in `build/triton_cache/`. Every subsequent call — including in brand-new `./litorch` processes — loads the `.metal`/`.spv`/`.cubin` artifact natively through `build/liblitorch_triton.so` with **no Python interpreter involved**:
 
 ```
 (define-triton ...) / (define-triton-fused ...)
          │
-         ▼  [cache miss only — once per unique (source, signature, constexprs)]
-scripts/triton_aot_compile.py  ──►  build/triton_cache/<hash>.spv + .json
+         ├──► [macOS / Apple Silicon MPS — pure Scheme, ZERO Python even on cache miss]
+         │    packages/triton/metal.scm      ──►  build/triton_cache/<hash>.metal + .json
          │
-         ▼  [every runtime call — ZERO Python]
-build/liblitorch_triton.so  ──►  PyTorch active SYCL / CUDA stream
+         └──► [Linux XPU / CUDA — cache miss only, once per (source, signature, constexprs)]
+              scripts/triton_aot_compile.py  ──►  build/triton_cache/<hash>.spv/.cubin + .json
+                        │
+                        ▼  [every runtime call — ZERO Python]
+              build/liblitorch_triton.so     ──►  PyTorch active MPS / SYCL / CUDA stream
 ```
 
 ---
@@ -41,6 +45,14 @@ build/liblitorch_triton.so  ──►  PyTorch active SYCL / CUDA stream
    make -j$(nproc) USE_XPU=1 torch triton
    ```
 
+### Apple Silicon (macOS — Metal / MPS)
+Built automatically out of the box on macOS (zero extra Python packages required):
+```bash
+make -j$(sysctl -n hw.ncpu)
+./litorch tests/test_triton.scm
+./litorch examples/homoiconic-ai/triton_gpu_demo.scm
+```
+
 ### NVIDIA CUDA
 ```bash
 pip install triton
@@ -51,7 +63,7 @@ make -j$(nproc) USE_CUDA=1 torch triton
 | Variable | Purpose |
 |---|---|
 | `LITORCH_TRITON_CACHE` | Override AOT cache directory (default: `build/triton_cache`) |
-| `LITORCH_TRITON_PYTHON` | Override Python binary used on AOT cache misses (default: `.opt/torch-xpu/bin/python` if present, else `python3`) |
+| `LITORCH_TRITON_PYTHON` | Override Python binary used on XPU/CUDA AOT cache misses or `define-triton-py` AST lowering (default: `.opt/torch-xpu/bin/python` if present, else `.venv/bin/python3` / `python3`) |
 
 ---
 
@@ -61,9 +73,9 @@ You rarely need to write low-level pointer arithmetic to get Triton GPU speedups
 
 ### 2.1 Automatic Acceleration in `lib/nnlib` (Zero Code Changes)
 
-`lib/nnlib` lazily loads `packages/triton` the first time a GPU (`xpu`/`cuda`) tensor enters an accelerated layer (preserving fast CPU startup when running on CPU):
+`lib/nnlib` lazily loads `packages/triton` the first time a GPU (`mps`/`xpu`/`cuda`) tensor enters an accelerated layer (preserving fast CPU startup when running on CPU):
 
-- **`RMSNorm`** automatically dispatches to fused `triton-rmsnorm` (forward + exact backward, ~2.5× faster than 6 eager ops).
+- **`RMSNorm`** automatically dispatches to fused `triton-rmsnorm` (forward + exact backward, ~2.5×–5× faster than 6 eager ops).
 - **`SwiGLUMLP`** automatically dispatches to fused `triton-swiglu` (forward + exact backward).
 - Toggle anytime with `(nn-enable-triton! #t|#f|'auto)` or inspect with `(nn-triton-active?)`.
 
@@ -99,7 +111,7 @@ Fuse any plain elementwise expression — including **mixed tensors, scalar argu
 
 ### 2.4 Automatic GPU Fusion in `packages/dl_opt` (`define-optimized`)
 
-`dl-optimize`, `dl-fuse-kernels`, and `define-optimized` automatically select `'triton` as the fusion backend whenever a Triton GPU (XPU/CUDA) is available (override with `'backend 'triton` or `'backend 'native`, and inspect generated kernels with `(dl-gpu-source expr 'triton)`):
+`dl-optimize`, `dl-fuse-kernels`, and `define-optimized` automatically select `'triton` as the fusion backend whenever a Triton GPU (MPS/XPU/CUDA) is available (override with `'backend 'triton` or `'backend 'native`, and inspect generated kernels with `(dl-gpu-source expr 'triton)`):
 
 ```scheme
 (import "dl_opt")
@@ -142,7 +154,7 @@ Write GPU kernels in clean Lisp S-expressions with full lexical `let*`, `if`/`wh
          (y    (tl-load (+ y-ptr offs) 'mask mask)))
     (tl-store (+ out-ptr offs) (+ x y) 'mask mask)))
 
-(define dev (triton-backend)) ; 'xpu or 'cuda
+(define dev (triton-backend)) ; 'mps, 'xpu, or 'cuda
 (define n 100003)
 (define x   (tensor-randn (list n) 'dtype 'float32 'device dev))
 (define y   (tensor-randn (list n) 'dtype 'float32 'device dev))
@@ -175,14 +187,14 @@ Supported DSL constructs:
 - **Operators**: `+`, `-`, `*`, `/`, `//`/`quotient`, `%`/`modulo`, `**`/`expt`, `<`, `<=`, `>`, `>=`, `=`, `!=`, `&`/`bit-and`, `|`/`bit-or`, `^`/`bit-xor`, `<<`, `>>`, `~`/`bit-not`
 - **Slicing & attributes**: `(slice a 'all 'newaxis)` → `a[:, None]`, `(attr x field)` → `x.field`, `(tuple a b)`
 - **Triton intrinsics**: Any `tl-foo-bar` maps to `tl.foo_bar` (e.g. `tl-program-id`, `tl-arange`, `tl-load`, `tl-store`, `tl-sum`, `tl-max`, `tl-exp`, `tl-rsqrt`, `tl-dot`, `tl-where`, `tl-atomic-add`), with `'kw val` keyword arguments (`'mask mask 'other 0.0 'axis 0`).
-- **Portable math**: `tl-tanh`, `tl-softplus`, `tl-gelu`, `tl-silu`, `tl-relu` emit numerically stable implementations that work identically on Intel Arc XPU (SPIR-V) and NVIDIA CUDA.
+- **Portable math**: `tl-tanh`, `tl-softplus`, `tl-gelu`, `tl-silu`, `tl-relu` emit numerically stable implementations that work identically on Apple Silicon Metal (MPS), Intel Arc XPU (SPIR-V), and NVIDIA CUDA.
 - **Inspection**: `(triton-source vec-add)` returns the exact generated `@triton.jit` Python source string.
 
 ---
 
 ### 3.2 Raw Inline `@triton.jit` Python (`define-triton-py`)
 
-Paste any existing Triton kernel verbatim and have LiTorch AOT-compile, cache, and launch it natively with zero Python at runtime:
+Paste any existing Triton kernel verbatim and have LiTorch AOT-compile, cache, and launch it natively with zero Python at runtime (on Apple Silicon MPS, `scripts/triton_py_to_sexpr.py` parses `@triton.jit` via Python's built-in `ast` module—no `triton` pip package needed—and compiles it through `metal.scm`):
 
 ```scheme
 (define-triton-py softmax-row
@@ -236,8 +248,8 @@ Because LiTorch code is homoiconic S-expressions, `define-triton-fused` inspects
 
 (define x (tensor-randn '(1048576) 'dtype 'float32 'device (triton-backend) 'requires-grad #t))
 (define y (tensor-randn '(1048576) 'dtype 'float32 'device (triton-backend) 'requires-grad #t))
-(define out (fused-swiglu-gate x y))  ; 1 fused SPIR-V/CUBIN launch (no intermediate DRAM!)
-(tensor-backward! (tensor-sum out))   ; 1 fused backward SPIR-V/CUBIN launch!
+(define out (fused-swiglu-gate x y))  ; 1 fused Metal/SPIR-V/CUBIN launch (no intermediate DRAM!)
+(tensor-backward! (tensor-sum out))   ; 1 fused backward Metal/SPIR-V/CUBIN launch!
 ```
 
 - Supports `+`, `-`, `*`, `/`, `expt`/`pow`, `exp`, `log`, `sqrt`, `abs`, `sin`, `cos`, `tanh`, `nn-sigmoid`, `nn-relu`, `nn-silu`, `nn-gelu`, `nn-softplus`, `square`, `clamp`, `maximum`, `minimum`, and `let`/`let*` common subexpressions.
@@ -247,7 +259,19 @@ Because LiTorch code is homoiconic S-expressions, `define-triton-fused` inspects
 
 ---
 
-## 4. Verified Live Benchmarks (Intel Arc 140V XPU)
+## 4. Verified Live Benchmarks
+
+### Apple Silicon (Apple M5 — Metal / MPS)
+
+Measured on macOS (**Apple M5 GPU**, Metal Shading Language `.metal` + PyTorch `MPSStream`) with `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` (zero Python even on cache misses):
+
+| Workload | Eager PyTorch MPS | Fused Triton Metal (`.metal`) | Speedup |
+|---|---:|---:|---:|
+| `nnlib` `RMSNorm` (`[4096 × 1024]`, auto-dispatched) | 1.48 ms | **0.29 ms** | **5.03×** |
+| Streaming `triton-cross-entropy` (`N=512, V=32000` LLM vocab) | 2.19 ms | **0.53 ms** | **4.11×** |
+| `dl_opt` `define-optimized` (9-op gated block, 4M floats) | 2.75 ms | **0.47 ms** | **5.89×** |
+
+### Intel Arc 140V (XPU / SPIR-V)
 
 Measured on Intel Core Ultra 200V (**Intel Arc Graphics 140V**, 64 EUs, Lunar Lake) with `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` (zero Python at runtime):
 
@@ -271,9 +295,9 @@ Measured on Intel Core Ultra 200V (**Intel Arc Graphics 140V**, 64 EUs, Lunar La
 | `(triton-cross-entropy logits targets)` | Tiled streaming Cross-Entropy (any vocab size, zero `[N,V]` softmax tensor) |
 | `(triton-autotune kernel grid-fn configs ...)` | Persistent GPU autotuner cached in `build/triton_cache/` |
 | `(nn-enable-triton! #t\|#f\|'auto)` / `(nn-triton-active?)` | Control automatic Triton dispatch in `lib/nnlib` |
-| `(triton-backend)` / `(triton-available?)` | Active GPU backend (`'xpu`, `'cuda`, or `'none`) and availability check |
+| `(triton-backend)` / `(triton-available?)` | Active GPU backend (`'mps`, `'xpu`, `'cuda`, or `'none`) and availability check |
 | `(triton-cdiv n d)` / `(triton-next-pow2 n)` | Launch grid ceiling division & power-of-2 block sizing |
-| `(triton-sync!)` | Synchronize active XPU/CUDA stream |
+| `(triton-sync!)` | Synchronize active MPS/XPU/CUDA stream |
 | `(triton-source fn)` / `(triton-fused-source name params expr [modes])` | Inspect generated `@triton.jit` Python source |
 | `(triton-fused-source name params expr)` | Return `(list fwd-py bwd-py)` source strings for a fused expression |
 | `(triton-stats)` | Return dict with `'backend`, `'cache-dir`, `'compiles`, `'disk-hits`, `'mem-hits` |

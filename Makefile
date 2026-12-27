@@ -1,18 +1,24 @@
 UNAME_S := $(shell uname -s)
 
+VENV_BIN := $(if $(wildcard .venv/bin/python3),$(abspath .venv/bin),)
+ifneq ($(VENV_BIN),)
+  export PATH := $(VENV_BIN):$(PATH)
+endif
+PYTHON ?= $(if $(VENV_BIN),$(VENV_BIN)/python3,python3)
+
 ifeq ($(UNAME_S),Darwin)
   CXX ?= clang++
   BREW_PREFIX := $(shell brew --prefix 2>/dev/null || echo /opt/homebrew)
   SYS_PREFIX ?= $(BREW_PREFIX)
   OPT_LIBTORCH  := $(if $(wildcard .opt/libtorch/include/torch/torch.h),.opt/libtorch,)
-  PY_TORCH_PREFIX := $(shell python3 -c "import torch, os; print(os.path.dirname(torch.__file__))" 2>/dev/null)
+  PY_TORCH_PREFIX := $(or $(shell $(PYTHON) -c "import torch, os; print(os.path.dirname(torch.__file__))" 2>/dev/null),$(shell python3 -c "import torch, os; print(os.path.dirname(torch.__file__))" 2>/dev/null))
   TORCH_PREFIX ?= $(if $(OPT_LIBTORCH),$(OPT_LIBTORCH),$(if $(PY_TORCH_PREFIX),$(PY_TORCH_PREFIX),$(SYS_PREFIX)))
   USE_XPU := 0
 else
   CXX ?= g++
   SYS_PREFIX ?= /usr
-  PY_TORCH_PREFIX := $(shell python3 -c "import torch, os; print(os.path.dirname(torch.__file__))" 2>/dev/null)
-  PY_TORCH_ABI := $(shell python3 -c "import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI))" 2>/dev/null)
+  PY_TORCH_PREFIX := $(or $(shell $(PYTHON) -c "import torch, os; print(os.path.dirname(torch.__file__))" 2>/dev/null),$(shell python3 -c "import torch, os; print(os.path.dirname(torch.__file__))" 2>/dev/null))
+  PY_TORCH_ABI := $(or $(shell $(PYTHON) -c "import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI))" 2>/dev/null),$(shell python3 -c "import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI))" 2>/dev/null))
   # Switchable hardware acceleration options:
   #   USE_XPU=auto  (default): link libtorch_xpu.so automatically if present in TORCH_PREFIX/lib
   #   USE_XPU=0              : disable Intel Arc GPU (XPU) linking
@@ -100,6 +106,10 @@ ifeq ($(UNAME_S),Darwin)
   VIDEO_LIBS        := -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation \
                        $(if $(HAS_LIBJPEG),-ljpeg,) $(if $(HAS_FFMPEG),-lavformat -lavcodec -lavutil -lswscale,) -lpthread
   HAS_VIDEO         := 1
+
+  TRITON_FLAGS      := -DLITORCH_WITH_MPS=1
+  TRITON_EXTRA_LIBS := -framework Metal -framework Foundation
+  HAS_TRITON_GPU    := 1
 else
   OPENVINO_PREFIX ?= $(if $(wildcard .opt/openvino/include/openvino/openvino.hpp),.opt/openvino,$(if $(wildcard .opt/openvino/runtime/include/openvino/openvino.hpp),.opt/openvino/runtime,$(if $(wildcard $(TORCH_PREFIX_ABS)/include/openvino/openvino.hpp),$(TORCH_PREFIX_ABS),/opt/intel/openvino/runtime)))
 
@@ -295,8 +305,13 @@ endif
 $(OV_SO): src/openvino_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(OV_INCLUDES) $< -L$(TORCH_PREFIX_ABS)/lib -Wl,-rpath,$(TORCH_PREFIX_ABS)/lib $(XPU_RPATH) $(CUDA_RPATH) $(OV_LDFLAGS) $(TORCH_LIBS) $(OV_LIBS) -o $@
 
+ifeq ($(UNAME_S),Darwin)
+$(TRITON_SO): src/triton_ext.cpp src/triton_mps.mm include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) $(TRITON_FLAGS) $(SHARED_FLAGS) $(INCLUDES) -ObjC++ -fobjc-arc src/triton_mps.mm -x c++ src/triton_ext.cpp $(TORCH_LDFLAGS) $(TORCH_LIBS) $(TRITON_EXTRA_LIBS) -ldl -o $@
+else
 $(TRITON_SO): src/triton_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(TRITON_INCLUDES) $< $(TORCH_LDFLAGS) $(TORCH_LIBS) $(TRITON_EXTRA_LIBS) -ldl -o $@
+endif
 
 ext: $(EXT_SO)
 data: $(DATA_SO)
@@ -363,7 +378,7 @@ test: all test-ci
 
 test-translate: $(TARGET)
 	./$(TARGET) tests/test_translate.scm
-	python3 scripts/test_translate_roundtrip.py
+	$(PYTHON) scripts/test_translate_roundtrip.py
 
 clean:
 	rm -rf build $(TARGET)
