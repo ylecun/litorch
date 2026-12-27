@@ -798,19 +798,22 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
 (set-doc! 'dl_compiler
   "Homoiconic Deep Learning Compiler Suite (packages/dl_opt, shape_verify, ad_compile):
   - `(import \"dl_opt\")`: algebraic/numerical rewrites (`dl-rewrite`), DP MatMul chain
-    optimization (`dl-opt-matmul`), CSE (`dl-cse`), automatic C++17 autograd kernel fusion
-    (`define-optimized`), and Conv2d+BatchNorm2d folding (`optimize-sequential`).
+    optimization (`dl-opt-matmul`), CSE (`dl-cse`), automatic C++17/Triton autograd kernel fusion
+    (`define-optimized`), Conv2d+BatchNorm2d folding (`optimize-sequential`), and hardware-aware
+    model auto-tuning (`auto-tune-model`, `AutoTunedTrain`, `AutoTunedInfer`).
   - `(import \"shape_verify\")`: Z3 static symbolic tensor shape proofs (`verify-model-shapes`,
     `verify-expr-shapes`) and backwards input shape synthesis (`solve-valid-input-shape`).
   - `(import \"ad_compile\")`: source-to-source Reverse (VJP) & Forward (JVP) AD compiled
     to zero-tape OpenMP C++17 kernels (`define-native-vjp`, `define-native-jvp`, `ad-vjp-ast`).
-  See docs/dl_compiler.md and examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm.")
+  See docs/dl_compiler.md, docs/optimization_guide.md, and examples/homoiconic-ai/.")
 
 (set-doc! 'dl_opt
-  "Homoiconic DL Graph Optimizer & Automatic C++17 Fuser (packages/dl_opt):
+  "Homoiconic DL Graph Optimizer, Automatic Fuser & Hardware Model Auto-Tuner (packages/dl_opt):
   Load via `(import \"dl_opt\")`.
   Key forms: define-optimized, dl-rewrite, dl-opt-matmul, dl-cse, dl-fuse-kernels,
-             fold-conv-bn, optimize-sequential. See docs/dl_compiler.md.")
+             fold-conv-bn, optimize-sequential, auto-tune-model, AutoTunedTrain,
+             AutoTunedInfer, autotune-hw-info, autotune-clear-cache!.
+  See docs/dl_compiler.md and docs/optimization_guide.md.")
 
 (set-doc! 'shape_verify
   "Z3 Static Symbolic Tensor Shape Verifier & Backwards Solver (packages/shape_verify):

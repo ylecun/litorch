@@ -12,6 +12,8 @@
 
 All classes include inline docstrings so you can inspect any module live in the REPL (e.g. `(help Module)`, `(help Conv3d)`, `(help GPT)`, `(help EBM)`, `(help AssociativeMemory)`).
 
+> For step-by-step training & inference optimization of `nnlib` models (MLP, ResNet, Transformer, GPT) using `PrefetchDataLoader`, AMP `bfloat16`, automatic Triton `RMSNorm`/`SwiGLUMLP` dispatch, `optimize-sequential` Conv+BN folding, and OpenVINO export, see the **[Performance & Optimization Guide](optimization_guide.md)**.
+
 ---
 
 ## 1. Directory Layout

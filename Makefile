@@ -365,6 +365,7 @@ test: all test-ci
 	./$(TARGET) tests/test_memory.scm
 	./$(TARGET) tests/test_hub.scm
 	./$(TARGET) tests/test_audio.scm
+	./$(TARGET) tests/test_autotune.scm
 	@if [ -f .opt/z3/z3/lib/libz3.so ] || [ -f .opt/z3/z3/lib/libz3.dylib ]; then ./$(TARGET) tests/test_z3.scm && ./$(TARGET) tests/test_shape_verify.scm; fi
 	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_gui.scm; fi
 	@if [ -f $(GUI_SO) ]; then QT_QPA_PLATFORM=offscreen ./$(TARGET) tests/test_plot.scm; fi

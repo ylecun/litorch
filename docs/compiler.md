@@ -5,6 +5,8 @@ LiTorch has a **two-tier compilation architecture** on top of its core Scheme ev
 1. **Bytecode Compiler & Direct-Threaded Stack VM** ([src/vm.hpp](../src/vm.hpp), [src/vm.cpp](../src/vm.cpp)) — runs automatically on every `define`, `lambda`, `let`, OOP `method`, and `constructor`, giving ~25–50× faster execution than tree-walking and outperforming CPython 3.13 on pure Lisp while keeping 100% dynamic Scheme semantics.
 2. **Lush-Style C/C++ Transpiler** ([lib/compiler.scm](../lib/compiler.scm)) — compiles typed Lisp functions and zero-copy PyTorch tensor kernels directly into C++17 shared libraries with `g++ -O3 -march=native`, delivering native C/SIMD speeds (~45–75× faster than Python 3.13) with instant content-hashed `.so` caching.
 
+> For an end-to-end playbook combining `define-native` & OpenMP `parallel-for` with AMP `bfloat16`, AOT Triton GPU kernels, `dl_opt`/`ad_compile`, `PrefetchDataLoader`, and OpenVINO across MLPs, ConvNets, Transformers, and GPT, see the **[Performance & Optimization Guide](optimization_guide.md)**.
+
 ---
 
 ## 1. Benchmark Comparison (`examples/core/bench_fib.scm` vs `examples/core/bench_fib.py`)

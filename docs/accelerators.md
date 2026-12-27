@@ -2,6 +2,8 @@
 
 LiTorch is designed so that **regular CPU users** get a clean, zero-extra-dependency build by default (`make`), while users on **Intel Core Ultra** systems, **NVIDIA CUDA** machines, or **Apple Silicon Macs** can train natively on GPU (`xpu`, `cuda`, `mps`) and optionally accelerate inference on **Intel OpenVINO NPU/GPU/CPU**.
 
+> Looking for step-by-step training & inference optimization tutorials, architecture benchmarks (MLP, ResNet-18, Transformer, GPT), and hardware playbooks for **Intel, Apple Silicon, NVIDIA, and AMD**? See the **[Performance & Optimization Guide](optimization_guide.md)**.
+
 ---
 
 ## 1. Inspecting Hardware & Backend Capabilities

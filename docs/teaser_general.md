@@ -352,6 +352,7 @@ Run any of these from the repository root:
 | **Learn LiTorch step by step from the ground up** | **[Complete LiTorch Tutorial](tutorial.md)** |
 | **Explore homoiconicity + autograd superpowers (with examples)** | **[Why Homoiconicity + Autograd?](homoiconicity_autograd.md)** |
 | **See graph fusion, Z3 shape proofs & zero-tape AD** | **[Homoiconic DL Compiler Suite](dl_compiler.md)** |
+| **Optimize training & inference across Intel, Apple, NVIDIA & AMD** | **[Performance & Optimization Guide](optimization_guide.md)** |
 | **Look up all language forms & syntax** | **[Language & Standard Library Reference](language.md)** |
 | **Browse every standard library & package** | **[Documentation Index & Build Guide](README.md)** |
 | **Explore 35+ runnable demos** | **[Examples Catalog](../examples/README.md)** |

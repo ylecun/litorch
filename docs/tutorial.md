@@ -1745,5 +1745,6 @@ See the full searchable catalog with per-package README links in [docs/package_c
 
 - Run the 5-second live feature showcase: `./litorch examples/core/teaser.scm`
 - Read the non-Python-centric introductory tour: [docs/teaser_general.md](teaser_general.md)
+- Read the end-to-end **[Performance & Optimization Guide](optimization_guide.md)** (training & inference playbooks, benchmarks for MLP/ConvNet/Transformer/GPT, and Intel/Apple Silicon/NVIDIA/AMD tuning)
 - Browse all 65+ runnable demos: [examples/README.md](../examples/README.md)
 - Explore the full manual index (`lib/` & `packages/`): [docs/README.md](README.md)

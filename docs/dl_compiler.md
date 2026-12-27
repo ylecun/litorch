@@ -11,7 +11,7 @@ Run the live end-to-end showcase:
 ./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm
 ```
 
-For the broader architectural picture — with runnable examples of differentiable program synthesis, CEGIS verification-in-the-loop with Z3, self-modifying computation graphs, and hybrid symbolic–numeric AD — see **[Why Homoiconicity + Autograd? Superpowers Unlocked](homoiconicity_autograd.md)**.
+For the broader architectural picture — with runnable examples of differentiable program synthesis, CEGIS verification-in-the-loop with Z3, self-modifying computation graphs, and hybrid symbolic–numeric AD — see **[Why Homoiconicity + Autograd? Superpowers Unlocked](homoiconicity_autograd.md)**. For end-to-end training & inference recipes combining `dl_opt`, `shape_verify`, and `ad_compile` with Triton, AMP, OpenMP, and OpenVINO, see the **[Performance & Optimization Guide](optimization_guide.md)**.
 
 ---
 
@@ -62,6 +62,30 @@ Algebraically folds eval-mode `(Conv2d, BatchNorm2d)` pairs into a single equiva
 (model 'eval!)
 (define fast-model (optimize-sequential model))
 ```
+
+### Hardware-Aware Model Auto-Tuning (`auto-tune-model`, `packages/dl_opt/autotune.scm`)
+Automatically probes available hardware (`CPU`, `XPU`/`CUDA`/`MPS`, AOT `triton`, and `openvino` `NPU`/`GPU`/`CPU`), benchmarks safe training & inference plans with numerical accuracy verification against an FP32 reference, caches the winning plans in `build/autotune_cache/`, and returns drop-in callable `AutoTunedTrain` and `AutoTunedInfer` wrappers:
+
+```scheme
+(import "nnlib")
+(import "dl_opt")
+
+(define tuned (auto-tune-model model sample-x 'mode 'both))
+(define tm  (tuned 'train-model))
+(define im  (tuned 'infer-model))
+(define opt (tm 'make-optimizer 'type 'adamw 'lr 1e-3))
+(tm 'step! opt x y (lambda (out tgt) (nn-cross-entropy out tgt)))
+(im 'sync-weights! (tm 'model))
+(define logits (im x))
+```
+
+Key helpers: `(autotune-hw-info)`, `(autotune-clear-cache!)`, `(fold-model-for-inference model)`.
+Run the demo & test suite:
+```bash
+./litorch examples/homoiconic-ai/autotune_model_demo.scm
+./litorch tests/test_autotune.scm
+```
+See [docs/optimization_guide.md](optimization_guide.md#2-automatic-hardware-model-auto-tuning-auto-tune-model) for full benchmark tables and hardware playbooks.
 
 ---
 

@@ -2,6 +2,8 @@
 
 This chapter covers LiTorch's built-in standard library and runtime systems modules (`lib/`) for algebraic pattern matching, zero-GIL multi-threaded data loading, mixed precision (AMP), OpenMP parallelism, and VM/model profiling.
 
+> For an end-to-end tutorial showing how to combine `PrefetchDataLoader`, `with-autocast`, OpenMP `parallel-for`, `lib/profile.scm`, Triton, `dl_opt`, and OpenVINO to accelerate real models, see the **[Performance & Optimization Guide](optimization_guide.md)**.
+
 ---
 
 ## 1. Algebraic Pattern Matching (`lib/match.scm` — loaded in prelude)

@@ -281,6 +281,8 @@ Measured on Intel Core Ultra 200V (**Intel Arc Graphics 140V**, 64 EUs, Lunar La
 | Streaming `triton-cross-entropy` (`N=512, V=32000` LLM vocab) | 1.60 ms | **0.66 ms** | **2.41×** |
 | `dl_opt` `define-optimized` (9-op gated block, 4M floats) | 3.74 ms | **0.81 ms** | **4.62×** |
 
+For full end-to-end MLP, ResNet-18, Transformer, and GPT benchmarks combining Triton with AMP `bfloat16`, OpenMP, `PrefetchDataLoader`, and OpenVINO — plus Intel, Apple Silicon, NVIDIA, and AMD playbooks — see the **[Performance & Optimization Guide](optimization_guide.md)**.
+
 ---
 
 ## 5. API & Cache Management

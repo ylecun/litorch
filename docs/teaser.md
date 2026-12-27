@@ -281,4 +281,5 @@ Beyond core PyTorch layers (`lib/nnlib`: `ResNet`, `ConvNeXt`, `ViT`, `GPT`, mod
 | **Launch the self-hosted IDE** | **[LiTorch IDE Guide](ide.md)** (`./scripts/litorch-ide`) |
 | **Port existing PyTorch code** | **[PyTorch ↔ LiTorch Translators & DWIM](translators.md)** |
 | **See homoiconic fusion, Z3 shapes, zero-tape AD & Triton GPU kernels** | **[Homoiconic DL Compiler Suite](dl_compiler.md)** · **[Zero-Python AOT Triton GPU Kernels](triton.md)** |
+| **Optimize training & inference (MLP, ConvNet, Transformer, GPT)** | **[Performance & Optimization Guide](optimization_guide.md)** (Intel, Apple Silicon, NVIDIA & AMD playbooks) |
 | **Run 36 core ready-to-use demos** | **[Examples Catalog](../examples/README.md)** |

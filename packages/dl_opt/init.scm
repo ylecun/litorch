@@ -581,3 +581,6 @@ Returns a new optimized `Sequential` module."
          (loop (cdr xs) acc))
         (else
          (loop (cdr xs) (cons (car xs) acc)))))))
+
+;; ==================== 7. Hardware-Aware Model Auto-Tuner ====================
+(load "autotune.scm")

@@ -27,6 +27,7 @@ Domain examples live in their respective sibling repositories (install packages 
 | [`teaser.scm`](core/teaser.scm) | Live 5-second feature showcase (Tensors, `[slice]`, `{infix}`, `define-native`, `define-native-autograd`, MLP, L-BFGS, FAISS, HF) | `./litorch examples/core/teaser.scm` |
 | [`valley_2d_demo.scm`](core/valley_2d_demo.scm) | 2D valley autograd gradient descent + 2-panel contour/trajectory & loss plot (`packages/plot`) | `./litorch examples/core/valley_2d_demo.scm` |
 | [`bench_fib.scm`](core/bench_fib.scm) | LiTorch VM vs `define-native` C++ compiler benchmark (compare with [`bench_fib.py`](core/bench_fib.py)) | `./litorch examples/core/bench_fib.scm` |
+| [`optimization_bench.scm`](core/optimization_bench.scm) | End-to-end architecture benchmarks (MLP, ResNet-18, TransformerBlock, GPT, Triton, `dl_opt`, `ad_compile`, OpenMP, `PrefetchDataLoader`, OpenVINO) | `./litorch examples/core/optimization_bench.scm` |
 | [`ffi_demo.scm`](core/ffi_demo.scm) | C FFI (`libm`, `libc` `qsort` callback) + C++ Tensor extension ([`cpp_ext_sample.cpp`](core/cpp_ext_sample.cpp)) | `./litorch examples/core/ffi_demo.scm` |
 
 ## Deep Learning (`examples/deep-learning/`)
@@ -59,6 +60,7 @@ Domain examples live in their respective sibling repositories (install packages 
 | File | Description | Command |
 | :--- | :--- | :--- |
 | [`homoiconic_dl_compiler_demo.scm`](homoiconic-ai/homoiconic_dl_compiler_demo.scm) | Homoiconic DL Compiler Suite (`packages/dl_opt`, `shape_verify`, `ad_compile`): algebraic graph optimizer + C++17 fusion, Z3 static shape proofs, and zero-tape OpenMP AD | `./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm` |
+| [`autotune_model_demo.scm`](homoiconic-ai/autotune_model_demo.scm) | Hardware-aware model auto-tuner (`auto-tune-model` in `packages/dl_opt`): automatically selects & caches optimal training/inference plans across CPU, GPU, AMP, Triton & OpenVINO for MLP, ConvNet & GPT | `./litorch examples/homoiconic-ai/autotune_model_demo.scm` |
 | [`triton_gpu_demo.scm`](homoiconic-ai/triton_gpu_demo.scm) | Zero-Python AOT Triton GPU Kernels (`packages/triton`): homoiconic S-expr DSL RMSNorm, `define-triton-fused` auto forward+backward Metal/SPIR-V/CUBIN fusion & live GPU benchmark | `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` |
 | [`cwm_trace_demo.scm`](homoiconic-ai/cwm_trace_demo.scm) | C++ VM execution tracer (`packages/trace`) generating `(state_t, instruction, state_t1, delta)` JSONL Code World Model trajectories | `./litorch examples/homoiconic-ai/cwm_trace_demo.scm` |
 

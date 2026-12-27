@@ -79,6 +79,7 @@ Complete manual and build guide: **[docs/README.md](docs/README.md)**.
 - **[Complete LiTorch Tutorial (Python & PyTorch → LiTorch)](docs/tutorial.md)** — Hands-on illustrated guide from REPL/IDE/Emacs and Scheme fundamentals to autograd, transpiler, DWIM, macros, live debugging, inline C++17, FFI, and modern AI packages
 - **[Why Homoiconicity + Autograd? Superpowers Unlocked](docs/homoiconicity_autograd.md)** — Runnable examples of AST rewriting, differentiable program synthesis, Z3 CEGIS training, hybrid symbolic–numeric AD, and self-modifying graphs
 - **[Homoiconic Deep Learning Compiler Suite](docs/dl_compiler.md)** — Algebraic graph fusion (`dl_opt`), Z3 static shape proofs (`shape_verify`), and zero-tape OpenMP AD (`ad_compile`)
+- **[Performance & Optimization Guide](docs/optimization_guide.md)** — End-to-end training & inference optimization tutorials, architecture benchmarks (MLP, ResNet-18, Transformer, GPT), and hardware playbooks for Intel, Apple Silicon, NVIDIA, and AMD
 - **[Overview, Building (Linux, macOS & Windows) & CLI/REPL Guide](docs/README.md)** — Prerequisites, build flags, WSL2/MSVC setup, REPL shortcuts, debugger, and repository map
 - **[Examples Catalog](examples/README.md)** — 35+ runnable demos organized by domain
 - **[Installable Package Catalog](docs/package_catalog.md)** — Complete directory of all 55 built-in, bundled, and `./lipip`-installable packages with descriptions & install commands
@@ -145,6 +146,7 @@ Browse all 36 core runnable examples in **[examples/README.md](examples/README.m
 # Core Language & Compiler
 ./litorch examples/core/teaser.scm                                  # 5-second live feature tour
 ./litorch examples/core/bench_fib.scm                               # Bytecode VM vs define-native C++17 benchmark
+./litorch examples/core/optimization_bench.scm                      # MLP, ResNet-18, Transformer & GPT optimization benchmarks
 ./litorch examples/core/ffi_demo.scm                                # C libffi callbacks + C++ Tensor extension
 
 # Deep Learning (nnlib, EBM, JEPA, Diffusion, Fixed-Point)
