@@ -636,7 +636,18 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   Triton Auto-Dispatch: nn-enable-triton!, nn-triton-active? (*nn-use-triton*)
   Try: (import \"nnlib\") then (help AssociativeMemory), (help EBM), (help Trainer), or (help GPT)")
 (set-doc! 'nn-scaled-dot-product-attention
-  "(nn-scaled-dot-product-attention q k v [attn-mask] [is-causal?]) — Transformer SDPA.")
+  "(nn-scaled-dot-product-attention q k v [attn-mask] [is-causal?] [dropout-p]) — Transformer SDPA.")
+(set-doc! 'nn-qkv-sdpa
+  "(nn-qkv-sdpa qkv n-head [attn-mask] [is-causal?] [dropout-p]) — Zero-copy fused QKV split + head transpose + SDPA + output merge over [B, T, 3*C].")
+(set-doc! 'nn-mha-sdpa
+  "(nn-mha-sdpa q-lin k-lin v-lin n-head [attn-mask] [is-causal?] [dropout-p]) — Zero-copy fused MultiHeadAttention SDPA + output merge.")
+(set-doc! 'torch-clip-grad-norm!
+  "(torch-clip-grad-norm! params-list max-norm [sync-return?=#t]) — Multi-tensor global L2 gradient norm clipping (`at::_foreach_norm` + `at::_foreach_mul_`, zero host sync when `sync-return?` is `#f`).")
+(set-doc! 'torch-cuda-graphs-available?
+  "(torch-cuda-graphs-available?) — Return `#t` when built with CUDA support and a CUDA GPU is available for `torch-make-cuda-graph`.")
+(set-doc! 'torch-make-cuda-graph
+  "(torch-make-cuda-graph fn ['warmup 3] ['params list] ['optimizer opt])
+Capture a fixed-shape CUDA tensor callable `fn` into a native `at::cuda::CUDAGraph` on first call and replay the entire GPU kernel graph in <5 us on every subsequent call (with automatic eager fallback on CPU/MPS/XPU or mismatched tail-batch shapes).")
 (set-doc! 'nn-mse-loss "(nn-mse-loss input target) — Mean squared error loss.")
 (set-doc! 'nn-cross-entropy "(nn-cross-entropy logits target) — Cross-entropy classification loss.")
 (set-doc! 'optim-sgd "(optim-sgd params-list lr [momentum] [weight-decay]) — Create PyTorch SGD optimizer.")
@@ -1003,9 +1014,9 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
   SPIR-V `.spv` (XPU), or CUBIN/PTX (CUDA) once per content hash into `build/triton_cache/`, then launches directly
   on PyTorch's active MPS/SYCL/CUDA stream with zero Python overhead at runtime.
   Effortless APIs: triton-map, triton-fuse, define-triton-fused (with scalar & 1D broadcast autograd),
-  triton-rmsnorm, triton-add-rmsnorm, triton-layernorm, triton-softmax, triton-swiglu, triton-geglu,
-  triton-cross-entropy, triton-autotune.
-  Auto-integrated in `lib/nnlib` (RMSNorm, SwiGLUMLP via `nn-enable-triton!`) and `packages/dl_opt` (`'backend 'triton`).
+  triton-rmsnorm, triton-add-rmsnorm, triton-fused-add-rmsnorm, triton-layernorm, triton-softmax,
+  triton-swiglu, triton-swiglu-packed, triton-geglu, triton-cross-entropy, triton-autotune.
+  Auto-integrated in `lib/nnlib` (RMSNorm, TransformerBlock/GPT residual stream, SwiGLUMLP, GPT.loss via `nn-enable-triton!`) and `packages/dl_opt` (`'backend 'triton`).
   Low-level DSL & tools: define-triton, define-triton-py, define-triton-autograd, triton-cdiv,
   triton-next-pow2, triton-available?, triton-backend, triton-sync!, triton-source, triton-fused-source,
   triton-clear-cache!, triton-stats.

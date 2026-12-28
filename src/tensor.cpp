@@ -6,12 +6,24 @@
 #include <ATen/ATen.h>
 #include <ATen/Context.h>
 #include <ATen/autocast_mode.h>
+#include <ATen/ops/_foreach_add.h>
+#include <ATen/ops/_foreach_mul.h>
+#include <ATen/ops/_foreach_norm.h>
+#include <ATen/ops/_foreach_zero.h>
+#include <ATen/ops/_fused_adam.h>
+#include <ATen/ops/_fused_adamw.h>
 #include <torch/fft.h>
 #include <torch/nn/functional.h>
 #include <torch/optim/adam.h>
 #include <torch/optim/adamw.h>
 #include <torch/optim/sgd.h>
 #include <torch/serialize.h>
+#if defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+#include <ATen/cuda/CUDAGraph.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAStream.h>
+#include <cuda_runtime_api.h>
+#endif
 #if defined(__has_include) && __has_include(<torch/xpu.h>)
 #include <torch/xpu.h>
 #define LITORCH_HAS_XPU_HEADER 1
@@ -312,6 +324,13 @@ std::unordered_map<std::string, BuiltinFn>& tensor_methods() {
     return methods;
 }
 
+#if defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+// Active only during `torch-make-cuda-graph` warmup+capture so closed-over constant CPU tensors
+// (e.g. `(sample-y 'to (out 'device))` in `auto-tune-model` probes) are uploaded once during
+// warmup and reused without triggering `cudaStreamSynchronize` during stream capture.
+thread_local std::unordered_map<const c10::TensorImpl*, torch::Tensor>* g_cuda_graph_cpu_consts = nullptr;
+#endif
+
 }  // namespace
 
 // ---------------- TensorObj Formatting & Equality ----------------
@@ -535,18 +554,18 @@ static Val tensor_dispatch_impl(TensorObj* tensor, const std::vector<Val>& args)
 }
 
 static void optim_set_lr_impl(OptimizerObj* opt, double lr) {
+    opt->set_lr_cached(lr);
     for (auto& g : opt->opt()->param_groups()) {
         g.options().set_lr(lr);
     }
 }
 
 static double optim_get_lr_impl(OptimizerObj* opt) {
-    auto& groups = opt->opt()->param_groups();
-    if (groups.empty()) return 0.0;
-    return groups[0].options().get_lr();
+    return opt->lr();
 }
 
 static void optim_set_wd_impl(OptimizerObj* opt, double wd) {
+    opt->set_wd_cached(wd);
     for (auto& g : opt->opt()->param_groups()) {
         auto& o = g.options();
         if (auto* sgd = dynamic_cast<torch::optim::SGDOptions*>(&o)) {
@@ -560,6 +579,7 @@ static void optim_set_wd_impl(OptimizerObj* opt, double wd) {
 }
 
 static void optim_set_momentum_impl(OptimizerObj* opt, double m) {
+    opt->set_momentum_cached(m);
     for (auto& g : opt->opt()->param_groups()) {
         if (auto* sgd = dynamic_cast<torch::optim::SGDOptions*>(&g.options())) {
             sgd->momentum(m);
@@ -567,17 +587,206 @@ static void optim_set_momentum_impl(OptimizerObj* opt, double m) {
     }
 }
 
+static void optim_zero_grad_impl(OptimizerObj* opt) {
+    torch::NoGradGuard ng;
+    const auto& pvals = opt->param_vals();
+    if (pvals.empty()) return;
+    // Group defined gradients by (device, dtype) and launch multi-tensor _foreach_zero_
+    struct GroupKey {
+        c10::DeviceType dev_type;
+        c10::DeviceIndex dev_idx;
+        at::ScalarType dtype;
+        bool operator==(const GroupKey& o) const {
+            return dev_type == o.dev_type && dev_idx == o.dev_idx && dtype == o.dtype;
+        }
+    };
+    struct GroupVec {
+        GroupKey key;
+        std::vector<torch::Tensor> grads;
+    };
+    std::vector<GroupVec> groups;
+    groups.reserve(2);
+    for (const auto& pv : pvals) {
+        if (!pv.is_tensor()) continue;
+        auto& g = pv.as_tensor()->tensor_mut().mutable_grad();
+        if (!g.defined()) continue;
+        GroupKey k{g.device().type(), g.device().index(), g.scalar_type()};
+        bool found = false;
+        for (auto& gv : groups) {
+            if (gv.key == k) {
+                gv.grads.push_back(g);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            groups.push_back(GroupVec{k, {g}});
+        }
+    }
+    for (auto& gv : groups) {
+        at::_foreach_zero_(gv.grads);
+    }
+}
+
+static void optim_reset_state_impl(OptimizerObj* opt) {
+    torch::NoGradGuard ng;
+    for (auto& st : opt->fused_states()) {
+        if (st.exp_avg.defined()) st.exp_avg.zero_();
+        if (st.exp_avg_sq.defined()) st.exp_avg_sq.zero_();
+        if (st.step.defined()) st.step.zero_();
+    }
+    if (opt->opt()) {
+        opt->opt()->state().clear();
+    }
+}
+
+static void optim_step_impl(OptimizerObj* opt) {
+    const std::string& kind = opt->opt_kind();
+    const bool is_adamw = (kind == "AdamW");
+    const bool is_adam = (kind == "Adam");
+    if ((!is_adamw && !is_adam) || opt->fused_disabled()) {
+        opt->opt()->step();
+        return;
+    }
+
+    const auto& pvals = opt->param_vals();
+    if (pvals.empty()) return;
+
+    torch::NoGradGuard ng;
+    struct GroupKey {
+        torch::Device dev;
+        at::ScalarType dtype;
+    };
+    struct FusedGroup {
+        GroupKey key;
+        std::vector<torch::Tensor> params;
+        std::vector<torch::Tensor> grads;
+        std::vector<torch::Tensor> exp_avgs;
+        std::vector<torch::Tensor> exp_avg_sqs;
+        std::vector<torch::Tensor> max_exp_avg_sqs;
+        std::vector<torch::Tensor> steps;
+    };
+
+    // Verify all active parameters are eligible for multi-tensor _fused_adam(w)_
+    for (const auto& pv : pvals) {
+        if (!pv.is_tensor()) continue;
+        const auto& p = pv.as_tensor()->tensor();
+        const auto& g = p.grad();
+        if (!g.defined()) continue;
+        if (!p.is_floating_point() || p.is_complex() || g.is_sparse() ||
+            g.scalar_type() != p.scalar_type() || g.device() != p.device()) {
+            opt->disable_fused();
+            opt->opt()->step();
+            return;
+        }
+    }
+
+    auto& states = opt->fused_states();
+    if (states.size() < pvals.size()) states.resize(pvals.size());
+
+    std::vector<FusedGroup> groups;
+    groups.reserve(2);
+    for (size_t i = 0; i < pvals.size(); ++i) {
+        if (!pvals[i].is_tensor()) continue;
+        torch::Tensor& p = pvals[i].as_tensor()->tensor_mut();
+        const torch::Tensor& g = p.grad();
+        if (!g.defined()) continue;
+
+        auto& st = states[i];
+        if (!st.step.defined() || st.exp_avg.device() != p.device() || st.exp_avg.scalar_type() != p.scalar_type()) {
+            st.exp_avg = torch::zeros_like(p, torch::MemoryFormat::Preserve);
+            st.exp_avg_sq = torch::zeros_like(p, torch::MemoryFormat::Preserve);
+            st.step = torch::zeros({}, p.options().dtype(torch::kFloat32));
+        }
+
+        size_t gidx = groups.size();
+        for (size_t j = 0; j < groups.size(); ++j) {
+            if (groups[j].key.dev == p.device() && groups[j].key.dtype == p.scalar_type()) {
+                gidx = j;
+                break;
+            }
+        }
+        if (gidx == groups.size()) {
+            FusedGroup fg{GroupKey{p.device(), p.scalar_type()}, {}, {}, {}, {}, {}, {}};
+            fg.params.reserve(pvals.size());
+            fg.grads.reserve(pvals.size());
+            fg.exp_avgs.reserve(pvals.size());
+            fg.exp_avg_sqs.reserve(pvals.size());
+            fg.steps.reserve(pvals.size());
+            groups.push_back(std::move(fg));
+        }
+        auto& fg = groups[gidx];
+        fg.params.push_back(p);
+        fg.grads.push_back(g);
+        fg.exp_avgs.push_back(st.exp_avg);
+        fg.exp_avg_sqs.push_back(st.exp_avg_sq);
+        fg.steps.push_back(st.step);
+    }
+
+    if (groups.empty()) return;
+
+    auto run_groups = [&]() {
+        for (auto& fg : groups) {
+            at::_foreach_add_(fg.steps, 1.0);
+            if (fg.key.dev.is_cuda()) {
+                const torch::Tensor& lr_t = opt->cuda_lr_tensor(fg.key.dev);
+                if (is_adamw) {
+                    at::_fused_adamw_(fg.params, fg.grads, fg.exp_avgs, fg.exp_avg_sqs,
+                                      fg.max_exp_avg_sqs, fg.steps, lr_t,
+                                      opt->beta1(), opt->beta2(), opt->weight_decay(), opt->eps(),
+                                      /*amsgrad=*/false, /*maximize=*/false);
+                } else {
+                    at::_fused_adam_(fg.params, fg.grads, fg.exp_avgs, fg.exp_avg_sqs,
+                                     fg.max_exp_avg_sqs, fg.steps, lr_t,
+                                     opt->beta1(), opt->beta2(), opt->weight_decay(), opt->eps(),
+                                     /*amsgrad=*/false, /*maximize=*/false);
+                }
+            } else {
+                if (is_adamw) {
+                    at::_fused_adamw_(fg.params, fg.grads, fg.exp_avgs, fg.exp_avg_sqs,
+                                      fg.max_exp_avg_sqs, fg.steps, opt->lr(),
+                                      opt->beta1(), opt->beta2(), opt->weight_decay(), opt->eps(),
+                                      /*amsgrad=*/false, /*maximize=*/false);
+                } else {
+                    at::_fused_adam_(fg.params, fg.grads, fg.exp_avgs, fg.exp_avg_sqs,
+                                     fg.max_exp_avg_sqs, fg.steps, opt->lr(),
+                                     opt->beta1(), opt->beta2(), opt->weight_decay(), opt->eps(),
+                                     /*amsgrad=*/false, /*maximize=*/false);
+                }
+            }
+        }
+    };
+
+    if (!opt->fused_verified()) {
+        try {
+            run_groups();
+            opt->mark_fused_verified();
+        } catch (...) {
+            // Backend lacks _fused_adam(w)_ kernel (e.g. XPU): cleanly fall back to LibTorch C++ optimizer
+            opt->disable_fused();
+            states.clear();
+            opt->opt()->step();
+        }
+    } else {
+        run_groups();
+    }
+}
+
 static Val optimizer_dispatch_impl(OptimizerObj* opt, const std::vector<Val>& args) {
     if (args.empty()) {
-        throw LispError("optimizer method call: expected 'step!, 'zero-grad!, 'params, 'kind, 'lr, 'set-lr!, 'set-weight-decay!, or 'set-momentum!");
+        throw LispError("optimizer method call: expected 'step!, 'zero-grad!, 'reset-state!, 'params, 'kind, 'lr, 'set-lr!, 'set-weight-decay!, or 'set-momentum!");
     }
     std::string method = sym_or_str(args[0], "optimizer method");
     if (method == "step!") {
-        opt->opt()->step();
+        optim_step_impl(opt);
         return Val::make_void();
     }
     if (method == "zero-grad!") {
-        opt->opt()->zero_grad();
+        optim_zero_grad_impl(opt);
+        return Val::make_void();
+    }
+    if (method == "reset-state!") {
+        optim_reset_state_impl(opt);
         return Val::make_void();
     }
     if (method == "params") {
@@ -835,7 +1044,23 @@ static void register_tensor_impl(EnvObj* env) {
             std::string s = sym_or_str(args[i], "tensor-to");
             if (s.rfind("cpu", 0) == 0 || s.rfind("cuda", 0) == 0 || s.rfind("xpu", 0) == 0 ||
                 s.rfind("mps", 0) == 0 || s.rfind("meta", 0) == 0) {
-                t = t.to(torch::Device(s));
+                torch::Device target_dev(s);
+#if defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+                if (g_cuda_graph_cpu_consts && t.is_cpu() && target_dev.is_cuda()) {
+                    const c10::TensorImpl* key = t.unsafeGetTensorImpl();
+                    auto it = g_cuda_graph_cpu_consts->find(key);
+                    if (it != g_cuda_graph_cpu_consts->end() &&
+                        it->second.device().type() == target_dev.type() &&
+                        (!target_dev.has_index() || it->second.device().index() == target_dev.index())) {
+                        t = it->second;
+                    } else {
+                        t = t.to(target_dev);
+                        (*g_cuda_graph_cpu_consts)[key] = t;
+                    }
+                    continue;
+                }
+#endif
+                t = t.to(target_dev);
             } else {
                 t = t.to(parse_dtype(args[i]));
             }
@@ -1799,17 +2024,75 @@ static void register_tensor_impl(EnvObj* env) {
     });
 
     def("nn-scaled-dot-product-attention", [](const std::vector<Val>& args, EnvObj*) -> Val {
-        if (args.size() < 3 || args.size() > 5) {
-            throw LispError("nn-scaled-dot-product-attention: expects (q k v [attn-mask] [is-causal?])");
+        if (args.size() < 3 || args.size() > 6) {
+            throw LispError("nn-scaled-dot-product-attention: expects (q k v [attn-mask] [is-causal?] [dropout-p])");
         }
         c10::optional<torch::Tensor> mask =
             (args.size() >= 4 && args[3].is_tensor()) ? c10::optional<torch::Tensor>(args[3].as_tensor()->tensor()) : c10::nullopt;
-        bool causal = (args.size() == 5) ? args[4].is_truthy() : false;
+        bool causal = (args.size() >= 5) ? args[4].is_truthy() : false;
+        double dp = (args.size() == 6) ? args[5].as_number() : 0.0;
         return make_tensor(at::scaled_dot_product_attention(
             expect_tensor("nn-scaled-dot-product-attention", args[0]),
             expect_tensor("nn-scaled-dot-product-attention", args[1]),
             expect_tensor("nn-scaled-dot-product-attention", args[2]),
-            mask, 0.0, causal));
+            mask, dp, causal));
+    });
+
+    // Zero-copy fused QKV split + head transpose + SDPA + output merge:
+    // Avoids all 4 `.contiguous()` HBM round-trips and 15+ VM->C++ hops per Transformer layer!
+    def("nn-qkv-sdpa", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 5) {
+            throw LispError("nn-qkv-sdpa: expects (qkv n-head [attn-mask] [is-causal?] [dropout-p])");
+        }
+        const auto& qkv = expect_tensor("nn-qkv-sdpa", args[0]);
+        if (qkv.dim() != 3) {
+            throw LispError("nn-qkv-sdpa: qkv must have shape [B, T, 3*C]");
+        }
+        int64_t B = qkv.size(0);
+        int64_t T = qkv.size(1);
+        int64_t three_C = qkv.size(2);
+        int64_t H = args[1].as_int();
+        if (H <= 0 || (three_C % (3 * H)) != 0) {
+            throw LispError("nn-qkv-sdpa: 3*C must be divisible by 3*n-head");
+        }
+        int64_t C = three_C / 3;
+        int64_t D = C / H;
+        c10::optional<torch::Tensor> mask =
+            (args.size() >= 3 && args[2].is_tensor()) ? c10::optional<torch::Tensor>(args[2].as_tensor()->tensor()) : c10::nullopt;
+        bool causal = (args.size() >= 4) ? args[3].is_truthy() : true;
+        double dp = (args.size() == 5) ? args[4].as_number() : 0.0;
+
+        auto parts = qkv.chunk(3, -1);
+        auto q = parts[0].view({B, T, H, D}).transpose(1, 2);
+        auto k = parts[1].view({B, T, H, D}).transpose(1, 2);
+        auto v = parts[2].view({B, T, H, D}).transpose(1, 2);
+        auto y = at::scaled_dot_product_attention(q, k, v, mask, dp, causal);
+        return make_tensor(y.transpose(1, 2).reshape({B, T, C}));
+    });
+
+    def("nn-mha-sdpa", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 4 || args.size() > 7) {
+            throw LispError("nn-mha-sdpa: expects (q-lin k-lin v-lin n-head [attn-mask] [is-causal?] [dropout-p])");
+        }
+        const auto& ql = expect_tensor("nn-mha-sdpa", args[0]);
+        const auto& kl = expect_tensor("nn-mha-sdpa", args[1]);
+        const auto& vl = expect_tensor("nn-mha-sdpa", args[2]);
+        int64_t H = args[3].as_int();
+        int64_t B = ql.size(0);
+        int64_t Tq = ql.size(1);
+        int64_t Tk = kl.size(1);
+        int64_t C = ql.size(2);
+        int64_t D = C / H;
+        c10::optional<torch::Tensor> mask =
+            (args.size() >= 5 && args[4].is_tensor()) ? c10::optional<torch::Tensor>(args[4].as_tensor()->tensor()) : c10::nullopt;
+        bool causal = (args.size() >= 6) ? args[5].is_truthy() : false;
+        double dp = (args.size() == 7) ? args[6].as_number() : 0.0;
+
+        auto q = ql.reshape({B, Tq, H, D}).transpose(1, 2);
+        auto k = kl.reshape({B, Tk, H, D}).transpose(1, 2);
+        auto v = vl.reshape({B, Tk, H, D}).transpose(1, 2);
+        auto y = at::scaled_dot_product_attention(q, k, v, mask, dp, causal);
+        return make_tensor(y.transpose(1, 2).reshape({B, Tq, C}));
     });
 
     def("nn-pad", [](const std::vector<Val>& args, EnvObj*) -> Val {
@@ -2254,11 +2537,14 @@ static void register_tensor_impl(EnvObj* env) {
         std::vector<torch::Tensor> params;
         for (const auto& pv : pvals) params.push_back(expect_tensor("optim-sgd", pv));
         double lr = args[1].as_number();
+        double mom = (args.size() >= 3) ? args[2].as_number() : 0.0;
+        double wd = (args.size() == 4) ? args[3].as_number() : 0.0;
         auto opts = torch::optim::SGDOptions(lr);
-        if (args.size() >= 3) opts.momentum(args[2].as_number());
-        if (args.size() == 4) opts.weight_decay(args[3].as_number());
+        if (args.size() >= 3) opts.momentum(mom);
+        if (args.size() == 4) opts.weight_decay(wd);
         auto opt = std::make_unique<torch::optim::SGD>(params, opts);
-        return Val::adopt(new OptimizerObj("SGD", std::move(opt), std::move(pvals)));
+        return Val::adopt(new OptimizerObj("SGD", std::move(opt), std::move(pvals),
+                                           lr, 0.9, 0.999, 1e-8, wd, mom));
     });
 
     def("optim-adam", [](const std::vector<Val>& args, EnvObj*) -> Val {
@@ -2268,14 +2554,18 @@ static void register_tensor_impl(EnvObj* env) {
         auto pvals = list_to_vec(args[0], "optim-adam");
         std::vector<torch::Tensor> params;
         for (const auto& pv : pvals) params.push_back(expect_tensor("optim-adam", pv));
-        auto opts = torch::optim::AdamOptions(args[1].as_number());
+        double lr = args[1].as_number();
+        auto opts = torch::optim::AdamOptions(lr);
         double b1 = (args.size() >= 3) ? args[2].as_number() : 0.9;
         double b2 = (args.size() >= 4) ? args[3].as_number() : 0.999;
+        double eps = (args.size() >= 5) ? args[4].as_number() : 1e-8;
+        double wd = (args.size() == 6) ? args[5].as_number() : 0.0;
         opts.betas(std::make_tuple(b1, b2));
-        if (args.size() >= 5) opts.eps(args[4].as_number());
-        if (args.size() == 6) opts.weight_decay(args[5].as_number());
+        opts.eps(eps);
+        opts.weight_decay(wd);
         auto opt = std::make_unique<torch::optim::Adam>(params, opts);
-        return Val::adopt(new OptimizerObj("Adam", std::move(opt), std::move(pvals)));
+        return Val::adopt(new OptimizerObj("Adam", std::move(opt), std::move(pvals),
+                                           lr, b1, b2, eps, wd, 0.0));
     });
 
     def("optim-adamw", [](const std::vector<Val>& args, EnvObj*) -> Val {
@@ -2285,25 +2575,57 @@ static void register_tensor_impl(EnvObj* env) {
         auto pvals = list_to_vec(args[0], "optim-adamw");
         std::vector<torch::Tensor> params;
         for (const auto& pv : pvals) params.push_back(expect_tensor("optim-adamw", pv));
-        auto opts = torch::optim::AdamWOptions(args[1].as_number());
+        double lr = args[1].as_number();
+        auto opts = torch::optim::AdamWOptions(lr);
         double b1 = (args.size() >= 3) ? args[2].as_number() : 0.9;
         double b2 = (args.size() >= 4) ? args[3].as_number() : 0.999;
+        double eps = (args.size() >= 5) ? args[4].as_number() : 1e-8;
+        double wd = (args.size() == 6) ? args[5].as_number() : 0.0;
         opts.betas(std::make_tuple(b1, b2));
-        if (args.size() >= 5) opts.eps(args[4].as_number());
-        if (args.size() == 6) opts.weight_decay(args[5].as_number());
+        opts.eps(eps);
+        opts.weight_decay(wd);
         auto opt = std::make_unique<torch::optim::AdamW>(params, opts);
-        return Val::adopt(new OptimizerObj("AdamW", std::move(opt), std::move(pvals)));
+        return Val::adopt(new OptimizerObj("AdamW", std::move(opt), std::move(pvals),
+                                           lr, b1, b2, eps, wd, 0.0));
     });
 
     def("optim-step!", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (args.size() != 1) throw LispError("optim-step!: expects 1 optimizer");
-        args[0].as_optimizer()->opt()->step();
+        optim_step_impl(args[0].as_optimizer());
         return Val::make_void();
     });
     def("optim-zero-grad!", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (args.size() != 1) throw LispError("optim-zero-grad!: expects 1 optimizer");
-        args[0].as_optimizer()->opt()->zero_grad();
+        optim_zero_grad_impl(args[0].as_optimizer());
         return Val::make_void();
+    });
+
+    // Fast multi-tensor global L2 gradient norm clipping:
+    //   (torch-clip-grad-norm! params-list max-norm [sync-return?=#t])
+    // When `sync-return?` is #f (e.g. inside CUDA Graph capture), performs 0 host-GPU syncs!
+    def("torch-clip-grad-norm!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 2 || args.size() > 3) {
+            throw LispError("torch-clip-grad-norm!: expects (params-list max-norm [sync-return?])");
+        }
+        auto pvals = list_to_vec(args[0], "torch-clip-grad-norm!");
+        double max_norm = args[1].as_number();
+        bool sync_ret = (args.size() == 3) ? args[2].is_truthy() : true;
+        torch::NoGradGuard ng;
+        std::vector<torch::Tensor> grads;
+        grads.reserve(pvals.size());
+        for (const auto& pv : pvals) {
+            if (!pv.is_tensor()) continue;
+            const auto& g = pv.as_tensor()->tensor().grad();
+            if (g.defined()) grads.push_back(g);
+        }
+        if (grads.empty()) {
+            return sync_ret ? Val::make_float(0.0) : Val::make_void();
+        }
+        auto norms = at::_foreach_norm(grads, 2.0);
+        torch::Tensor total_norm = torch::linalg_vector_norm(torch::stack(norms), 2.0);
+        torch::Tensor clip_coef = torch::clamp_max(max_norm / (total_norm + 1e-6), 1.0);
+        at::_foreach_mul_(grads, clip_coef);
+        return sync_ret ? Val::make_float(total_norm.item<double>()) : make_tensor(total_norm);
     });
     def("optim-lr", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (args.size() != 1) throw LispError("optim-lr: expects 1 optimizer");
@@ -2449,6 +2771,17 @@ static void register_tensor_impl(EnvObj* env) {
         }
         return Val::make_bool(at::autocast::is_autocast_enabled(dt));
     });
+    def("torch-autocast-dtype", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        at::DeviceType dt = at::kCPU;
+        if (!args.empty()) {
+            std::string d = sym_or_str(args[0], "torch-autocast-dtype");
+            if (d.rfind("cuda", 0) == 0) dt = at::kCUDA;
+            else if (d.rfind("xpu", 0) == 0) dt = at::kXPU;
+            else if (d.rfind("mps", 0) == 0) dt = at::kMPS;
+            else dt = at::kCPU;
+        }
+        return make_symbol(dtype_to_name(at::autocast::get_autocast_dtype(dt)));
+    });
     def("torch-autocast-call", [](const std::vector<Val>& args, EnvObj* call_env) -> Val {
         if (args.size() != 3) {
             throw LispError("torch-autocast-call: expects (device dtype thunk)");
@@ -2464,11 +2797,15 @@ static void register_tensor_impl(EnvObj* env) {
         at::ScalarType amp_dtype = parse_dtype(args[1]);
         bool prev_enabled = at::autocast::is_autocast_enabled(dev_type);
         at::ScalarType prev_dtype = at::autocast::get_autocast_dtype(dev_type);
+        at::autocast::increment_nesting();
         struct AutocastGuard {
             at::DeviceType dt;
             bool pe;
             at::ScalarType pd;
             ~AutocastGuard() {
+                if (at::autocast::decrement_nesting() == 0) {
+                    at::autocast::clear_cache();
+                }
                 at::autocast::set_autocast_enabled(dt, pe);
                 at::autocast::set_autocast_dtype(dt, pd);
             }
@@ -2476,6 +2813,255 @@ static void register_tensor_impl(EnvObj* env) {
         at::autocast::set_autocast_dtype(dev_type, amp_dtype);
         at::autocast::set_autocast_enabled(dev_type, true);
         return apply_proc(args[2], {}, call_env);
+    });
+
+    // ==================== 14. CUDA Graphs ====================
+    def("torch-cuda-graphs-available?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-cuda-graphs-available?: expects 0 args");
+#if defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+        return Val::make_bool(torch::cuda::is_available());
+#else
+        return Val::make_bool(false);
+#endif
+    });
+
+    // (torch-make-cuda-graph fn ['warmup 3] ['params param-list] ['optimizer opt])
+    // Returns a callable that captures `fn` into a native `at::cuda::CUDAGraph` on its first
+    // fixed-shape CUDA invocation and replays the entire GPU graph in <5 us on every subsequent call.
+    // Falls back transparently to eager execution on CPU/MPS/XPU, mismatched tail-batch shapes, or
+    // non-capturable host syncs.
+    def("torch-make-cuda-graph", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.empty()) {
+            throw LispError("torch-make-cuda-graph: expects (fn ['warmup 3] ['params list] ['optimizer opt])");
+        }
+        Val fn = args[0];
+        int warmup_iters = 3;
+        std::vector<Val> restore_param_vals;
+        Val opt_val = Val::nil();
+        for (size_t i = 1; i < args.size(); i += 2) {
+            if (i + 1 >= args.size()) {
+                throw LispError("torch-make-cuda-graph: option missing value");
+            }
+            std::string k = sym_or_str(args[i], "torch-make-cuda-graph option");
+            if (k == "warmup" || k == ":warmup") {
+                warmup_iters = std::max<int>(1, static_cast<int>(args[i + 1].as_int()));
+            } else if (k == "params" || k == ":params") {
+                if (args[i + 1].is_cons()) {
+                    restore_param_vals = list_to_vec(args[i + 1], "torch-make-cuda-graph params");
+                }
+            } else if (k == "optimizer" || k == ":optimizer") {
+                if (args[i + 1].is_optimizer()) opt_val = args[i + 1];
+            } else {
+                throw LispError("torch-make-cuda-graph: unknown option '" + k + "'");
+            }
+        }
+
+#if defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+        struct CudaGraphState {
+            bool captured = false;
+            bool failed = false;
+            c10::DeviceIndex dev_idx = 0;
+            std::unique_ptr<at::cuda::CUDAGraph> graph;
+            std::vector<torch::Tensor> static_inputs;
+            std::vector<std::vector<int64_t>> input_shapes;
+            std::vector<at::ScalarType> input_dtypes;
+            bool multi_output = false;
+            std::vector<torch::Tensor> static_outputs;
+            std::unordered_map<const c10::TensorImpl*, torch::Tensor> captured_constants;
+        };
+        auto st = std::make_shared<CudaGraphState>();
+
+        return make_builtin("cuda-graphed-fn", torch_wrap("cuda-graphed-fn",
+            [fn, warmup_iters, restore_param_vals, opt_val, st](const std::vector<Val>& call_args, EnvObj* call_env) -> Val {
+                if (st->failed || call_args.empty() || !torch::cuda::is_available()) {
+                    return apply_proc(fn, call_args, call_env);
+                }
+                for (const auto& a : call_args) {
+                    if (!a.is_tensor() || !a.as_tensor()->tensor().is_cuda()) {
+                        return apply_proc(fn, call_args, call_env);
+                    }
+                }
+
+                // Fast replay path when input shapes/dtypes/device match captured graph!
+                if (st->captured) {
+                    if (call_args.size() != st->static_inputs.size()) {
+                        return apply_proc(fn, call_args, call_env);
+                    }
+                    for (size_t i = 0; i < call_args.size(); ++i) {
+                        const auto& t = call_args[i].as_tensor()->tensor();
+                        if (t.device().index() != st->dev_idx ||
+                            t.scalar_type() != st->input_dtypes[i] ||
+                            t.sizes().vec() != st->input_shapes[i]) {
+                            // Mismatched shape (e.g. final partial batch): run eagerly without invalidating graph
+                            return apply_proc(fn, call_args, call_env);
+                        }
+                    }
+                    {
+                        c10::cuda::CUDAGuard dev_guard(st->dev_idx);
+                        torch::NoGradGuard ng;
+                        for (size_t i = 0; i < call_args.size(); ++i) {
+                            const auto& src = call_args[i].as_tensor()->tensor();
+                            if (src.data_ptr() != st->static_inputs[i].data_ptr()) {
+                                st->static_inputs[i].copy_(src, /*non_blocking=*/true);
+                            }
+                        }
+                        st->graph->replay();
+                    }
+                    if (st->multi_output) {
+                        std::vector<Val> outs;
+                        outs.reserve(st->static_outputs.size());
+                        for (const auto& o : st->static_outputs) outs.push_back(make_tensor(o));
+                        return vec_to_list(outs);
+                    }
+                    if (st->static_outputs.empty()) return Val::make_void();
+                    return make_tensor(st->static_outputs[0]);
+                }
+
+                // Initial Warmup + Capture on side stream
+                c10::DeviceIndex dev_idx = call_args[0].as_tensor()->tensor().device().index();
+                if (dev_idx < 0) dev_idx = static_cast<c10::DeviceIndex>(c10::cuda::current_device());
+                c10::cuda::CUDAGuard dev_guard(dev_idx);
+
+                // Optional parameter snapshot so warmup+capture + 1 replay advances weights by exactly 1 step!
+                std::vector<torch::Tensor> saved_params;
+                const bool do_restore = !restore_param_vals.empty();
+                if (do_restore) {
+                    torch::NoGradGuard ng;
+                    saved_params.reserve(restore_param_vals.size());
+                    for (const auto& pv : restore_param_vals) {
+                        if (pv.is_tensor()) {
+                            saved_params.push_back(pv.as_tensor()->tensor().detach().clone());
+                        }
+                    }
+                }
+
+                try {
+                    st->dev_idx = dev_idx;
+                    st->static_inputs.clear();
+                    st->input_shapes.clear();
+                    st->input_dtypes.clear();
+                    std::vector<Val> static_arg_vals;
+                    static_arg_vals.reserve(call_args.size());
+                    {
+                        torch::NoGradGuard ng;
+                        for (const auto& a : call_args) {
+                            const auto& src = a.as_tensor()->tensor();
+                            torch::Tensor cl = src.detach().clone();
+                            cl.set_requires_grad(src.requires_grad());
+                            st->input_shapes.push_back(src.sizes().vec());
+                            st->input_dtypes.push_back(src.scalar_type());
+                            st->static_inputs.push_back(cl);
+                            static_arg_vals.push_back(make_tensor(cl));
+                        }
+                    }
+
+                    torch::cuda::synchronize(dev_idx);
+                    at::autocast::clear_cache();
+                    st->captured_constants.clear();
+                    struct ConstCacheScope {
+                        std::unordered_map<const c10::TensorImpl*, torch::Tensor>* prev;
+                        explicit ConstCacheScope(std::unordered_map<const c10::TensorImpl*, torch::Tensor>* m)
+                            : prev(g_cuda_graph_cpu_consts) {
+                            g_cuda_graph_cpu_consts = m;
+                        }
+                        ~ConstCacheScope() { g_cuda_graph_cpu_consts = prev; }
+                    } const_scope(&st->captured_constants);
+
+                    at::cuda::CUDAStream cap_stream = at::cuda::getStreamFromPool(false, dev_idx);
+                    Val out_val = Val::make_void();
+                    {
+                        at::cuda::CUDAStreamGuard stream_guard(cap_stream);
+                        for (int w = 0; w < warmup_iters; ++w) {
+                            (void)apply_proc(fn, static_arg_vals, call_env);
+                        }
+                        cap_stream.synchronize();
+                        at::autocast::clear_cache();
+
+                        st->graph = std::make_unique<at::cuda::CUDAGraph>();
+                        st->graph->capture_begin({0, 0}, cudaStreamCaptureModeThreadLocal);
+                        try {
+                            out_val = apply_proc(fn, static_arg_vals, call_env);
+                        } catch (...) {
+                            cudaGraph_t abandoned = nullptr;
+                            (void)cudaStreamEndCapture(cap_stream.stream(), &abandoned);
+                            if (abandoned) (void)cudaGraphDestroy(abandoned);
+                            (void)cudaGetLastError();
+                            throw;
+                        }
+                        st->graph->capture_end();
+                        cap_stream.synchronize();
+                    }
+
+                    st->static_outputs.clear();
+                    if (out_val.is_tensor()) {
+                        st->multi_output = false;
+                        st->static_outputs.push_back(out_val.as_tensor()->tensor());
+                    } else if (out_val.is_cons()) {
+                        st->multi_output = true;
+                        auto items = list_to_vec(out_val, "torch-make-cuda-graph output");
+                        for (const auto& it : items) {
+                            st->static_outputs.push_back(expect_tensor("torch-make-cuda-graph output", it));
+                        }
+                    } else {
+                        st->multi_output = false;
+                    }
+                    st->captured = true;
+
+                    if (do_restore) {
+                        torch::NoGradGuard ng;
+                        size_t k = 0;
+                        for (const auto& pv : restore_param_vals) {
+                            if (pv.is_tensor() && k < saved_params.size()) {
+                                pv.as_tensor()->tensor_mut().copy_(saved_params[k++]);
+                            }
+                        }
+                        if (opt_val.is_optimizer()) {
+                            optim_reset_state_impl(opt_val.as_optimizer());
+                        }
+                    }
+                    // CUDA stream capture only records kernels without executing them, so always
+                    // replay once to populate `static_outputs` (and execute step 1) on the first call!
+                    st->graph->replay();
+
+                    if (st->multi_output) {
+                        std::vector<Val> outs;
+                        outs.reserve(st->static_outputs.size());
+                        for (const auto& o : st->static_outputs) outs.push_back(make_tensor(o));
+                        return vec_to_list(outs);
+                    }
+                    if (st->static_outputs.empty()) return Val::make_void();
+                    return make_tensor(st->static_outputs[0]);
+                } catch (...) {
+                    // Cleanly restore parameters if capture failed (e.g. non-capturable host sync inside fn)
+                    // and fall back to eager execution!
+                    st->captured = false;
+                    st->failed = true;
+                    st->graph.reset();
+                    st->static_inputs.clear();
+                    st->static_outputs.clear();
+                    st->captured_constants.clear();
+                    torch::cuda::synchronize(dev_idx);
+                    if (do_restore) {
+                        torch::NoGradGuard ng;
+                        size_t k = 0;
+                        for (const auto& pv : restore_param_vals) {
+                            if (pv.is_tensor() && k < saved_params.size()) {
+                                pv.as_tensor()->tensor_mut().copy_(saved_params[k++]);
+                            }
+                        }
+                        if (opt_val.is_optimizer()) {
+                            optim_reset_state_impl(opt_val.as_optimizer());
+                        }
+                    }
+                    return apply_proc(fn, call_args, call_env);
+                }
+            }));
+#else
+        (void)warmup_iters;
+        (void)restore_param_vals;
+        (void)opt_val;
+        return fn;
+#endif
     });
 }
 

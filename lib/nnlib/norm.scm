@@ -47,7 +47,15 @@ Usage: (RMSNorm dim ['eps 1e-6] ['device 'cpu])"
         (%nn-triton-rmsnorm-fn x weight eps)
         (let* ((ms  ((x 'pow 2.0) 'mean -1 #t))
                (inv ((ms 'add eps) 'rsqrt)))
-          ((x 'mul inv) 'mul weight)))))
+          ((x 'mul inv) 'mul weight))))
+  (method (forward-add x residual)
+    "Fused `h = x + residual; out = RMSNorm(h)` returning `(list out h)` in a single GPU pass."
+    (if (and *nn-use-triton* (%nn-gpu-tensor? x) (<= dim 8192) (%nn-ensure-triton!))
+        (%nn-triton-fused-add-rmsnorm-fn x residual weight eps)
+        (let* ((h   (x 'add residual))
+               (ms  ((h 'pow 2.0) 'mean -1 #t))
+               (inv ((ms 'add eps) 'rsqrt)))
+          (list ((h 'mul inv) 'mul weight) h)))))
 
 (define-class BatchNorm2d (Module)
   "2D Batch Normalization over [B, C, H, W] inputs with running statistics and affine parameters.

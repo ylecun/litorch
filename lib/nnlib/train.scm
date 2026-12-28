@@ -28,25 +28,11 @@ Usage:
       (opt 'set-lr! lr)
       lr)))
 
-(define (clip-grad-norm! params max-norm)
-  "Clip global L2 gradient norm across `params` list to `max-norm` in place; returns original total norm."
-  (no-grad
-    (let ((sq-sum 0.0))
-      (for-each (lambda (p)
-                  (let ((g (p 'grad)))
-                    (when (not (null? g))
-                      (let ((n ((g 'norm) 'item)))
-                        (set! sq-sum (+ sq-sum (* n n)))))))
-                params)
-      (let ((total-norm (sqrt sq-sum)))
-        (when (> total-norm max-norm)
-          (let ((scale (/ max-norm (+ total-norm 1e-6))))
-            (for-each (lambda (p)
-                        (let ((g (p 'grad)))
-                          (when (not (null? g))
-                            (g 'mul! scale))))
-                      params)))
-        total-norm))))
+(define (clip-grad-norm! params max-norm . rest)
+  "Clip global L2 gradient norm across `params` list to `max-norm` in place via fused C++ multi-tensor ops;
+returns original total norm (or norm Tensor with zero host sync when optional `[sync-return?=#f]`)."
+  (let ((sync? (if (pair? rest) (car rest) #t)))
+    (torch-clip-grad-norm! params max-norm sync?)))
 
 (define (classification-accuracy logits targets)
   "Compute top-1 classification accuracy percentage [0.0..100.0] from logits [B, C] and int64 targets [B]."

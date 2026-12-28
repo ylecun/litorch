@@ -858,19 +858,21 @@ Methods:
   (gpt 'loss idx targets)                         -> scalar cross-entropy loss
   (gpt 'generate prompt-ids max-tokens temp topk) -> list of generated token IDs"
   (fields vocab-size block-size n-layer n-head n-embd
-          wte wpe drop blocks ln-f pos-ids)
+          wte wpe drop blocks ln-f pos-ids rmsnorm?)
   (constructor (vocab ctx-len layers heads embd . opts)
-    (let* ((cfg  (%nn-parse-opts opts '((dropout . 0.0) (norm . layernorm) (mlp . gelu) (device . cpu))))
-           (dp   (dict-ref cfg 'dropout 0.0))
-           (nk   (dict-ref cfg 'norm 'layernorm))
-           (mk   (dict-ref cfg 'mlp 'gelu))
-           (dev  (dict-ref cfg 'device 'cpu)))
+    (let* ((cfg    (%nn-parse-opts opts '((dropout . 0.0) (norm . layernorm) (mlp . gelu) (device . cpu))))
+           (dp     (dict-ref cfg 'dropout 0.0))
+           (nk     (dict-ref cfg 'norm 'layernorm))
+           (mk     (dict-ref cfg 'mlp 'gelu))
+           (dev    (dict-ref cfg 'device 'cpu))
+           (is-rms (eq? nk 'rmsnorm)))
       (setq vocab-size vocab
             block-size ctx-len
             n-layer    layers
             n-head     heads
             n-embd     embd
             device     dev
+            rmsnorm?   is-rms
             wte    (Embedding vocab embd 'init-std 0.02 'device dev)
             wpe    (Embedding ctx-len embd 'init-std 0.02 'device dev)
             drop   (Dropout dp)
@@ -882,7 +884,7 @@ Methods:
                                  (cons (TransformerBlock embd heads 'n-layer layers 'dropout dp
                                                          'norm nk 'mlp mk 'device dev)
                                        acc)))))
-            ln-f   (if (eq? nk 'rmsnorm)
+            ln-f   (if is-rms
                        (RMSNorm embd 'device dev)
                        (LayerNorm embd 'device dev))
             pos-ids (tensor-arange ctx-len 'dtype 'int64 'device dev))))
@@ -896,23 +898,37 @@ Methods:
 
   (method (forward idx)
     "Compute next-token logits [B, T, vocab-size] for token ID tensor `idx` [B, T]."
-    (let* ((T (idx 'size 1))
+    (let* ((T       (idx 'size 1))
            (tok-emb (wte idx))
            (pos-emb (wpe (pos-ids 'narrow 0 0 T)))
-           (x0 (drop (tok-emb 'add pos-emb)))
-           (x  (fold-left (lambda (h blk) (blk h)) x0 (field blocks 'modules)))
-           (xf (ln-f x)))
+           (x-raw   (drop (tok-emb 'add pos-emb)))
+           (x0      (let ((d (x-raw 'device)))
+                      (if (and rmsnorm? (torch-autocast-enabled? d))
+                          (x-raw 'to (torch-autocast-dtype d))
+                          x-raw)))
+           (mods    (field blocks 'modules))
+           (xf      (if (and rmsnorm? (pair? mods))
+                        ;; Thread (delta, residual) across all blocks so every residual add is
+                        ;; fused into the next RMSNorm (`triton-fused-add-rmsnorm`)!
+                        (let loop ((bs mods) (delta #f) (res x0))
+                          (if (null? bs)
+                              (car (ln-f 'forward-add delta res))
+                              (let ((st ((car bs) 'forward-stream delta res)))
+                                (loop (cdr bs) (car st) (cadr st)))))
+                        (ln-f (fold-left (lambda (h blk) (blk h)) x0 mods)))))
       ;; Weight-tied LM head sharing `wte` weights
       (nn-linear xf (field wte 'weight))))
 
   (method (loss idx targets)
     "Compute mean cross-entropy language modeling loss over [B, T] token targets."
-    (let* ((logits (self 'forward idx))
-           (B (logits 'size 0))
-           (T (logits 'size 1))
-           (V (logits 'size 2)))
-      (nn-cross-entropy (logits 'reshape (list (* B T) V))
-                        (targets 'reshape (list (* B T))))))
+    (let ((logits (self 'forward idx)))
+      (if (and *nn-use-triton* (%nn-gpu-tensor? logits) (%nn-ensure-triton!))
+          (%nn-triton-ce-fn logits targets)
+          (let* ((B (logits 'size 0))
+                 (T (logits 'size 1))
+                 (V (logits 'size 2)))
+            (nn-cross-entropy (logits 'reshape (list (* B T) V))
+                              (targets 'reshape (list (* B T))))))))
 
   (method (generate prompt-ids max-new-tokens . rest)
     "Autoregressively sample `max-new-tokens` IDs from `prompt-ids` with optional `[temperature=0.8] [top-k=20]`."

@@ -71,6 +71,7 @@
 (define *triton-source-registry* (make-dict))
 (define *triton-fused-op-cache* (make-dict))
 (define *triton-autotune-cache* (make-dict))
+(define *triton-fast-op-cache* (make-dict))
 (define *triton-compile-count* 0)
 (define *triton-disk-hits* 0)
 (define *triton-mem-hits* 0)
@@ -98,9 +99,9 @@
         (else         512)))
 
 (define (%triton-row-num-warps block)
-  (cond ((<= block 128)  2)
-        ((<= block 1024) 4)
-        (else            8)))
+  (cond ((<= block 128) 2)
+        ((<= block 256) 4)
+        (else           8)))
 
 (define (triton-stats)
   "Return a dict with AOT compilation and cache statistics (`'compiles`, `'disk-hits`, `'mem-hits`, `'cache-dir`, `'backend`)."
@@ -117,6 +118,7 @@
   (set! *triton-handle-cache* (make-dict))
   (set! *triton-fused-op-cache* (make-dict))
   (set! *triton-autotune-cache* (make-dict))
+  (set! *triton-fast-op-cache* (make-dict))
   (when (file-exists? *triton-cache-dir*)
     (remove-path! *triton-cache-dir*))
   (mkdir-p *triton-cache-dir*)
@@ -436,9 +438,11 @@
                                    (error "triton: missing required constexpr value for" (car spec)))
                                  (cons k v)))
                              ce-specs))
-                      (g (%triton-parse-grid grid))
                       (handle (%triton-ensure-loaded py-src py-name sig-alist ce-alist num-warps num-stages sexpr-body)))
-                 (triton-launch! handle (car g) (cadr g) (caddr g) rt-args))))))
+                 (if (eq? grid 'resolve-handle)
+                     handle
+                     (let ((g (%triton-parse-grid grid)))
+                       (triton-launch! handle (car g) (cadr g) (caddr g) rt-args))))))))
     (dict-set! *triton-source-registry* name py-src)
     (dict-set! *triton-source-registry* fn py-src)
     fn))

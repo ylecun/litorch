@@ -137,7 +137,10 @@ When enabled and a GPU (`xpu`/`cuda`) tensor enters `RMSNorm` or `SwiGLUMLP`, `n
 (define %nn-triton-mod #f)
 (define %nn-triton-checked? #f)
 (define %nn-triton-rmsnorm-fn #f)
+(define %nn-triton-fused-add-rmsnorm-fn #f)
 (define %nn-triton-swiglu-fn #f)
+(define %nn-triton-swiglu-packed-fn #f)
+(define %nn-triton-ce-fn #f)
 
 (define (%nn-gpu-tensor? t)
   (and (tensor? t)
@@ -162,8 +165,11 @@ When enabled and a GPU (`xpu`/`cuda`) tensor enters `RMSNorm` or `SwiGLUMLP`, `n
        (if (and m (try ((module-ref m 'triton-available?)) (catch _ #f)))
            (begin
              (set! %nn-triton-mod m)
-             (set! %nn-triton-rmsnorm-fn (module-ref m 'triton-rmsnorm))
-             (set! %nn-triton-swiglu-fn  (module-ref m 'triton-swiglu))
+             (set! %nn-triton-rmsnorm-fn           (module-ref m 'triton-rmsnorm))
+             (set! %nn-triton-fused-add-rmsnorm-fn (module-ref m 'triton-fused-add-rmsnorm))
+             (set! %nn-triton-swiglu-fn            (module-ref m 'triton-swiglu))
+             (set! %nn-triton-swiglu-packed-fn     (module-ref m 'triton-swiglu-packed))
+             (set! %nn-triton-ce-fn                (module-ref m 'triton-cross-entropy))
              m)
            #f)))))
 

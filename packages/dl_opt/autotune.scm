@@ -188,18 +188,19 @@ modules, returns `model` unchanged (in `eval!` mode)."
 (define (%at-plan->alist p)
   (if (not p)
       #f
-      (list (cons 'name      (dict-ref p 'name ""))
-            (cons 'backend   (dict-ref p 'backend 'torch))
-            (cons 'device    (dict-ref p 'device 'cpu))
-            (cons 'amp-dtype (dict-ref p 'amp-dtype #f))
-            (cons 'triton?   (dict-ref p 'triton? #f))
-            (cons 'fold?     (dict-ref p 'fold? #f))
-            (cons 'ov-device (dict-ref p 'ov-device #f))
-            (cons 'ov-fp16?  (dict-ref p 'ov-fp16? #f))
-            (cons 'ms        (dict-ref p 'ms 0.0))
-            (cons 'speedup   (dict-ref p 'speedup 1.0))
-            (cons 'max-err   (dict-ref p 'max-err 0.0))
-            (cons 'status    (dict-ref p 'status 'ok)))))
+      (list (cons 'name        (dict-ref p 'name ""))
+            (cons 'backend     (dict-ref p 'backend 'torch))
+            (cons 'device      (dict-ref p 'device 'cpu))
+            (cons 'amp-dtype   (dict-ref p 'amp-dtype #f))
+            (cons 'triton?     (dict-ref p 'triton? #f))
+            (cons 'fold?       (dict-ref p 'fold? #f))
+            (cons 'cuda-graph? (dict-ref p 'cuda-graph? #f))
+            (cons 'ov-device   (dict-ref p 'ov-device #f))
+            (cons 'ov-fp16?    (dict-ref p 'ov-fp16? #f))
+            (cons 'ms          (dict-ref p 'ms 0.0))
+            (cons 'speedup     (dict-ref p 'speedup 1.0))
+            (cons 'max-err     (dict-ref p 'max-err 0.0))
+            (cons 'status      (dict-ref p 'status 'ok)))))
 
 (define (%at-alist->plan al)
   (if (not al)
@@ -250,26 +251,33 @@ Usage:
   (define tm (tuned 'train-model))
   (define opt (tm 'make-optimizer 'type 'adamw 'lr 3e-4))
   (tm 'step! opt x y (lambda (out tgt) (nn-cross-entropy out tgt)))"
-  (fields model plan-dict device amp-dtype triton?)
+  (fields model plan-dict device amp-dtype triton? cuda-graph?
+          step-graph-fn step-graph-opt step-graph-clip)
 
   (constructor (mod plan)
     (let ((dev (dict-ref plan 'device 'cpu))
           (amp (dict-ref plan 'amp-dtype #f))
-          (tri (dict-ref plan 'triton? #f)))
-      (setq model     mod
-            plan-dict plan
-            device    dev
-            amp-dtype amp
-            triton?   tri)
+          (tri (dict-ref plan 'triton? #f))
+          (cg  (dict-ref plan 'cuda-graph? #f)))
+      (setq model           mod
+            plan-dict       plan
+            device          dev
+            amp-dtype       amp
+            triton?         tri
+            cuda-graph?     cg
+            step-graph-fn   #f
+            step-graph-opt  #f
+            step-graph-clip #f)
       (model 'train!)
       (model 'to! dev)
       (try (nn-enable-triton! (if tri #t #f)) (catch _ #f))))
 
-  (method (model)     "Return underlying `nnlib` `Module` (on winning device)." model)
-  (method (plan)      "Return winning training plan dict." plan-dict)
-  (method (device)    "Return winning training device symbol." device)
-  (method (amp-dtype) "Return winning AMP dtype (`'bfloat16`, `'float16`, or `#f`)." amp-dtype)
-  (method (triton?)   "Return `#t` if AOT Triton dispatch is enabled for this plan." triton?)
+  (method (model)       "Return underlying `nnlib` `Module` (on winning device)." model)
+  (method (plan)        "Return winning training plan dict." plan-dict)
+  (method (device)      "Return winning training device symbol." device)
+  (method (amp-dtype)   "Return winning AMP dtype (`'bfloat16`, `'float16`, or `#f`)." amp-dtype)
+  (method (triton?)     "Return `#t` if AOT Triton dispatch is enabled for this plan." triton?)
+  (method (cuda-graph?) "Return `#t` if CUDA Graph capture/replay is enabled for this plan." cuda-graph?)
   (method (parameters) "Return trainable parameter list of underlying model." (model 'parameters))
   (method (train!)    (model 'train!) self)
   (method (eval!)     (model 'eval!) self)
@@ -302,9 +310,9 @@ Options: `'type 'adamw|'adam|'sgd` (default `'adamw`), `'lr 1e-3`, `'weight-deca
     "Callable shorthand for `(tm 'forward x)`."
     (self 'forward x))
 
-  (method (step! opt x y loss-fn . opts)
-    "Execute one complete optimized training step (`zero-grad!`, AMP+Triton forward & loss,
-`backward!`, optional `'grad-clip`, `opt 'step!`) and return the scalar float loss."
+  (method (step-tensor! opt x y loss-fn . opts)
+    "Execute one complete optimized training step and return the GPU loss Tensor without host sync
+(capturing and replaying a full `at::cuda::CUDAGraph` when `cuda-graph?` is active!)."
     (let* ((cfg  (%at-parse-opts opts '((grad-clip . #f))))
            (clip (dict-ref cfg 'grad-clip #f))
            (xd   (%at-move-input x device))
@@ -313,20 +321,49 @@ Options: `'type 'adamw|'adam|'sgd` (default `'adamw`), `'lr 1e-3`, `'weight-deca
       (when (and (has-field? model 'device) (not (eq? (field model 'device) device)))
         (model 'to! device))
       (try (nn-enable-triton! (if triton? #t #f)) (catch _ #f))
-      (opt 'zero-grad!)
-      (let ((loss (if amp-dtype
-                      (with-autocast device amp-dtype
-                        (loss-fn (model 'forward xd) yd))
-                      (loss-fn (model 'forward xd) yd))))
-        (loss 'backward!)
-        (when clip
-          (clip-grad-norm! (model 'parameters) clip))
-        (opt 'step!)
-        (loss 'item))))
+      (if (and cuda-graph? (tensor? yd))
+          (begin
+            (unless (and step-graph-fn (eq? step-graph-opt opt) (equal? step-graph-clip clip))
+              (let ((ps (model 'parameters)))
+                (setq step-graph-opt  opt
+                      step-graph-clip clip
+                      step-graph-fn
+                      (torch-make-cuda-graph
+                        (lambda (bx by)
+                          (opt 'zero-grad!)
+                          (let ((loss (if amp-dtype
+                                          (with-autocast device amp-dtype
+                                            (loss-fn (model 'forward bx) by))
+                                          (loss-fn (model 'forward bx) by))))
+                            (loss 'backward!)
+                            (when clip
+                              (clip-grad-norm! ps clip #f))
+                            (opt 'step!)
+                            loss))
+                        'warmup 2
+                        'params ps
+                        'optimizer opt))))
+            (step-graph-fn xd yd))
+          (begin
+            (opt 'zero-grad!)
+            (let ((loss (if amp-dtype
+                            (with-autocast device amp-dtype
+                              (loss-fn (model 'forward xd) yd))
+                            (loss-fn (model 'forward xd) yd))))
+              (loss 'backward!)
+              (when clip
+                (clip-grad-norm! (model 'parameters) clip #f))
+              (opt 'step!)
+              loss)))))
+
+  (method (step! opt x y loss-fn . opts)
+    "Execute one complete optimized training step (`zero-grad!`, AMP+Triton forward & loss,
+`backward!`, optional `'grad-clip`, `opt 'step!`) and return the scalar float loss."
+    ((apply send self 'step-tensor! opt x y loss-fn opts) 'item))
 
   (method (summary)
-    (format "AutoTunedTrain[~a | dev=~a | amp=~a | triton=~a | ~a ms (~ax)]"
-            (dict-ref plan-dict 'name) device amp-dtype triton?
+    (format "AutoTunedTrain[~a | dev=~a | amp=~a | triton=~a | graph=~a | ~a ms (~ax)]"
+            (dict-ref plan-dict 'name) device amp-dtype triton? cuda-graph?
             (%at-fmt2 (dict-ref plan-dict 'ms 0.0))
             (%at-fmt2 (dict-ref plan-dict 'speedup 1.0)))))
 
@@ -340,7 +377,7 @@ Transparently dispatches to either:
 Usage:
   (define im (tuned 'infer-model))
   (define out (im x))"
-  (fields runner plan-dict backend device amp-dtype triton? ov-device sample-shape)
+  (fields runner graph-runner plan-dict backend device amp-dtype triton? cuda-graph? ov-device sample-shape)
 
   (constructor (mod plan in-shape)
     (setq plan-dict    plan
@@ -348,8 +385,10 @@ Usage:
           device       (dict-ref plan 'device 'cpu)
           amp-dtype    (dict-ref plan 'amp-dtype #f)
           triton?      (dict-ref plan 'triton? #f)
+          cuda-graph?  (dict-ref plan 'cuda-graph? #f)
           ov-device    (dict-ref plan 'ov-device #f)
-          sample-shape in-shape)
+          sample-shape in-shape
+          graph-runner #f)
     (self 'sync-weights! mod))
 
   (method (sync-weights! mod)
@@ -367,7 +406,8 @@ when deploying a folded `Sequential` or compiled OpenVINO `OVModel`)."
            (setq runner (ov-export-module m0 sample-shape
                                           'device ov-device
                                           'fp16?  ov16
-                                          'name   "autotuned_infer"))
+                                          'name   "autotuned_infer")
+                 graph-runner #f)
            (when (eq? m0 mod)
              (mod 'to! orig-dev)
              (if orig-tr? (mod 'train!) (mod 'eval!)))))
@@ -375,38 +415,53 @@ when deploying a folded `Sequential` or compiled OpenVINO `OVModel`)."
          (let ((m0 (if fld (fold-model-for-inference mod) (begin (mod 'eval!) mod))))
            (m0 'to! device)
            (m0 'eval!)
-           (setq runner m0)))))
+           (setq runner m0
+                 graph-runner
+                 (if cuda-graph?
+                     (torch-make-cuda-graph
+                       (lambda (bx)
+                         (m0 'eval!)
+                         (try (nn-enable-triton! (if triton? #t #f)) (catch _ #f))
+                         (no-grad
+                           (if amp-dtype
+                               (with-autocast device amp-dtype (m0 'forward bx))
+                               (m0 'forward bx))))
+                       'warmup 2)
+                     #f))))))
     self)
 
-  (method (model)     "Return underlying compiled `OVModel` or eval-mode `Module`." runner)
-  (method (plan)      "Return winning inference plan dict." plan-dict)
-  (method (backend)   "Return `'openvino` or `'torch`." backend)
-  (method (device)    "Return target device symbol/string." (if (eq? backend 'openvino) ov-device device))
-  (method (amp-dtype) "Return inference AMP dtype (`'bfloat16`, `'float16`, or `#f`)." amp-dtype)
-  (method (triton?)   "Return `#t` if AOT Triton dispatch is enabled." triton?)
+  (method (model)       "Return underlying compiled `OVModel` or eval-mode `Module`." runner)
+  (method (plan)        "Return winning inference plan dict." plan-dict)
+  (method (backend)     "Return `'openvino` or `'torch`." backend)
+  (method (device)      "Return target device symbol/string." (if (eq? backend 'openvino) ov-device device))
+  (method (amp-dtype)   "Return inference AMP dtype (`'bfloat16`, `'float16`, or `#f`)." amp-dtype)
+  (method (triton?)     "Return `#t` if AOT Triton dispatch is enabled." triton?)
+  (method (cuda-graph?) "Return `#t` if CUDA Graph replay is enabled." cuda-graph?)
 
   (method (forward x)
     "Run optimized inference under `(no-grad ...)` on input tensor `x`."
     (if (eq? backend 'openvino)
         (runner (%at-move-input x 'cpu))
-        (begin
-          (runner 'eval!)
-          (when (and (has-field? runner 'device) (not (eq? (field runner 'device) device)))
-            (runner 'to! device))
-          (try (nn-enable-triton! (if triton? #t #f)) (catch _ #f))
-          (let ((xd (%at-move-input x device)))
-            (no-grad
-              (if amp-dtype
-                  (with-autocast device amp-dtype (runner 'forward xd))
-                  (runner 'forward xd)))))))
+        (let ((xd (%at-move-input x device)))
+          (if graph-runner
+              (graph-runner xd)
+              (begin
+                (runner 'eval!)
+                (when (and (has-field? runner 'device) (not (eq? (field runner 'device) device)))
+                  (runner 'to! device))
+                (try (nn-enable-triton! (if triton? #t #f)) (catch _ #f))
+                (no-grad
+                  (if amp-dtype
+                      (with-autocast device amp-dtype (runner 'forward xd))
+                      (runner 'forward xd))))))))
 
   (method (call x)
     "Callable shorthand: `(infer-mod x)` runs `(infer-mod 'forward x)`."
     (self 'forward x))
 
   (method (summary)
-    (format "AutoTunedInfer[~a | backend=~a | dev=~a | amp=~a | triton=~a | ~a ms (~ax)]"
-            (dict-ref plan-dict 'name) backend (self 'device) amp-dtype triton?
+    (format "AutoTunedInfer[~a | backend=~a | dev=~a | amp=~a | triton=~a | graph=~a | ~a ms (~ax)]"
+            (dict-ref plan-dict 'name) backend (self 'device) amp-dtype triton? cuda-graph?
             (%at-fmt2 (dict-ref plan-dict 'ms 0.0))
             (%at-fmt2 (dict-ref plan-dict 'speedup 1.0)))))
 
@@ -508,72 +563,95 @@ inference wrappers plus the full ranked benchmark leaderboard."
                            (else (ins (cdr s) (cons (car s) pre))))))))))
     (append sorted-oks bads)))
 
-(define (%at-make-cand name backend device amp-dtype triton? fold? ov-device ov-fp16?)
-  (let ((d (make-dict)))
-    (dict-set! d 'name      name)
-    (dict-set! d 'backend   backend)
-    (dict-set! d 'device    device)
-    (dict-set! d 'amp-dtype amp-dtype)
-    (dict-set! d 'triton?   triton?)
-    (dict-set! d 'fold?     fold?)
-    (dict-set! d 'ov-device ov-device)
-    (dict-set! d 'ov-fp16?  ov-fp16?)
-    (dict-set! d 'ms        0.0)
-    (dict-set! d 'speedup   1.0)
-    (dict-set! d 'max-err   0.0)
-    (dict-set! d 'status    'pending)
+(define (%at-make-cand name backend device amp-dtype triton? fold? ov-device ov-fp16? . rest)
+  (let ((d (make-dict))
+        (cg? (if (pair? rest) (car rest) #f)))
+    (dict-set! d 'name        name)
+    (dict-set! d 'backend     backend)
+    (dict-set! d 'device      device)
+    (dict-set! d 'amp-dtype   amp-dtype)
+    (dict-set! d 'triton?     triton?)
+    (dict-set! d 'fold?       fold?)
+    (dict-set! d 'cuda-graph? cg?)
+    (dict-set! d 'ov-device   ov-device)
+    (dict-set! d 'ov-fp16?    ov-fp16?)
+    (dict-set! d 'ms          0.0)
+    (dict-set! d 'speedup     1.0)
+    (dict-set! d 'max-err     0.0)
+    (dict-set! d 'status      'pending)
     d))
 
-(define (%at-build-train-candidates hw use-triton? use-fp16?)
+(define (%at-build-train-candidates hw use-triton? use-fp16? use-cuda-graph?)
   (let* ((gpu (dict-ref hw 'gpu-device #f))
          (tri (and use-triton? (dict-ref hw 'triton #f)))
-         (cands (list (%at-make-cand "cpu-fp32" 'torch 'cpu #f #f #f #f #f))))
+         (cg  (and use-cuda-graph? (eq? gpu 'cuda)
+                   (try (torch-cuda-graphs-available?) (catch _ #f))))
+         (cands (list (%at-make-cand "cpu-fp32" 'torch 'cpu #f #f #f #f #f #f))))
     (when gpu
       (let ((gs (symbol->string gpu)))
-        (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32") 'torch gpu #f #f #f #f #f))))
+        (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32") 'torch gpu #f #f #f #f #f #f))))
+        (when cg
+          (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32-graph") 'torch gpu #f #f #f #f #f #t)))))
         (when tri
-          (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32-triton") 'torch gpu #f #t #f #f #f)))))
+          (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32-triton") 'torch gpu #f #t #f #f #f #f))))
+          (when cg
+            (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32-triton-graph") 'torch gpu #f #t #f #f #f #t))))))
         ;; AMP bfloat16 (supported on XPU, CUDA Ampere+, MPS M3+)
-        (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-bf16") 'torch gpu 'bfloat16 #f #f #f #f))))
+        (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-bf16") 'torch gpu 'bfloat16 #f #f #f #f #f))))
+        (when cg
+          (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-bf16-graph") 'torch gpu 'bfloat16 #f #f #f #f #t)))))
         (when tri
-          (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-bf16-triton") 'torch gpu 'bfloat16 #t #f #f #f)))))
+          (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-bf16-triton") 'torch gpu 'bfloat16 #t #f #f #f #f))))
+          (when cg
+            (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-bf16-triton-graph") 'torch gpu 'bfloat16 #t #f #f #f #t))))))
         ;; Optional AMP float16 (useful on Apple M1/M2 or older NVIDIA GPUs)
         (when (or (eq? use-fp16? #t)
                   (and (eq? use-fp16? 'auto) (or (eq? gpu 'mps) (eq? gpu 'cuda))))
           (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-fp16" (if tri "-triton" ""))
-                                                         'torch gpu 'float16 (not (not tri)) #f #f #f)))))))
+                                                         'torch gpu 'float16 (not (not tri)) #f #f #f #f)))))))
     cands))
 
-(define (%at-build-infer-candidates model hw use-triton? use-fp16? use-fold? use-ov?)
+(define (%at-build-infer-candidates model hw use-triton? use-fp16? use-fold? use-ov? use-cuda-graph?)
   (let* ((gpu   (dict-ref hw 'gpu-device #f))
          (tri   (and use-triton? (dict-ref hw 'triton #f)))
+         (cg    (and use-cuda-graph? (eq? gpu 'cuda)
+                     (try (torch-cuda-graphs-available?) (catch _ #f))))
          (ovds  (if use-ov? (dict-ref hw 'ov-devices '()) '()))
          (seq?  (and use-fold? (instance? model) (eq? (class-name (class-of model)) 'Sequential)))
-         (cands (list (%at-make-cand "cpu-fp32" 'torch 'cpu #f #f #f #f #f))))
+         (cands (list (%at-make-cand "cpu-fp32" 'torch 'cpu #f #f #f #f #f #f))))
     (when seq?
-      (set! cands (append cands (list (%at-make-cand "cpu-fp32-folded" 'torch 'cpu #f #f #t #f #f)))))
+      (set! cands (append cands (list (%at-make-cand "cpu-fp32-folded" 'torch 'cpu #f #f #t #f #f #f)))))
     (when gpu
       (let ((gs (symbol->string gpu)))
         (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32" (if seq? "-folded" ""))
-                                                       'torch gpu #f #f seq? #f #f))))
+                                                       'torch gpu #f #f seq? #f #f #f))))
+        (when cg
+          (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32" (if seq? "-folded" "") "-graph")
+                                                         'torch gpu #f #f seq? #f #f #t)))))
         (when tri
           (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32-triton")
-                                                         'torch gpu #f #t seq? #f #f)))))
+                                                         'torch gpu #f #t seq? #f #f #f))))
+          (when cg
+            (set! cands (append cands (list (%at-make-cand (string-append gs "-fp32-triton-graph")
+                                                           'torch gpu #f #t seq? #f #f #t))))))
         (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-bf16" (if tri "-triton" ""))
-                                                       'torch gpu 'bfloat16 (not (not tri)) seq? #f #f))))
+                                                       'torch gpu 'bfloat16 (not (not tri)) seq? #f #f #f))))
+        (when cg
+          (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-bf16" (if tri "-triton" "") "-graph")
+                                                         'torch gpu 'bfloat16 (not (not tri)) seq? #f #f #t)))))
         (when (or (eq? use-fp16? #t)
                   (and (eq? use-fp16? 'auto) (or (eq? gpu 'mps) (eq? gpu 'cuda))))
           (set! cands (append cands (list (%at-make-cand (string-append gs "-amp-fp16" (if tri "-triton" ""))
-                                                         'torch gpu 'float16 (not (not tri)) seq? #f #f)))))))
+                                                         'torch gpu 'float16 (not (not tri)) seq? #f #f #f)))))))
     ;; OpenVINO candidates (NPU / GPU / CPU)
     (for-each (lambda (ovd)
                 (set! cands (append cands
                                     (list (%at-make-cand (string-append "openvino-" ovd "-fp32")
-                                                         'openvino 'cpu #f #f seq? ovd #f))))
+                                                         'openvino 'cpu #f #f seq? ovd #f #f))))
                 (when (not (string=? ovd "CPU"))
                   (set! cands (append cands
                                       (list (%at-make-cand (string-append "openvino-" ovd "-fp16")
-                                                           'openvino 'cpu #f #f seq? ovd #t))))))
+                                                           'openvino 'cpu #f #f seq? ovd #t #f))))))
               ovds)
     cands))
 
@@ -583,23 +661,20 @@ inference wrappers plus the full ranked benchmark leaderboard."
       (lambda (c)
         (let ((dev (dict-ref c 'device 'cpu))
               (amp (dict-ref c 'amp-dtype #f))
-              (tri (dict-ref c 'triton? #f)))
+              (tri (dict-ref c 'triton? #f))
+              (cg? (dict-ref c 'cuda-graph? #f)))
           (try
             (begin
               (%at-restore-state! model snap)
               (model 'to! dev)
               (try (nn-enable-triton! (if tri #t #f)) (catch _ #f))
               (let* ((xd  (%at-move-input sample-x dev))
-                     ;; Check deterministic forward accuracy in eval! mode against FP32 CPU reference
-                     ;; (avoids stochastic Dropout / batch-stat mismatch during accuracy gate)
                      (_ev (model 'eval!))
                      (chk-out (no-grad
                                 (if amp
                                     (with-autocast dev amp (model 'forward xd))
                                     (model 'forward xd))))
                      (err (%at-tensor-max-abs-err ref-out chk-out))
-                     ;; On NVIDIA Ampere+/Hopper, default cuDNN FP32 convolutions use TF32 (10-bit mantissa),
-                     ;; which has ~0.01-0.04 normalized drift across deep ConvNets vs IEEE-754 CPU FP32.
                      (tol (cond (amp atol)
                                 ((eq? dev 'cuda) (min 0.06 atol))
                                 (else (min 1e-2 atol)))))
@@ -610,14 +685,27 @@ inference wrappers plus the full ranked benchmark leaderboard."
                     (begin
                       (model 'train!)
                       (let* ((opt (optim-adamw (model 'parameters) 1e-4))
-                             (ms (%at-bench-median-ms dev warmup iters
+                             (step-thunk
+                               (if cg?
+                                   (let ((gfn (torch-make-cuda-graph
+                                                (lambda (bx)
+                                                  (opt 'zero-grad!)
+                                                  (let ((l (if amp
+                                                               (with-autocast dev amp (loss-fn (model 'forward bx)))
+                                                               (loss-fn (model 'forward bx)))))
+                                                    (l 'backward!)
+                                                    (opt 'step!)
+                                                    l))
+                                                'warmup 2)))
+                                     (lambda () (gfn xd)))
                                    (lambda ()
                                      (opt 'zero-grad!)
                                      (let ((l (if amp
                                                   (with-autocast dev amp (loss-fn (model 'forward xd)))
                                                   (loss-fn (model 'forward xd)))))
                                        (l 'backward!)
-                                       (opt 'step!))))))
+                                       (opt 'step!)))))
+                             (ms (%at-bench-median-ms dev warmup iters step-thunk)))
                         (when (not base-ms) (set! base-ms ms))
                         (dict-set! c 'ms ms)
                         (dict-set! c 'max-err err)
@@ -639,6 +727,7 @@ inference wrappers plus the full ranked benchmark leaderboard."
               (amp  (dict-ref c 'amp-dtype #f))
               (tri  (dict-ref c 'triton? #f))
               (fld  (dict-ref c 'fold? #f))
+              (cg?  (dict-ref c 'cuda-graph? #f))
               (ovd  (dict-ref c 'ov-device #f))
               (ov16 (dict-ref c 'ov-fp16? #f)))
           (try
@@ -682,12 +771,22 @@ inference wrappers plus the full ranked benchmark leaderboard."
                           (begin
                             (dict-set! c 'max-err err)
                             (dict-set! c 'status 'rejected-accuracy))
-                          (let ((ms (%at-bench-median-ms dev warmup iters
-                                      (lambda ()
-                                        (no-grad
-                                          (if amp
-                                              (with-autocast dev amp (m0 'forward xd))
-                                              (m0 'forward xd)))))))
+                          (let* ((infer-thunk
+                                   (if cg?
+                                       (let ((gfn (torch-make-cuda-graph
+                                                    (lambda (bx)
+                                                      (no-grad
+                                                        (if amp
+                                                            (with-autocast dev amp (m0 'forward bx))
+                                                            (m0 'forward bx))))
+                                                    'warmup 2)))
+                                         (lambda () (gfn xd)))
+                                       (lambda ()
+                                         (no-grad
+                                           (if amp
+                                               (with-autocast dev amp (m0 'forward xd))
+                                               (m0 'forward xd))))))
+                                 (ms (%at-bench-median-ms dev warmup iters infer-thunk)))
                             (when (not base-ms) (set! base-ms ms))
                             (dict-set! c 'ms ms)
                             (dict-set! c 'max-err err)
@@ -738,6 +837,7 @@ Returns an `AutoTuneResult` supporting:
                           (openvino? . #t)
                           (triton? . #t)
                           (fold? . #t)
+                          (cuda-graph? . #t)
                           (include-fp16? . auto)
                           (verbose? . #t))))
          (mode        (dict-ref cfg 'mode 'both))
@@ -753,13 +853,14 @@ Returns an `AutoTuneResult` supporting:
          (use-ov?     (dict-ref cfg 'openvino? #t))
          (use-tri?    (dict-ref cfg 'triton? #t))
          (use-fold?   (dict-ref cfg 'fold? #t))
+         (use-cg?     (dict-ref cfg 'cuda-graph? #t))
          (use-fp16?   (dict-ref cfg 'include-fp16? 'auto))
          (verbose?    (dict-ref cfg 'verbose? #t))
          (hw          (autotune-hw-info))
          (msig        (%at-model-signature model sample-x))
          (hwfp        (%at-hw-fingerprint hw))
-         (ckey        (hash-string (format "v1|~a|~a|mode=~a|ov=~a|tr=~a|fld=~a|fp16=~a"
-                                           hwfp msig mode use-ov? use-tri? use-fold? use-fp16?)))
+         (ckey        (hash-string (format "v2|~a|~a|mode=~a|ov=~a|tr=~a|fld=~a|cg=~a|fp16=~a"
+                                           hwfp msig mode use-ov? use-tri? use-fold? use-cg? use-fp16?)))
          (cached      (if use-cache? (%at-load-cache cache-dir ckey) #f))
          (orig-dev    (if (has-field? model 'device) (field model 'device) 'cpu))
          (orig-train? (if (has-field? model 'training?) (field model 'training?) #t))
@@ -784,12 +885,12 @@ Returns an `AutoTuneResult` supporting:
           (let* ((xc      (%at-move-input sample-x 'cpu))
                  (ref-out (no-grad (((model 'forward xc) 'detach) 'clone))))
             (when want-train?
-              (let ((tc (%at-build-train-candidates hw use-tri? use-fp16?)))
+              (let ((tc (%at-build-train-candidates hw use-tri? use-fp16? use-cg?)))
                 (set! train-cands (%at-eval-train-candidates model sample-x loss-fn snap tc ref-out warmup iters atol))
                 (when (and (pair? train-cands) (eq? (dict-ref (car train-cands) 'status) 'ok))
                   (set! train-plan (car train-cands)))))
             (when want-infer?
-              (let ((ic (%at-build-infer-candidates model hw use-tri? use-fp16? use-fold? use-ov?)))
+              (let ((ic (%at-build-infer-candidates model hw use-tri? use-fp16? use-fold? use-ov? use-cg?)))
                 (set! infer-cands (%at-eval-infer-candidates model sample-x snap ic ref-out warmup iters atol))
                 (when (and (pair? infer-cands) (eq? (dict-ref (car infer-cands) 'status) 'ok))
                   (set! infer-plan (car infer-cands))))))
