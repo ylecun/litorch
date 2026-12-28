@@ -5,10 +5,12 @@
 (define-class LayerNorm (Module)
   "Layer Normalization over trailing dimensions `normalized-shape` (int or list of ints).
 Usage: (LayerNorm dim ['eps 1e-5] ['device 'cpu])"
-  (fields normalized-shape (eps 1e-5) weight bias)
+  (fields normalized-shape single-dim (eps 1e-5) weight bias)
   (constructor (shape . opts)
-    (let ((cfg (%nn-parse-opts opts '((eps . 1e-5) (device . cpu)))))
-      (setq normalized-shape (if (pair? shape) shape (list shape))
+    (let* ((cfg (%nn-parse-opts opts '((eps . 1e-5) (device . cpu))))
+           (ns  (if (pair? shape) shape (list shape))))
+      (setq normalized-shape ns
+            single-dim (if (null? (cdr ns)) (car ns) #f)
             eps    (dict-ref cfg 'eps 1e-5)
             device (dict-ref cfg 'device 'cpu))
       (self 'reset-parameters!)))
@@ -22,7 +24,15 @@ Usage: (LayerNorm dim ['eps 1e-5] ['device 'cpu])"
     self)
   (method (own-parameters) (list weight bias))
   (method (forward x)
-    (nn-layer-norm x normalized-shape weight bias eps)))
+    (if (and *nn-use-triton* single-dim (<= single-dim 8192) (%nn-gpu-tensor? x) (%nn-ensure-triton!))
+        (%nn-triton-layernorm-fn x weight bias eps)
+        (nn-layer-norm x normalized-shape weight bias eps)))
+  (method (forward-add x residual)
+    "Fused `h = x + residual; out = LayerNorm(h)` returning `(list out h)` in a single GPU pass."
+    (if (and *nn-use-triton* single-dim (<= single-dim 8192) (%nn-gpu-tensor? x) (%nn-ensure-triton!))
+        (%nn-triton-fused-add-layernorm-fn x residual weight bias eps)
+        (let ((h (x 'add residual)))
+          (list (nn-layer-norm h normalized-shape weight bias eps) h)))))
 
 (define-class RMSNorm (Module)
   "Root Mean Square Layer Normalization (used in LLaMA / Gemma / Qwen).

@@ -131,16 +131,26 @@
 
 (define *nn-use-triton* 'auto
   "Controls automatic Triton GPU kernel acceleration in `lib/nnlib` (`'auto` [default], `#t`, or `#f`).
-When enabled and a GPU (`xpu`/`cuda`) tensor enters `RMSNorm` or `SwiGLUMLP`, `nnlib` lazily loads
-`packages/triton` (if `build/liblitorch_triton.so` is present) and runs AOT-compiled fused GPU kernels.")
+When enabled and a GPU (`xpu`/`cuda`/`mps`) tensor enters `RMSNorm`, `LayerNorm`, `SwiGLUMLP`, or `GPT`,
+`nnlib` lazily loads `packages/triton` (if `build/liblitorch_triton.so` is present) and runs AOT-compiled
+fused GPU kernels.")
+
+(define *nn-use-fp8* #f
+  "Controls Hopper/Ada FP8 (`float8_e4m3fn` via `at::_scaled_mm`) acceleration in `nnlib` `Linear` & `GPT`.
+Enable via `(nn-enable-fp8! #t)` or automatically via `(auto-tune-model ...)` on SM89+/SM90+ CUDA GPUs.")
 
 (define %nn-triton-mod #f)
 (define %nn-triton-checked? #f)
 (define %nn-triton-rmsnorm-fn #f)
 (define %nn-triton-fused-add-rmsnorm-fn #f)
+(define %nn-triton-layernorm-fn #f)
+(define %nn-triton-fused-add-layernorm-fn #f)
+(define %nn-triton-tok-pos-embed-fn #f)
 (define %nn-triton-swiglu-fn #f)
 (define %nn-triton-swiglu-packed-fn #f)
 (define %nn-triton-ce-fn #f)
+(define %nn-triton-linear-ce-fn #f)
+(define %nn-triton-fp8-linear-fn #f)
 
 (define (%nn-gpu-tensor? t)
   (and (tensor? t)
@@ -165,11 +175,16 @@ When enabled and a GPU (`xpu`/`cuda`) tensor enters `RMSNorm` or `SwiGLUMLP`, `n
        (if (and m (try ((module-ref m 'triton-available?)) (catch _ #f)))
            (begin
              (set! %nn-triton-mod m)
-             (set! %nn-triton-rmsnorm-fn           (module-ref m 'triton-rmsnorm))
-             (set! %nn-triton-fused-add-rmsnorm-fn (module-ref m 'triton-fused-add-rmsnorm))
-             (set! %nn-triton-swiglu-fn            (module-ref m 'triton-swiglu))
-             (set! %nn-triton-swiglu-packed-fn     (module-ref m 'triton-swiglu-packed))
-             (set! %nn-triton-ce-fn                (module-ref m 'triton-cross-entropy))
+             (set! %nn-triton-rmsnorm-fn             (module-ref m 'triton-rmsnorm))
+             (set! %nn-triton-fused-add-rmsnorm-fn   (module-ref m 'triton-fused-add-rmsnorm))
+             (set! %nn-triton-layernorm-fn           (module-ref m 'triton-layernorm))
+             (set! %nn-triton-fused-add-layernorm-fn (module-ref m 'triton-fused-add-layernorm))
+             (set! %nn-triton-tok-pos-embed-fn       (module-ref m 'triton-tok-pos-embed))
+             (set! %nn-triton-swiglu-fn              (module-ref m 'triton-swiglu))
+             (set! %nn-triton-swiglu-packed-fn       (module-ref m 'triton-swiglu-packed))
+             (set! %nn-triton-ce-fn                  (module-ref m 'triton-cross-entropy))
+             (set! %nn-triton-linear-ce-fn           (module-ref m 'triton-linear-cross-entropy))
+             (set! %nn-triton-fp8-linear-fn          (module-ref m 'triton-fp8-linear))
              m)
            #f)))))
 
@@ -185,6 +200,18 @@ Returns `#t` if Triton GPU acceleration is active, `#f` otherwise."
 (define (nn-triton-active?)
   "Return `#t` if automatic Triton GPU kernel dispatch in `lib/nnlib` is enabled and available."
   (and (not (not *nn-use-triton*)) (not (not (%nn-ensure-triton!)))))
+
+(define (nn-enable-fp8! . rest)
+  "Enable or disable Hopper/Ada FP8 (`float8_e4m3fn`) Tensor-Core `Linear` acceleration in `lib/nnlib`.
+Returns `#t` if FP8 GPU acceleration is active, `#f` otherwise."
+  (let ((flag (if (pair? rest) (car rest) #t)))
+    (if (and flag (try (torch-fp8-available?) (catch _ #f)) (%nn-ensure-triton!))
+        (begin (set! *nn-use-fp8* #t) #t)
+        (begin (set! *nn-use-fp8* #f) #f))))
+
+(define (nn-fp8-active?)
+  "Return `#t` if Hopper/Ada FP8 Tensor-Core acceleration is currently active in `lib/nnlib`."
+  (and *nn-use-fp8* (try (torch-fp8-available?) (catch _ #f)) (not (not (%nn-ensure-triton!)))))
 
 ;; ============================================================================
 ;; Module Base Class
@@ -299,6 +326,39 @@ Default implementation automatically moves discovered non-grad tensor fields."
         (set-field! m 'device dev)
         (m 'move-own-parameters! dev)
         (m 'move-buffers! dev)))
+    self)
+
+  (method (to-dtype! dt)
+    "Cast floating-point parameters and non-BatchNorm floating-point buffers recursively to `dt`
+(`'float32`, `'bfloat16`, `'float16`), preserving weight tying across submodules and keeping
+`BatchNorm1d`/`BatchNorm2d` affine parameters & running statistics in `float32` for stability.
+When paired with `optim-adamw` / `optim-adam`, `bfloat16`/`float16` parameters automatically
+maintain `float32` master weights in C++!"
+    (let ((param-cache (list '()))
+          (buf-cache   (list '())))
+      (%nn-walk-modules self
+        (lambda (m)
+          (unless (memq (class-name (class-of m)) '(BatchNorm1d BatchNorm2d))
+            (for-each
+              (lambda (f)
+                (unless (or (eq? f 'training?) (eq? f 'device))
+                  (%nn-move-tensors-in-field!
+                    m f %nn-param-tensor?
+                    (lambda (t)
+                      (if (and (memq (t 'dtype) '(float32 float64 float16 bfloat16))
+                               (not (eq? (t 'dtype) dt)))
+                          (%nn-leaf-tensor (t 'to dt) (t 'device))
+                          t))
+                    param-cache)
+                  (%nn-move-tensors-in-field!
+                    m f %nn-buffer-tensor?
+                    (lambda (t)
+                      (if (and (memq (t 'dtype) '(float32 float64 float16 bfloat16))
+                               (not (eq? (t 'dtype) dt)))
+                          (t 'to dt)
+                          t))
+                    buf-cache)))
+              (class-fields (class-of m)))))))
     self)
 
   (method (zero-grad!)

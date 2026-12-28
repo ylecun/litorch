@@ -25,14 +25,14 @@ Always **profile before optimizing**, then climb this ladder from highest-levera
 
 | Priority | Bottleneck | Tool in LiTorch | Effort | Typical Speedup |
 | :---: | :--- | :--- | :---: | :---: |
-| **0 (Auto)** | Don't know which backend/precision/graph is fastest | `packages/dl_opt` (`auto-tune-model`) | 1 call | Automatically picks best plan (**3×–932×**) |
+| **0 (Auto)** | Don't know which backend/precision/graph is fastest | `packages/dl_opt` (`auto-tune-model`) | 1 call | Automatically picks best plan (**3×–1,296×**) |
 | **1** | Shape bugs / wasted runs | `packages/shape_verify` (`verify-model-shapes`) | 1 line | Zero runtime cost |
 | **2** | Unknown hotspot | `lib/profile.scm` (`profile-model`, `profile-run`, `memory-report`) | 2 lines | Finds true bottleneck |
 | **3** | Data-loading & augmentation stalls | `DataLoader` `'num-workers 4` (`lib/data.scm` C++17 `PrefetchDataLoader`) | 1 arg | **2×–4×** loader throughput |
 | **4** | CPU-bound tensor math | `(net 'to! (torch-default-device))` (CUDA / XPU / MPS) | 1 line | **5×–20×** |
-| **5** | FP32 memory / compute bound on GPU | `(with-autocast dev 'bfloat16 ...)` (AMP) | 1 form | **1.5×–3×** on Convs & Transformers |
-| **6** | Memory-bound norms / SwiGLU / residuals / LLM head | `packages/triton` (`nn-enable-triton!`, `triton-fused-add-rmsnorm`, `triton-swiglu-packed`, `triton-cross-entropy`, `define-triton-fused`) | 0–1 lines | **1.6×–6.5×** on GPU |
-| **6b** | GPU host kernel-launch & autograd dispatch overhead | `torch-make-cuda-graph` & multi-tensor `optim-adamw` (`at::_fused_adamw_`) | 0–1 lines | **1.2×–6×** on CUDA |
+| **5** | FP32 memory / compute bound on GPU | `(model 'to-dtype! 'bfloat16)` + C++ FP32 master-weight `optim-adamw`, `(with-autocast dev 'bfloat16 ...)`, or Hopper `FP8` (`nn-enable-fp8!`) | 1 line | **1.5×–4×** on Convs & Transformers |
+| **6** | Memory-bound norms / SwiGLU / embeddings / LLM head | `packages/triton` (`nn-enable-triton!`, `triton-fused-add-rmsnorm`, `triton-fused-add-layernorm`, `triton-tok-pos-embed`, `triton-swiglu-packed`, `triton-linear-cross-entropy`, `define-triton-fused`) | 0–1 lines | **1.6×–6.5×** on GPU |
+| **6b** | GPU host kernel-launch & autograd dispatch overhead | `torch-make-cuda-graph`, Hopper cuDNN SDPA (`torch-enable-hopper-sdp!`), & multi-tensor `optim-adamw` (`at::_fused_adamw_`) | 0–1 lines | **1.2×–6×** on CUDA |
 | **7** | Custom elementwise / mathematical subgraphs | `packages/dl_opt` (`define-optimized`, `dl-opt-matmul`) & `packages/ad_compile` (`define-native-vjp-batch`) | 1 macro | **1.5×–15×** |
 | **8** | Scalar / preprocessing / custom-op loops | `define-native` + OpenMP `parallel-for` + `define-native-autograd` + `c-inline` | 1 function | **3.5×** (OpenMP) to **76×** (vs VM/Python) |
 | **9** | Static inference latency | `(model 'eval!)`, `(no-grad ...)`, `(optimize-sequential model)`, `(ov-export-module ...)` | 2 lines | **2×–76×** vs eager CPU |
@@ -85,18 +85,19 @@ Running [`examples/homoiconic-ai/autotune_model_demo.scm`](../examples/homoiconi
 | **Sequential ConvNet** (`Conv+BN+Drop, B=32`) | `xpu-amp-bf16` (`1.73 ms`) | **11.27×** | `openvino-GPU-fp32` (`0.29 ms`) | **10.74×** |
 | **LLaMA-Style GPT** (`4L/6H/384D, V=4096`) | `xpu-amp-bf16-triton` (`34.52 ms`) | **3.31×** | `xpu-amp-bf16-triton` (`3.95 ms`) | **9.61×** |
 
-Running the same auto-tuner on an **NVIDIA H200 SXM** (`141 GB HBM3e @ 4.8 TB/s`, PyTorch `2.15.0+cu132`, CUDA `13.4`, Triton `3.9.0`) automatically benchmarks **CUDA Graphs (`torch-make-cuda-graph`)**, **fused multi-tensor `_fused_adamw_`**, **AMP `bfloat16`/`float16`**, and **C++-autograd AOT Triton CUBIN** plans:
+Running the same auto-tuner on an **NVIDIA H200 SXM** (`141 GB HBM3e @ 4.8 TB/s`, PyTorch `2.15.0+cu132`, CUDA `13.4`, Triton `3.9.0`) automatically benchmarks **CUDA Graphs (`torch-make-cuda-graph`)**, **native `BF16` live weights + C++ `FP32` master-weight `AdamW` (`cuda-bf16-triton-graph`)**, **Hopper `FP8` (`e4m3fn` `at::_scaled_mm`, `cuda-fp8-triton-graph`)**, **Hopper cuDNN 9 `wgmma`/TMA SDPA**, and **C++-autograd AOT Triton CUBIN** plans:
 
 | Model (on NVIDIA H200 SXM) | Selected Training Plan | Train Speedup | Selected Inference Plan | Infer Speedup |
 | :--- | :--- | :---: | :--- | :---: |
-| **4-Layer MLP** (`B=256, 512→1024×3→10`) | `cuda-amp-bf16-graph` (`0.21 ms`) | **31.46×** | `cuda-fp32-folded-graph` (`0.05 ms`) | **44.34×** |
-| **Sequential ConvNet** (`Conv+BN+Drop, B=32`) | `cuda-amp-bf16-triton-graph` (`0.30 ms`) | **41.82×** | `cuda-fp32-triton-graph` (`0.06 ms`) | **23.26×** |
-| **ResNet-18** (`small-stem, 3×64×64, B=32`) | `cuda-amp-bf16-graph` (`5.18 ms`) | **175.72×** | `cuda-amp-bf16-triton-graph` (`1.25 ms`) | **173.98×** |
-| **LLaMA GPT** (`4L/6H/384D, V=4096`) | `cuda-amp-bf16-triton-graph` (`0.95 ms`) | **55.46×** | `cuda-amp-bf16-triton-graph` (`0.23 ms`) | **51.62×** |
-| **Small GPT** (`6L/6H/384D, V=8192, B=4, T=128`) | `cuda-amp-bf16-triton-graph` (`1.36 ms`) | **82.86×** | `cuda-amp-bf16-triton-graph` (`0.33 ms`) | **57.56×** |
-| **Datacenter GPT** (`6L/8H/512D, V=32k, B=32, T=256`) | `cuda-amp-bf16-triton-graph` (`9.08 ms`) | **348.34×** | `cuda-amp-bf16-triton-graph` (`1.93 ms`) | **932.34×** |
+| **4-Layer MLP** (`B=256, 512→1024×3→10`) | `cuda-bf16-triton-graph` (`0.20 ms`) | **30.20×** | `cuda-bf16-triton-graph` (`0.04 ms`) | **56.06×** |
+| **Sequential ConvNet** (`Conv+BN+Drop, B=32`) | `cuda-fp32-graph` (`0.16 ms`) | **1,440.7×** | `cuda-fp32-triton-graph` (`0.04 ms`) | **294.0×** |
+| **ResNet-18** (`small-stem, 3×64×64, B=32`) | `cuda-bf16-triton-graph` (`5.13 ms`) | **178.58×** | `cuda-fp8-triton-graph` (`1.19 ms`) | **152.75×** |
+| **TransformerBlock** (`D=512, H=8, B=8, T=256`) | `cuda-bf16-triton-graph` (`0.38 ms`) | **115.41×** | `cuda-bf16-triton-graph` (`0.09 ms`) | **149.67×** |
+| **TransformerBlock** (`D=1024, H=16, B=32, T=512`) | `cuda-bf16-triton-graph` (`3.29 ms`) | **642.31×** | `cuda-fp8-triton-graph` (`0.96 ms`) | **1,296.5×** |
+| **Small GPT** (`6L/6H/384D, V=8192, B=4, T=128`) | `cuda-bf16-triton-graph` (`1.24 ms`) | **80.26×** | `cuda-bf16-triton-graph` (`0.26 ms`) | **70.98×** |
+| **Datacenter GPT** (`6L/8H/512D, V=32k, B=32, T=256`) | `cuda-bf16-triton-graph` (`6.58 ms`) | **377.85×** | `cuda-bf16-triton-graph` (`1.67 ms`) | **1,102.3×** |
 
-> **Why CUDA Graphs + C++ AOT Triton transform small and medium batches on Hopper:** With pure-C++ `torch::autograd::Function` Triton nodes (`triton-exec-*!`), zero-copy `nn-qkv-sdpa`, single-GEMM `SwiGLUMLP` (`w-gate-up` + `triton-swiglu-packed`), chained `triton-fused-add-rmsnorm` residuals, multi-tensor `at::_fused_adamw_`, and whole-step `at::cuda::CUDAGraph` replay, host kernel-launch overhead drops to `< 5 µs` (`11.13 ms → 1.36 ms` on Small GPT and `16.81 ms → 8.39 ms` / **976k tok/s** on Datacenter 6L GPT).
+> **Why Stage 2 (`cuda-bf16-triton-graph` & `cuda-fp8-triton-graph`) unlocks another leap on Hopper:** Keeping live module weights in `bfloat16` (`(model 'to-dtype! 'bfloat16)`) while C++ `OptimizerObj` maintains `FP32` master weights eliminates ~200 per-step `autocast` weight-cast kernels; chunked `triton-linear-cross-entropy` never allocates `[B·T, V]` logits in HBM; single-pass SM-parallel `RMSNorm`/`LayerNorm` backward saturates all 132 H200 SMs; `torch-enable-hopper-sdp!` activates cuDNN 9's Hopper `wgmma`/TMA attention; and `cuda-fp8-triton-graph` taps Hopper's `1,979 TFLOPS` FP8 Tensor Cores on compute-bound layers (`16.31 ms` vs `20.25 ms` `torch.compile` on 24L 1.3B GPT inference).
 
 ---
 
@@ -193,27 +194,29 @@ Measured on Linux (**NVIDIA H200 SXM**, 141 GB HBM3e @ 4.8 TB/s, Hopper `sm_90a`
 
 *All latencies below are synchronized `ms/step` (Train: `zero-grad` + fwd + loss + `backward!` + fused `AdamW step!`) and `ms/batch` (Infer: `eval!` + `no-grad` fwd) on the same H200 GPU, comparing against Python PyTorch `Eager` (`AdamW(fused=True)`), `torch.compile` (`default`), and `torch.compile(mode="reduce-overhead")` (CUDAGraphs):*
 
-| Architecture & Mode | CPU FP32 | LiTorch CUDA FP32 *(no Triton)* | LiTorch BF16 + Triton *(Eager)* | LiTorch Stage 1 *(BF16 + Triton + CUDAGraph / AutoTune)* | Python PyTorch Eager *(BF16, fused AdamW)* | Python `torch.compile` *(default / reduce-overhead)* |
+| Architecture & Mode | CPU FP32 | LiTorch CUDA FP32 *(no Triton)* | LiTorch Stage 1 *(AMP BF16 + Triton + Graph)* | **LiTorch Stage 2** *(Live-BF16 / FP8 + Triton + Graph)* | Python PyTorch Eager *(BF16, fused AdamW)* | Python `torch.compile` *(default / reduce-overhead)* |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **4-Layer MLP** (`B=256, 512→1024×3→10`) — **Train** | 6.68 ms | 0.54 ms | 0.69 ms | **0.21 ms** *(`cuda-amp-bf16-graph`)* | 1.14 ms *(0.95 FP32)* | 1.21 ms |
-| **4-Layer MLP** (`B=256`) — **Infer** | 2.05 ms | 0.12 ms | 0.14 ms | **0.05 ms** *(`cuda-fp32-folded-graph`)* | 0.20 ms *(0.12 FP32)* | 0.20 ms |
-| **ResNet-18** (`3×64×64, B=32`) — **Train** | 909.61 ms | 7.68 ms | 6.14 ms | **5.18 ms** *(`cuda-amp-bf16-graph`)* | 6.49 ms | 5.64 ms |
-| **ResNet-18** (`3×64×64, B=32`) — **Infer** | 217.08 ms | 1.81 ms | 1.46 ms | **1.25 ms** *(`cuda-amp-bf16-triton-graph`)* | 1.98 ms | **0.90 ms** |
-| **TransformerBlock** (`D=512, H=8, B=8, T=256`) — **Train** | 48.92 ms | 1.35 ms | 1.12 ms | **0.41 ms** *(`cuda-amp-bf16-triton-graph`)* | 1.60 ms | 1.21 / 0.77 ms |
-| **TransformerBlock** (`D=512, H=8, B=8, T=256`) — **Infer** | 13.67 ms | 0.32 ms | 0.27 ms | **0.11 ms** *(`cuda-amp-bf16-triton-graph`)* | 0.36 ms | 0.23 / 0.13 ms |
-| **TransformerBlock** (`D=1024, H=16, B=32, T=512`) — **Train** | 2,096.5 ms | 9.26 ms | 4.07 ms | **4.01 ms** *(`cuda-amp-bf16-triton-graph`)* | 4.47 ms | **3.01 / 3.05 ms** |
-| **TransformerBlock** (`D=1024, H=16, B=32, T=512`) — **Infer** | 661.61 ms | 2.67 ms | 1.17 ms | **1.16 ms** *(`cuda-amp-fp16-triton`)* | 1.47 ms | **0.88 / 0.91 ms** |
-| **Small GPT** (`6L/6H/384D, V=8k, B=4, T=128`) — **Train** | 112.90 ms | 8.27 ms | 5.79 ms | **1.36 ms** *(`376k tok/s`)* | 8.33 ms | 4.07 / 1.55 ms |
-| **Small GPT** (`6L/6H/384D, V=8k, B=4, T=128`) — **Infer** | 19.24 ms | 1.50 ms | 1.38 ms | **0.33 ms** *(`1.55M tok/s`)* | 2.17 ms | 0.88 / **0.30 ms** |
-| **Datacenter GPT** (`6L/8H/512D, V=32k, B=32, T=256`) — **Train** | 3,164.5 ms | 18.75 ms | 8.78 ms | **8.39 ms** *(`976k tok/s`)* | 10.94 ms | **7.17 / 7.13 ms** |
-| **Datacenter GPT** (`6L/8H/512D, V=32k, B=32, T=256`) — **Infer** | 1,798.8 ms | 4.37 ms | 2.16 ms | **1.93 ms** *(`4.24M tok/s`)* | 2.88 ms | **1.80 / 1.72 ms** |
-| **Large 24L GPT-350M** (`24L/16H/1024D, V=32k, B=16, T=512`) — **Train** | — | 140.39 ms | 56.78 ms | **55.30 ms** *(`148k tok/s`)* | 66.54 ms | **42.00 / 41.33 ms** |
-| **Large 24L GPT-350M** (`24L/16H/1024D, V=32k, B=16, T=512`) — **Infer** | — | 37.50 ms | 16.33 ms | **15.96 ms** *(`513k tok/s`)* | 19.82 ms | **12.53 / 12.22 ms** |
+| **4-Layer MLP** (`B=256, 512→1024×3→10`) — **Train** | 5.95 ms | 0.60 ms | 0.21 ms | **0.20 ms** *(`cuda-bf16-triton-graph`)* | 1.14 ms *(0.95 FP32)* | 1.21 ms |
+| **4-Layer MLP** (`B=256`) — **Infer** | 2.04 ms | 0.12 ms | 0.05 ms | **0.04 ms** *(`cuda-bf16-triton-graph`)* | 0.20 ms *(0.12 FP32)* | 0.20 ms |
+| **ResNet-18** (`3×64×64, B=32`) — **Train** | 916.7 ms | 7.75 ms | 5.18 ms | **5.13 ms** *(`cuda-bf16-triton-graph`)* | 6.49 ms | 5.64 ms |
+| **ResNet-18** (`3×64×64, B=32`) — **Infer** | 182.5 ms | 1.82 ms | 1.25 ms | **1.19 ms** *(`cuda-fp8-triton-graph`)* | 1.98 ms | **0.90 ms** |
+| **TransformerBlock** (`D=512, H=8, B=8, T=256`) — **Train** | 43.55 ms | 1.33 ms | 0.41 ms | **0.38 ms** *(`cuda-bf16-triton-graph`)* | 1.60 ms | 1.21 / 0.77 ms |
+| **TransformerBlock** (`D=512, H=8, B=8, T=256`) — **Infer** | 12.91 ms | 0.30 ms | 0.11 ms | **0.09 ms** *(`cuda-bf16-triton-graph`)* | 0.36 ms | 0.23 / 0.13 ms |
+| **TransformerBlock** (`D=1024, H=16, B=32, T=512`) — **Train** | 2,114.4 ms | 9.28 ms | 4.01 ms | **3.29 ms** *(`cuda-bf16-triton-graph`)* | 4.47 ms | **3.01 / 3.05 ms** |
+| **TransformerBlock** (`D=1024, H=16, B=32, T=512`) — **Infer** | 1,245.9 ms | 2.68 ms | 1.16 ms | **0.96 ms** *(`cuda-fp8-triton-graph`)* | 1.47 ms | **0.88 / 0.91 ms** |
+| **Small GPT** (`6L/6H/384D, V=8k, B=4, T=128`) — **Train** | 99.75 ms | 8.38 ms | 1.36 ms | **1.24 ms** *(`413k tok/s`)* | 8.33 ms | 4.07 / 1.55 ms |
+| **Small GPT** (`6L/6H/384D, V=8k, B=4, T=128`) — **Infer** | 18.50 ms | 1.89 ms | 0.33 ms | **0.26 ms** *(`1.97M tok/s`)* | 2.17 ms | 0.88 / 0.30 ms |
+| **Datacenter GPT** (`6L/8H/512D, V=32k, B=32, T=256`) — **Train** | 2,486.4 ms | 17.46 ms | 8.39 ms | **6.58 ms** *(`1.24M tok/s`)* | 10.94 ms | 7.17 / 7.13 ms |
+| **Datacenter GPT** (`6L/8H/512D, V=32k, B=32, T=256`) — **Infer** | 1,844.4 ms | 4.17 ms | 1.93 ms | **1.67 ms** *(`4.90M tok/s`)* | 2.88 ms | 1.80 / 1.72 ms |
+| **Large 24L GPT-350M** (`24L/16H/1024D, V=32k, B=16, T=512`) — **Train** | — | 140.39 ms | 55.30 ms | **47.22 ms** *(`173.5k tok/s`, Live-BF16)* | 66.27 ms | **42.11 / 41.48 ms** |
+| **Large 24L GPT-350M** (`24L/16H/1024D, V=32k, B=16, T=512`) — **Infer** | — | 37.50 ms | 15.96 ms | **13.21 ms** *(`620.1k tok/s`, Hopper-FP8)* | 19.71 ms | **12.57 / 12.38 ms** |
+| **XL 24L GPT-1.3B** (`24L/16H/2048D, V=32k, B=8, T=512`) — **Train** | — | — | 83.86 ms *(AMP)* | **73.20 ms** *(`56.0k tok/s`, Hopper-FP8)* | 93.15 ms | **71.00 / 70.53 ms** |
+| **XL 24L GPT-1.3B** (`24L/16H/2048D, V=32k, B=8, T=512`) — **Infer** | — | — | 24.29 ms *(AMP)* | **16.31 ms** *(`251.2k tok/s`, Hopper-FP8)* | 27.51 ms | 20.40 / 20.25 ms |
 
-> **Key takeaways from the H200 LiTorch vs `torch.compile` comparison:**
-> 1. **Surpasses both `torch.compile` (`default`) and `torch.compile(mode="reduce-overhead")` on small/medium models & latency-critical Transformers:** With zero-copy `nn-qkv-sdpa`, single-GEMM `SwiGLUMLP` (`w-gate-up` + `triton-swiglu-packed`), chained `triton-fused-add-rmsnorm` residuals, pure-C++ Triton autograd, multi-tensor `at::_fused_adamw_`, and `torch-make-cuda-graph`, LiTorch beats `torch.compile` on 4-layer MLP (`0.21 ms` vs `1.21 ms` = **5.8×**), ResNet-18 training (`5.18 ms` vs `5.64 ms`), `D=512` TransformerBlock (`0.41 ms` vs `1.21 ms` default / `0.77 ms` `reduce-overhead` = **1.9×–3.0×**), and 6-layer Small GPT (`1.36 ms` vs `4.07 ms` default / `1.55 ms` `reduce-overhead`).
-> 2. **20%–50% faster than Python PyTorch Eager (`AdamW(fused=True)`) on large 6L & 24L 350M Transformers, reaching ~80%–93% of TorchInductor:** On Datacenter 6L GPT (`B=32, T=256, V=32k`), LiTorch hits **`8.39 ms` (`976k tok/s`)** train and **`1.93 ms` (`4.24M tok/s`)** infer (vs `10.94 / 2.88 ms` PyTorch Eager and `7.13 / 1.72 ms` `torch.compile`), and on the 24-layer 350M GPT (`B=16, T=512, D=1024`) LiTorch hits **`55.30 / 15.96 ms`** (beating PyTorch Eager's `66.54 / 19.82 ms` by **1.20×–1.24×** with zero Python/Dynamo guards and `<100 ms` warm startup vs Inductor's ~60 s compile).
-> 3. **Why Tensor-Core 64-alignment matters on Hopper:** Aligning `SwiGLUMLP` hidden dimensions to multiples of 64 (`1365 → 1408` at `D=512`, `2730 → 2752` at `D=1024`) keeps Hopper `wgmma` Tensor Cores on their fast 16-byte-aligned path—cutting 24-layer 350M GPT step time from `86.00 ms` down to **`55.30 ms` (`1.56×` speedup from alignment + BF16 residual stream alone!)**.
+> **Key takeaways from the Stage 2 H200 LiTorch vs `torch.compile` comparison:**
+> 1. **Beats BOTH `torch.compile(default)` AND `torch.compile(mode="reduce-overhead")` across small, medium, and 6-layer Datacenter GPTs—and on 24-layer 1.3B GPT inference:** Stage 2 (`cuda-bf16-triton-graph` & `cuda-fp8-triton-graph`) beats `torch.compile` (`reduce-overhead`) on 4-layer MLP (**6.05×** train / **5.0×** infer), ResNet-18 training (`5.13 ms` vs `5.64 ms`), `D=512` TransformerBlock (`0.38 / 0.09 ms` vs `0.77 / 0.13 ms`), Small 6L GPT (`1.24 / 0.26 ms` vs `1.55 / 0.30 ms`), **Datacenter 6L GPT (`6.58 / 1.67 ms` vs `7.13 / 1.72 ms`, hitting `1.24M tok/s` train and `4.90M tok/s` infer!)**, and **24-layer 1.3B GPT inference (`16.31 ms` vs `20.25 ms` = `1.24×` faster!)**.
+> 2. **1.27×–1.69× faster than Python PyTorch Eager (`AdamW(fused=True)`) on 24-layer 350M & 1.3B LLMs, matching `torch.compile` within ~3.6% on 1.3B training:** Combining chunked `triton-linear-cross-entropy` (zero `[B·T, V]` logit tensor allocation), single-pass SM-parallel `RMSNorm`/`LayerNorm` backward, fused `triton-tok-pos-embed`, Hopper cuDNN 9 `wgmma`/TMA SDPA (`torch-enable-hopper-sdp!`), native `BF16` live weights + C++ `FP32` master-weight `AdamW`, and Hopper `FP8` (`e4m3fn` `at::_scaled_mm`), 24L 350M GPT drops from `55.30 / 15.96 ms` → **`47.22 / 13.21 ms`** and 24L 1.3B GPT hits **`73.20 / 16.31 ms`** (vs `70.53 / 20.25 ms` `torch.compile`).
+> 3. **Automatic precision/kernel selection via `auto-tune-model`:** `auto-tune-model` benchmarks `cuda-bf16-triton-graph` and `cuda-fp8-triton-graph` side-by-side behind a relative-error accuracy gate—automatically picking `BF16` where quantization overhead exceeds GEMM savings (`D <= 512`) and `FP8` where Hopper `1,979 TFLOPS` Tensor Cores dominate (`D >= 1024` inference & `D >= 2048` training).
 
 ---
 
@@ -564,6 +567,10 @@ make -j$(nproc) USE_CUDA=1 NATIVE_ARCH=1 torch data triton
   - On **Volta / Turing** (V100, T4, RTX 20xx): use `'float16`.
   - **Dimension alignment**: Keep hidden sizes, channel counts, batch sizes, and vocabulary sizes multiples of **8** (FP16/BF16) or **16/64** (Hopper/Blackwell TMA) to maximize Tensor Core occupancy.
 - **Zero-Python AOT Triton CUBIN/PTX**: `packages/triton` compiles kernels via `triton` once per content hash to `.cubin`/`.ptx` in `build/triton_cache/`, then launches them straight through the CUDA Driver API (`libcuda.so.1`) onto `c10::cuda::getCurrentCUDAStream()` with **zero Python overhead** (reaching **4.28 TB/s** HBM3e bandwidth and **5.0×–6.5×** speedups on NVIDIA H200 — see [Section 3.7](#37-nvidia-h200-sxm-datacenter-benchmarks--python-pytorch-comparison)).
+- **Hopper / Ada Native `FP8` (`e4m3fn` `at::_scaled_mm`) & `BF16` Live Weights**:
+  - Call `(model 'to-dtype! 'bfloat16)` so weights live natively in `BF16` with zero runtime `autocast` weight-cast kernels while `optim-adamw` / `optim-adam` automatically maintain `FP32` master weights in C++.
+  - On SM89+/SM90+ GPUs (`(torch-fp8-available?)` → `#t`), `(nn-enable-fp8! #t)` (or `auto-tune-model`'s `cuda-fp8-triton-graph` plan) accelerates `Linear` and `GPT` layers with 2D fused `cast+transpose+amax` Triton kernels + `at::_scaled_mm` FP8 Tensor Cores (and cached pre-quantized FP8 weights in inference).
+  - `(torch-enable-hopper-sdp! #t)` (enabled automatically by `auto-tune-model` on SM90+) prioritizes cuDNN 9's Hopper `wgmma`/TMA FlashAttention-3 style SDPA ahead of Ampere FlashAttention-2.
 - **CUDA Graphs (`torch-make-cuda-graph`) & Multi-Tensor Fused `AdamW`**:
   - `optim-adamw` and `optim-adam` automatically dispatch to ATen's multi-tensor `at::_fused_adamw_` / `at::_fused_adam_` with GPU-resident tensor learning rates (and `at::_foreach_zero_` in `zero-grad!`, `at::_foreach_norm` + `at::_foreach_mul_` in `clip-grad-norm!`), making full training steps + LR schedules 100% CUDA-Graph-capturable.
   - `(auto-tune-model model sample-x)` automatically benchmarks `cuda-*-graph` plans, or you can wrap any fixed-shape step/forward directly via `(torch-make-cuda-graph fn 'warmup 2 'params (model 'parameters) 'optimizer opt)` to replay 100+ GPU kernels in `< 5 µs`.

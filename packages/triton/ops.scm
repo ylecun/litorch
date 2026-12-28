@@ -8,11 +8,17 @@
 ;;
 ;;   (triton-rmsnorm x weight [eps=1e-6])
 ;;   (triton-add-rmsnorm x residual weight [eps=1e-6])
+;;   (triton-fused-add-rmsnorm x residual weight [eps=1e-6])
 ;;   (triton-layernorm x weight bias [eps=1e-5])
+;;   (triton-fused-add-layernorm x residual weight bias [eps=1e-5])
+;;   (triton-tok-pos-embed idx wte-weight wpe-weight)
 ;;   (triton-softmax x)
 ;;   (triton-swiglu gate up)
+;;   (triton-swiglu-packed gu)
 ;;   (triton-geglu gate up)
 ;;   (triton-cross-entropy logits targets)
+;;   (triton-linear-cross-entropy x weight targets [chunk-size=2048])
+;;   (triton-fp8-linear x weight [bias=#f])
 
 ;; ==================== 1. Fused SwiGLU (Separate & Packed 2*Hidden) & GeGLU ====================
 
@@ -112,91 +118,35 @@ backed by pure-C++ autograd with zero split/cat copies. Falls back to PyTorch on
     (tl-store (+ rstd-ptr row) rstd)
     (tl-store (+ out-ptr base offs) (tl-cast y (attr (attr out-ptr dtype) element_ty)) 'mask mask)))
 
-(define-triton (%triton-rmsnorm-bwd-dx-k
-                (x-ptr ptr) (w-ptr ptr) (dy-ptr ptr) (rstd-ptr ptr) (dx-ptr ptr)
-                (n-cols i32)
+(define-triton (%triton-rmsnorm-bwd-fused-k
+                (x-ptr ptr) (w-ptr ptr) (dy-ptr ptr) (rstd-ptr ptr)
+                (dx-ptr ptr) (dw-part-ptr ptr)
+                (n-rows i32) (n-cols i32) (n-groups i32)
                 (BLOCK constexpr 256))
-  (let* ((row  (tl-program-id 0))
-         (offs (tl-arange 0 BLOCK))
-         (mask (< offs n-cols))
-         (base (* row n-cols))
-         (x    (tl-cast (tl-load (+ x-ptr base offs) 'mask mask 'other 0.0) tl-float32))
-         (w    (tl-cast (tl-load (+ w-ptr offs) 'mask mask 'other 0.0) tl-float32))
-         (dy   (tl-cast (tl-load (+ dy-ptr base offs) 'mask mask 'other 0.0) tl-float32))
-         (rstd (tl-load (+ rstd-ptr row)))
-         (m    (* dy w))
-         (c1   (* (tl-sum (* m x) 'axis 0) (/ (* rstd rstd) n-cols)))
-         (dx   (* (- m (* x c1)) rstd)))
-    (tl-store (+ dx-ptr base offs) (tl-cast dx (attr (attr dx-ptr dtype) element_ty)) 'mask mask)))
-
-(define-triton (%triton-rmsnorm-bwd-dw-k
-                (x-ptr ptr) (dy-ptr ptr) (rstd-ptr ptr) (dw-ptr ptr)
-                (n-rows i32) (n-cols i32)
-                (BLOCK_R constexpr 64) (BLOCK_C constexpr 64))
-  (define pid-c (tl-program-id 0))
-  (define col-offs (+ (* pid-c BLOCK_C) (tl-arange 0 BLOCK_C)))
-  (define cmask (< col-offs n-cols))
-  (define acc (tl-zeros (tuple BLOCK_C) 'dtype tl-float32))
-  (for (r0 0 n-rows BLOCK_R)
-    (define row-offs (+ r0 (tl-arange 0 BLOCK_R)))
-    (define rmask (< row-offs n-rows))
-    (define mask2d (& (slice rmask 'all 'newaxis) (slice cmask 'newaxis 'all)))
-    (define ptrs (+ (* (slice row-offs 'all 'newaxis) n-cols) (slice col-offs 'newaxis 'all)))
-    (define x (tl-cast (tl-load (+ x-ptr ptrs) 'mask mask2d 'other 0.0) tl-float32))
-    (define dy (tl-cast (tl-load (+ dy-ptr ptrs) 'mask mask2d 'other 0.0) tl-float32))
-    (define r (slice (tl-cast (tl-load (+ rstd-ptr row-offs) 'mask rmask 'other 0.0) tl-float32) 'all 'newaxis))
-    (set! acc (+ acc (tl-sum (* (* dy x) r) 'axis 0))))
-  (tl-store (+ dw-ptr col-offs) (tl-cast acc (attr (attr dw-ptr dtype) element_ty)) 'mask cmask))
-
-(define %triton-rmsnorm-ag
-  (autograd-function
-    (lambda (ctx x w eps)
-      (let* ((xc    (tensor-contiguous x))
-             (wc    (tensor-contiguous w))
-             (orig  (tensor-shape xc))
-             (dt    (tensor-dtype xc))
-             (dev   (tensor-device xc))
-             (cols  (%triton-last-elem orig))
-             (rows  (quotient (tensor-numel xc) cols))
-             (x2d   (xc 'reshape (list rows cols)))
-             (out2d (tensor-empty (list rows cols) 'dtype dt 'device dev))
-             (rstd  (tensor-empty (list rows) 'dtype 'float32 'device dev))
-             (blk   (triton-next-pow2 cols))
-             (warps (%triton-row-num-warps blk)))
-        (%triton-rmsnorm-fwd-k rows x2d wc out2d rstd cols (* 1.0 eps)
-                               'BLOCK blk 'num-warps warps)
-        (autograd-save! ctx x2d wc rstd)
-        (dict-set! ctx 'orig orig)
-        (dict-set! ctx 'rows rows)
-        (dict-set! ctx 'cols cols)
-        (dict-set! ctx 'blk blk)
-        (dict-set! ctx 'warps warps)
-        (out2d 'reshape orig)))
-    (lambda (ctx grad-out)
-      (let* ((saved (autograd-saved ctx))
-             (x2d   (list-ref saved 0))
-             (wc    (list-ref saved 1))
-             (rstd  (list-ref saved 2))
-             (orig  (dict-ref ctx 'orig))
-             (rows  (dict-ref ctx 'rows))
-             (cols  (dict-ref ctx 'cols))
-             (blk   (dict-ref ctx 'blk))
-             (warps (dict-ref ctx 'warps))
-             (dt    (tensor-dtype x2d))
-             (dev   (tensor-device x2d))
-             (dy2d  ((tensor-contiguous grad-out) 'reshape (list rows cols)))
-             (dx2d  (tensor-empty (list rows cols) 'dtype dt 'device dev))
-             (dw    (tensor-empty (list cols) 'dtype (tensor-dtype wc) 'device dev)))
-        (%triton-rmsnorm-bwd-dx-k rows x2d wc dy2d rstd dx2d cols
-                                  'BLOCK blk 'num-warps warps)
-        (%triton-rmsnorm-bwd-dw-k (triton-cdiv cols 64) x2d dy2d rstd dw rows cols
-                                  'BLOCK_R 64 'BLOCK_C 64 'num-warps 4)
-        (list (dx2d 'reshape orig) dw)))))
+  (define pid (tl-program-id 0))
+  (define offs (tl-arange 0 BLOCK))
+  (define mask (< offs n-cols))
+  (define w (tl-cast (tl-load (+ w-ptr offs) 'mask mask 'other 0.0) tl-float32))
+  (define dw-acc (tl-zeros (tuple BLOCK) 'dtype tl-float32))
+  (for (row pid n-rows n-groups)
+    (define base (* (tl-cast row tl-int64) n-cols))
+    (define x (tl-cast (tl-load (+ x-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define dy (tl-cast (tl-load (+ dy-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define rstd (tl-load (+ rstd-ptr row)))
+    (define xhat (* x rstd))
+    (set! dw-acc (+ dw-acc (* dy xhat)))
+    (define m (* dy w))
+    (define c1 (/ (tl-sum (* m xhat) 'axis 0) n-cols))
+    (define dx (* (- m (* xhat c1)) rstd))
+    (tl-store (+ dx-ptr base offs) (tl-cast dx (attr (attr dx-ptr dtype) element_ty)) 'mask mask))
+  (tl-store (+ dw-part-ptr (* (tl-cast pid tl-int64) n-cols) offs)
+            (tl-cast dw-acc (attr (attr dw-part-ptr dtype) element_ty))
+            'mask mask))
 
 (define (triton-rmsnorm x weight . rest)
   "Fused differentiable RMSNorm over the last dimension: `x * rsqrt(mean(x^2) + eps) * weight`.
-Runs a single AOT-compiled Triton GPU kernel via pure-C++ autograd (forward + exact backward) and
-transparently falls back to eager PyTorch on CPU tensors or `dim > 8192`.
+Runs AOT-compiled Triton GPU kernels via pure-C++ autograd (forward + single-pass SM-parallel
+`dx + dw` backward) and transparently falls back to eager PyTorch on CPU tensors or `dim > 8192`.
 Usage: `(triton-rmsnorm x weight [eps=1e-6])`"
   (let* ((eps  (if (pair? rest) (car rest) 1e-6))
          (sh   (tensor-shape x))
@@ -212,7 +162,7 @@ Usage: `(triton-rmsnorm x weight [eps=1e-6])`"
                (odt  (if (torch-autocast-enabled? dev) (torch-autocast-dtype dev) xdt))
                (wdt  (tensor-dtype weight))
                (blk  (triton-next-pow2 cols))
-               (ckey (format "rmsnorm|~a|~a|~a|~a|~a" dev xdt odt wdt blk))
+               (ckey (format "rmsnorm-v2|~a|~a|~a|~a|~a" dev xdt odt wdt blk))
                (hs   (or (dict-ref *triton-fast-op-cache* ckey #f)
                          (let* ((warps (%triton-row-num-warps blk))
                                 (dx-d  (tensor-empty '(1) 'dtype xdt 'device dev))
@@ -221,14 +171,13 @@ Usage: `(triton-rmsnorm x weight [eps=1e-6])`"
                                 (f32-d (tensor-empty '(1) 'dtype 'float32 'device dev))
                                 (fh    (%triton-rmsnorm-fwd-k 'resolve-handle dx-d dw-d do-d f32-d cols (* 1.0 eps)
                                                               'BLOCK blk 'num-warps warps))
-                                (dxh   (%triton-rmsnorm-bwd-dx-k 'resolve-handle dx-d dw-d do-d f32-d dx-d cols
-                                                                 'BLOCK blk 'num-warps warps))
-                                (dwh   (%triton-rmsnorm-bwd-dw-k 'resolve-handle dx-d do-d f32-d dw-d 1 cols
-                                                                 'BLOCK_R 64 'BLOCK_C 64 'num-warps 4))
-                                (tup   (list fh dxh dwh)))
-                           (dict-set! *triton-fast-op-cache* ckey tup)
-                           tup))))
-          (triton-exec-rmsnorm! x weight (* 1.0 eps) (car hs) (cadr hs) (caddr hs)))
+                                (bh    (%triton-rmsnorm-bwd-fused-k 'resolve-handle
+                                                                    dx-d dw-d do-d f32-d dx-d f32-d 1 cols 1
+                                                                    'BLOCK blk 'num-warps warps))
+                                (pair  (cons fh bh)))
+                           (dict-set! *triton-fast-op-cache* ckey pair)
+                           pair))))
+          (triton-exec-rmsnorm! x weight (* 1.0 eps) (car hs) (cdr hs)))
         ;; Eager fallback
         (let* ((ms  ((x 'pow 2.0) 'mean -1 #t))
                (inv ((ms 'add eps) 'rsqrt)))
@@ -243,7 +192,7 @@ Usage: `(triton-rmsnorm x weight [eps=1e-6])`"
   (let* ((row     (tl-program-id 0))
          (offs    (tl-arange 0 BLOCK))
          (mask    (< offs n-cols))
-         (base    (* row n-cols))
+         (base    (* (tl-cast row tl-int64) n-cols))
          (x       (tl-cast (tl-load (+ x-ptr base offs) 'mask mask 'other 0.0) tl-float32))
          (r       (tl-cast (tl-load (+ res-ptr base offs) 'mask mask 'other 0.0) tl-float32))
          (h       (+ x r))
@@ -255,23 +204,31 @@ Usage: `(triton-rmsnorm x weight [eps=1e-6])`"
     (tl-store (+ rstd-ptr row) rstd)
     (tl-store (+ out-ptr base offs) (tl-cast y (attr (attr out-ptr dtype) element_ty)) 'mask mask)))
 
-(define-triton (%triton-add-rmsnorm-bwd-dx-k
-                (h-ptr ptr) (w-ptr ptr) (dy-ptr ptr) (dhin-ptr ptr) (rstd-ptr ptr) (dhout-ptr ptr)
-                (n-cols i32)
+(define-triton (%triton-add-rmsnorm-bwd-fused-k
+                (h-ptr ptr) (w-ptr ptr) (dy-ptr ptr) (dhin-ptr ptr) (rstd-ptr ptr)
+                (dhout-ptr ptr) (dw-part-ptr ptr)
+                (n-rows i32) (n-cols i32) (n-groups i32)
                 (BLOCK constexpr 256))
-  (let* ((row   (tl-program-id 0))
-         (offs  (tl-arange 0 BLOCK))
-         (mask  (< offs n-cols))
-         (base  (* row n-cols))
-         (h     (tl-cast (tl-load (+ h-ptr base offs) 'mask mask 'other 0.0) tl-float32))
-         (w     (tl-cast (tl-load (+ w-ptr offs) 'mask mask 'other 0.0) tl-float32))
-         (dy    (tl-cast (tl-load (+ dy-ptr base offs) 'mask mask 'other 0.0) tl-float32))
-         (dh-in (tl-cast (tl-load (+ dhin-ptr base offs) 'mask mask 'other 0.0) tl-float32))
-         (rstd  (tl-load (+ rstd-ptr row)))
-         (m     (* dy w))
-         (c1    (* (tl-sum (* m h) 'axis 0) (/ (* rstd rstd) n-cols)))
-         (dh    (+ dh-in (* (- m (* h c1)) rstd))))
-    (tl-store (+ dhout-ptr base offs) (tl-cast dh (attr (attr dhout-ptr dtype) element_ty)) 'mask mask)))
+  (define pid (tl-program-id 0))
+  (define offs (tl-arange 0 BLOCK))
+  (define mask (< offs n-cols))
+  (define w (tl-cast (tl-load (+ w-ptr offs) 'mask mask 'other 0.0) tl-float32))
+  (define dw-acc (tl-zeros (tuple BLOCK) 'dtype tl-float32))
+  (for (row pid n-rows n-groups)
+    (define base (* (tl-cast row tl-int64) n-cols))
+    (define h (tl-cast (tl-load (+ h-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define dy (tl-cast (tl-load (+ dy-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define dh-in (tl-cast (tl-load (+ dhin-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define rstd (tl-load (+ rstd-ptr row)))
+    (define xhat (* h rstd))
+    (set! dw-acc (+ dw-acc (* dy xhat)))
+    (define m (* dy w))
+    (define c1 (/ (tl-sum (* m xhat) 'axis 0) n-cols))
+    (define dh (+ dh-in (* (- m (* xhat c1)) rstd)))
+    (tl-store (+ dhout-ptr base offs) (tl-cast dh (attr (attr dhout-ptr dtype) element_ty)) 'mask mask))
+  (tl-store (+ dw-part-ptr (* (tl-cast pid tl-int64) n-cols) offs)
+            (tl-cast dw-acc (attr (attr dw-part-ptr dtype) element_ty))
+            'mask mask))
 
 (define (%triton-promote-fp-dtype dt1 dt2)
   (cond ((or (eq? dt1 'float64) (eq? dt2 'float64)) 'float64)
@@ -289,7 +246,7 @@ Usage: `(triton-rmsnorm x weight [eps=1e-6])`"
          (odt  (if (torch-autocast-enabled? dev) (torch-autocast-dtype dev) xdt))
          (cols (%triton-last-elem (tensor-shape x)))
          (blk  (triton-next-pow2 cols))
-         (ckey (format "addrms|~a|~a|~a|~a|~a|~a" dev xdt rdt odt wdt blk))
+         (ckey (format "addrms-v2|~a|~a|~a|~a|~a|~a" dev xdt rdt odt wdt blk))
          (hs   (or (dict-ref *triton-fast-op-cache* ckey #f)
                    (let* ((warps (%triton-row-num-warps blk))
                           (x-d   (tensor-empty '(1) 'dtype xdt 'device dev))
@@ -300,17 +257,17 @@ Usage: `(triton-rmsnorm x weight [eps=1e-6])`"
                           (f32-d (tensor-empty '(1) 'dtype 'float32 'device dev))
                           (fh    (%triton-add-rmsnorm-fwd-k 'resolve-handle x-d r-d w-d h-d o-d f32-d cols (* 1.0 eps)
                                                             'BLOCK blk 'num-warps warps))
-                          (dxh   (%triton-rmsnorm-bwd-dx-k 'resolve-handle h-d w-d o-d f32-d h-d cols
-                                                           'BLOCK blk 'num-warps warps))
-                          (adxh  (%triton-add-rmsnorm-bwd-dx-k 'resolve-handle h-d w-d o-d h-d f32-d h-d cols
-                                                               'BLOCK blk 'num-warps warps))
-                          (dwh   (%triton-rmsnorm-bwd-dw-k 'resolve-handle h-d o-d f32-d w-d 1 cols
-                                                           'BLOCK_R 64 'BLOCK_C 64 'num-warps 4))
-                          (tup   (list fh dxh adxh dwh)))
+                          (dxh   (%triton-rmsnorm-bwd-fused-k 'resolve-handle
+                                                              h-d w-d o-d f32-d h-d f32-d 1 cols 1
+                                                              'BLOCK blk 'num-warps warps))
+                          (adxh  (%triton-add-rmsnorm-bwd-fused-k 'resolve-handle
+                                                                  h-d w-d o-d h-d f32-d h-d f32-d 1 cols 1
+                                                                  'BLOCK blk 'num-warps warps))
+                          (tup   (list fh dxh adxh)))
                      (dict-set! *triton-fast-op-cache* ckey tup)
                      tup))))
     (triton-exec-add-rmsnorm! x residual weight (* 1.0 eps)
-                              (list-ref hs 0) (list-ref hs 1) (list-ref hs 2) (list-ref hs 3)
+                              (list-ref hs 0) (list-ref hs 1) (list-ref hs 2)
                               return-pair?)))
 
 (define (triton-add-rmsnorm x residual weight . rest)
@@ -430,7 +387,7 @@ Falls back to PyTorch `nn-softmax` on CPU tensors or `dim > 8192`."
         (%triton-softmax-ag x)
         (nn-softmax x -1))))
 
-;; ==================== 5. Fused LayerNorm (Forward + Exact Backward) ====================
+;; ==================== 5. Fused LayerNorm & Residual-Add + LayerNorm ====================
 
 (define-triton (%triton-layernorm-fwd-k
                 (x-ptr ptr) (w-ptr ptr) (b-ptr ptr) (out-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr)
@@ -438,7 +395,7 @@ Falls back to PyTorch `nn-softmax` on CPU tensors or `dim > 8192`."
   (let* ((row  (tl-program-id 0))
          (offs (tl-arange 0 BLOCK))
          (mask (< offs n-cols))
-         (base (* row n-cols))
+         (base (* (tl-cast row tl-int64) n-cols))
          (x    (tl-cast (tl-load (+ x-ptr base offs) 'mask mask 'other 0.0) tl-float32))
          (mean (/ (tl-sum x 'axis 0) n-cols))
          (xc   (tl-where mask (- x mean) 0.0))
@@ -452,100 +409,91 @@ Falls back to PyTorch `nn-softmax` on CPU tensors or `dim > 8192`."
     (tl-store (+ rstd-ptr row) rstd)
     (tl-store (+ out-ptr base offs) (tl-cast y (attr (attr out-ptr dtype) element_ty)) 'mask mask)))
 
-(define-triton (%triton-layernorm-bwd-dx-k
-                (x-ptr ptr) (w-ptr ptr) (dy-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr) (dx-ptr ptr)
-                (n-cols i32) (BLOCK constexpr 256))
+(define-triton (%triton-layernorm-bwd-fused-k
+                (x-ptr ptr) (w-ptr ptr) (dy-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr)
+                (dx-ptr ptr) (dw-part-ptr ptr) (db-part-ptr ptr)
+                (n-rows i32) (n-cols i32) (n-groups i32)
+                (BLOCK constexpr 256))
+  (define pid (tl-program-id 0))
+  (define offs (tl-arange 0 BLOCK))
+  (define mask (< offs n-cols))
+  (define w (tl-cast (tl-load (+ w-ptr offs) 'mask mask 'other 1.0) tl-float32))
+  (define dw-acc (tl-zeros (tuple BLOCK) 'dtype tl-float32))
+  (define db-acc (tl-zeros (tuple BLOCK) 'dtype tl-float32))
+  (for (row pid n-rows n-groups)
+    (define base (* (tl-cast row tl-int64) n-cols))
+    (define x (tl-cast (tl-load (+ x-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define dy (tl-cast (tl-load (+ dy-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define mean (tl-load (+ mean-ptr row)))
+    (define rstd (tl-load (+ rstd-ptr row)))
+    (define xhat (tl-where mask (* (- x mean) rstd) 0.0))
+    (set! dw-acc (+ dw-acc (* dy xhat)))
+    (set! db-acc (+ db-acc dy))
+    (define m (tl-where mask (* dy w) 0.0))
+    (define c1 (/ (tl-sum (* m xhat) 'axis 0) n-cols))
+    (define c2 (/ (tl-sum m 'axis 0) n-cols))
+    (define dx (* (- (- m (* xhat c1)) c2) rstd))
+    (tl-store (+ dx-ptr base offs) (tl-cast dx (attr (attr dx-ptr dtype) element_ty)) 'mask mask))
+  (define pbase (* (tl-cast pid tl-int64) n-cols))
+  (tl-store (+ dw-part-ptr pbase offs) (tl-cast dw-acc (attr (attr dw-part-ptr dtype) element_ty)) 'mask mask)
+  (tl-store (+ db-part-ptr pbase offs) (tl-cast db-acc (attr (attr db-part-ptr dtype) element_ty)) 'mask mask))
+
+(define-triton (%triton-add-layernorm-fwd-k
+                (x-ptr ptr) (res-ptr ptr) (w-ptr ptr) (b-ptr ptr)
+                (h-ptr ptr) (out-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr)
+                (n-cols i32) (eps fp32) (BLOCK constexpr 256))
   (let* ((row  (tl-program-id 0))
          (offs (tl-arange 0 BLOCK))
          (mask (< offs n-cols))
-         (base (* row n-cols))
+         (base (* (tl-cast row tl-int64) n-cols))
          (x    (tl-cast (tl-load (+ x-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+         (r    (tl-cast (tl-load (+ res-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+         (h    (tl-where mask (+ x r) 0.0))
+         (mean (/ (tl-sum h 'axis 0) n-cols))
+         (hc   (tl-where mask (- h mean) 0.0))
+         (var  (/ (tl-sum (* hc hc) 'axis 0) n-cols))
+         (rstd (tl-rsqrt (+ var eps)))
+         (xhat (* hc rstd))
          (w    (tl-cast (tl-load (+ w-ptr offs) 'mask mask 'other 1.0) tl-float32))
-         (dy   (tl-cast (tl-load (+ dy-ptr base offs) 'mask mask 'other 0.0) tl-float32))
-         (mean (tl-load (+ mean-ptr row)))
-         (rstd (tl-load (+ rstd-ptr row)))
-         (xhat (tl-where mask (* (- x mean) rstd) 0.0))
-         (m    (tl-where mask (* dy w) 0.0))
-         (c1   (/ (tl-sum (* m xhat) 'axis 0) n-cols))
-         (c2   (/ (tl-sum m 'axis 0) n-cols))
-         (dx   (* (- (- m (* xhat c1)) c2) rstd)))
-    (tl-store (+ dx-ptr base offs) (tl-cast dx (attr (attr dx-ptr dtype) element_ty)) 'mask mask)))
+         (b    (tl-cast (tl-load (+ b-ptr offs) 'mask mask 'other 0.0) tl-float32))
+         (y    (+ (* xhat w) b)))
+    (tl-store (+ h-ptr base offs) (tl-cast h (attr (attr h-ptr dtype) element_ty)) 'mask mask)
+    (tl-store (+ mean-ptr row) mean)
+    (tl-store (+ rstd-ptr row) rstd)
+    (tl-store (+ out-ptr base offs) (tl-cast y (attr (attr out-ptr dtype) element_ty)) 'mask mask)))
 
-(define-triton (%triton-layernorm-bwd-dwdb-k
-                (x-ptr ptr) (dy-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr) (dw-ptr ptr) (db-ptr ptr)
-                (n-rows i32) (n-cols i32) (BLOCK_R constexpr 64) (BLOCK_C constexpr 64))
-  (define pid-c (tl-program-id 0))
-  (define col-offs (+ (* pid-c BLOCK_C) (tl-arange 0 BLOCK_C)))
-  (define cmask (< col-offs n-cols))
-  (define acc-w (tl-zeros (tuple BLOCK_C) 'dtype tl-float32))
-  (define acc-b (tl-zeros (tuple BLOCK_C) 'dtype tl-float32))
-  (for (r0 0 n-rows BLOCK_R)
-    (define row-offs (+ r0 (tl-arange 0 BLOCK_R)))
-    (define rmask (< row-offs n-rows))
-    (define mask2d (& (slice rmask 'all 'newaxis) (slice cmask 'newaxis 'all)))
-    (define ptrs (+ (* (slice row-offs 'all 'newaxis) n-cols) (slice col-offs 'newaxis 'all)))
-    (define x (tl-cast (tl-load (+ x-ptr ptrs) 'mask mask2d 'other 0.0) tl-float32))
-    (define dy (tl-cast (tl-load (+ dy-ptr ptrs) 'mask mask2d 'other 0.0) tl-float32))
-    (define mu (slice (tl-cast (tl-load (+ mean-ptr row-offs) 'mask rmask 'other 0.0) tl-float32) 'all 'newaxis))
-    (define r (slice (tl-cast (tl-load (+ rstd-ptr row-offs) 'mask rmask 'other 0.0) tl-float32) 'all 'newaxis))
-    (define xhat (* (- x mu) r))
-    (set! acc-w (+ acc-w (tl-sum (* dy xhat) 'axis 0)))
-    (set! acc-b (+ acc-b (tl-sum dy 'axis 0))))
-  (tl-store (+ dw-ptr col-offs) (tl-cast acc-w (attr (attr dw-ptr dtype) element_ty)) 'mask cmask)
-  (tl-store (+ db-ptr col-offs) (tl-cast acc-b (attr (attr db-ptr dtype) element_ty)) 'mask cmask))
-
-(define %triton-layernorm-ag
-  (autograd-function
-    (lambda (ctx x w b eps)
-      (let* ((xc    (tensor-contiguous x))
-             (wc    (tensor-contiguous w))
-             (bc    (tensor-contiguous b))
-             (orig  (tensor-shape xc))
-             (dt    (tensor-dtype xc))
-             (dev   (tensor-device xc))
-             (cols  (%triton-last-elem orig))
-             (rows  (quotient (tensor-numel xc) cols))
-             (x2d   (xc 'reshape (list rows cols)))
-             (out2d (tensor-empty (list rows cols) 'dtype dt 'device dev))
-             (mean  (tensor-empty (list rows) 'dtype 'float32 'device dev))
-             (rstd  (tensor-empty (list rows) 'dtype 'float32 'device dev))
-             (blk   (triton-next-pow2 cols))
-             (warps (%triton-row-num-warps blk)))
-        (%triton-layernorm-fwd-k rows x2d wc bc out2d mean rstd cols (* 1.0 eps)
-                                 'BLOCK blk 'num-warps warps)
-        (autograd-save! ctx x2d wc mean rstd)
-        (dict-set! ctx 'orig orig)
-        (dict-set! ctx 'rows rows)
-        (dict-set! ctx 'cols cols)
-        (dict-set! ctx 'blk blk)
-        (dict-set! ctx 'warps warps)
-        (dict-set! ctx 'b-dt (tensor-dtype bc))
-        (out2d 'reshape orig)))
-    (lambda (ctx grad-out)
-      (let* ((saved (autograd-saved ctx))
-             (x2d   (list-ref saved 0))
-             (wc    (list-ref saved 1))
-             (mean  (list-ref saved 2))
-             (rstd  (list-ref saved 3))
-             (orig  (dict-ref ctx 'orig))
-             (rows  (dict-ref ctx 'rows))
-             (cols  (dict-ref ctx 'cols))
-             (blk   (dict-ref ctx 'blk))
-             (warps (dict-ref ctx 'warps))
-             (dt    (tensor-dtype x2d))
-             (dev   (tensor-device x2d))
-             (dy2d  ((tensor-contiguous grad-out) 'reshape (list rows cols)))
-             (dx2d  (tensor-empty (list rows cols) 'dtype dt 'device dev))
-             (dw    (tensor-empty (list cols) 'dtype (tensor-dtype wc) 'device dev))
-             (db    (tensor-empty (list cols) 'dtype (dict-ref ctx 'b-dt) 'device dev)))
-        (%triton-layernorm-bwd-dx-k rows x2d wc dy2d mean rstd dx2d cols
-                                    'BLOCK blk 'num-warps warps)
-        (%triton-layernorm-bwd-dwdb-k (triton-cdiv cols 64) x2d dy2d mean rstd dw db rows cols
-                                      'BLOCK_R 64 'BLOCK_C 64 'num-warps 4)
-        (list (dx2d 'reshape orig) dw db)))))
+(define-triton (%triton-add-layernorm-bwd-fused-k
+                (h-ptr ptr) (w-ptr ptr) (dy-ptr ptr) (dhin-ptr ptr) (mean-ptr ptr) (rstd-ptr ptr)
+                (dhout-ptr ptr) (dw-part-ptr ptr) (db-part-ptr ptr)
+                (n-rows i32) (n-cols i32) (n-groups i32)
+                (BLOCK constexpr 256))
+  (define pid (tl-program-id 0))
+  (define offs (tl-arange 0 BLOCK))
+  (define mask (< offs n-cols))
+  (define w (tl-cast (tl-load (+ w-ptr offs) 'mask mask 'other 1.0) tl-float32))
+  (define dw-acc (tl-zeros (tuple BLOCK) 'dtype tl-float32))
+  (define db-acc (tl-zeros (tuple BLOCK) 'dtype tl-float32))
+  (for (row pid n-rows n-groups)
+    (define base (* (tl-cast row tl-int64) n-cols))
+    (define h (tl-cast (tl-load (+ h-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define dy (tl-cast (tl-load (+ dy-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define dh-in (tl-cast (tl-load (+ dhin-ptr base offs) 'mask mask 'other 0.0) tl-float32))
+    (define mean (tl-load (+ mean-ptr row)))
+    (define rstd (tl-load (+ rstd-ptr row)))
+    (define xhat (tl-where mask (* (- h mean) rstd) 0.0))
+    (set! dw-acc (+ dw-acc (* dy xhat)))
+    (set! db-acc (+ db-acc dy))
+    (define m (tl-where mask (* dy w) 0.0))
+    (define c1 (/ (tl-sum (* m xhat) 'axis 0) n-cols))
+    (define c2 (/ (tl-sum m 'axis 0) n-cols))
+    (define dh (+ dh-in (* (- (- m (* xhat c1)) c2) rstd)))
+    (tl-store (+ dhout-ptr base offs) (tl-cast dh (attr (attr dhout-ptr dtype) element_ty)) 'mask mask))
+  (define pbase (* (tl-cast pid tl-int64) n-cols))
+  (tl-store (+ dw-part-ptr pbase offs) (tl-cast dw-acc (attr (attr dw-part-ptr dtype) element_ty)) 'mask mask)
+  (tl-store (+ db-part-ptr pbase offs) (tl-cast db-acc (attr (attr db-part-ptr dtype) element_ty)) 'mask mask))
 
 (define (triton-layernorm x weight bias . rest)
-  "Fused differentiable LayerNorm over the last dimension.
+  "Fused differentiable LayerNorm over the last dimension via pure-C++ autograd + SM-parallel backward.
 Falls back to PyTorch `nn-layer-norm` on CPU tensors or `dim > 8192`.
 Usage: `(triton-layernorm x weight bias [eps=1e-5])`"
   (let* ((eps  (if (pair? rest) (car rest) 1e-5))
@@ -559,8 +507,88 @@ Usage: `(triton-layernorm x weight bias [eps=1e-5])`"
              (eq? (tensor-device x) (tensor-device bias))
              (> cols 0)
              (<= cols 8192))
-        (%triton-layernorm-ag x weight bias eps)
+        (let* ((dev  (tensor-device x))
+               (xdt  (tensor-dtype x))
+               (odt  (if (torch-autocast-enabled? dev) (torch-autocast-dtype dev) xdt))
+               (wdt  (tensor-dtype weight))
+               (bdt  (tensor-dtype bias))
+               (blk  (triton-next-pow2 cols))
+               (ckey (format "layernorm-v2|~a|~a|~a|~a|~a|~a" dev xdt odt wdt bdt blk))
+               (hs   (or (dict-ref *triton-fast-op-cache* ckey #f)
+                         (let* ((warps (%triton-row-num-warps blk))
+                                (x-d   (tensor-empty '(1) 'dtype xdt 'device dev))
+                                (o-d   (tensor-empty '(1) 'dtype odt 'device dev))
+                                (w-d   (tensor-empty '(1) 'dtype wdt 'device dev))
+                                (b-d   (tensor-empty '(1) 'dtype bdt 'device dev))
+                                (f32-d (tensor-empty '(1) 'dtype 'float32 'device dev))
+                                (fh    (%triton-layernorm-fwd-k 'resolve-handle
+                                                                x-d w-d b-d o-d f32-d f32-d cols (* 1.0 eps)
+                                                                'BLOCK blk 'num-warps warps))
+                                (bh    (%triton-layernorm-bwd-fused-k 'resolve-handle
+                                                                      x-d w-d o-d f32-d f32-d x-d f32-d f32-d 1 cols 1
+                                                                      'BLOCK blk 'num-warps warps))
+                                (pair  (cons fh bh)))
+                           (dict-set! *triton-fast-op-cache* ckey pair)
+                           pair))))
+          (triton-exec-layernorm! x weight bias (* 1.0 eps) (car hs) (cdr hs)))
         (nn-layer-norm x (list cols) weight bias eps))))
+
+(define (%triton-run-add-layernorm x residual weight bias eps return-pair?)
+  (let* ((dev  (tensor-device x))
+         (xdt  (tensor-dtype x))
+         (rdt  (tensor-dtype residual))
+         (wdt  (tensor-dtype weight))
+         (bdt  (tensor-dtype bias))
+         (hdt  (%triton-promote-fp-dtype xdt rdt))
+         (odt  (if (torch-autocast-enabled? dev) (torch-autocast-dtype dev) xdt))
+         (cols (%triton-last-elem (tensor-shape x)))
+         (blk  (triton-next-pow2 cols))
+         (ckey (format "addln-v2|~a|~a|~a|~a|~a|~a|~a" dev xdt rdt odt wdt bdt blk))
+         (hs   (or (dict-ref *triton-fast-op-cache* ckey #f)
+                   (let* ((warps (%triton-row-num-warps blk))
+                          (x-d   (tensor-empty '(1) 'dtype xdt 'device dev))
+                          (r-d   (tensor-empty '(1) 'dtype rdt 'device dev))
+                          (w-d   (tensor-empty '(1) 'dtype wdt 'device dev))
+                          (b-d   (tensor-empty '(1) 'dtype bdt 'device dev))
+                          (h-d   (tensor-empty '(1) 'dtype hdt 'device dev))
+                          (o-d   (tensor-empty '(1) 'dtype odt 'device dev))
+                          (f32-d (tensor-empty '(1) 'dtype 'float32 'device dev))
+                          (fh    (%triton-add-layernorm-fwd-k 'resolve-handle
+                                                              x-d r-d w-d b-d h-d o-d f32-d f32-d cols (* 1.0 eps)
+                                                              'BLOCK blk 'num-warps warps))
+                          (dxh   (%triton-layernorm-bwd-fused-k 'resolve-handle
+                                                                h-d w-d o-d f32-d f32-d h-d f32-d f32-d 1 cols 1
+                                                                'BLOCK blk 'num-warps warps))
+                          (adxh  (%triton-add-layernorm-bwd-fused-k 'resolve-handle
+                                                                    h-d w-d o-d h-d f32-d f32-d h-d f32-d f32-d 1 cols 1
+                                                                    'BLOCK blk 'num-warps warps))
+                          (tup   (list fh dxh adxh)))
+                     (dict-set! *triton-fast-op-cache* ckey tup)
+                     tup))))
+    (triton-exec-add-layernorm! x residual weight bias (* 1.0 eps)
+                                (list-ref hs 0) (list-ref hs 1) (list-ref hs 2)
+                                return-pair?)))
+
+(define (triton-fused-add-layernorm x residual weight bias . rest)
+  "Fused Pre-Norm Residual-Add + LayerNorm returning `(list normed sum-out)` where
+`sum-out = x + residual` and `normed = layernorm(sum-out, weight, bias, eps)` in ONE GPU pass."
+  (let* ((eps  (if (pair? rest) (car rest) 1e-5))
+         (sh   (tensor-shape x))
+         (cols (if (pair? sh) (%triton-last-elem sh) 0)))
+    (if (and (triton-available?)
+             (%triton-gpu-tensor? x)
+             (%triton-gpu-tensor? residual)
+             (%triton-gpu-tensor? weight)
+             (%triton-gpu-tensor? bias)
+             (equal? sh (tensor-shape residual))
+             (eq? (tensor-device x) (tensor-device residual))
+             (eq? (tensor-device x) (tensor-device weight))
+             (eq? (tensor-device x) (tensor-device bias))
+             (> cols 0)
+             (<= cols 8192))
+        (%triton-run-add-layernorm x residual weight bias eps #t)
+        (let ((h (x 'add residual)))
+          (list (nn-layer-norm h (list cols) weight bias eps) h)))))
 
 ;; ==================== 6. Fused Tiled Streaming Cross-Entropy ====================
 ;; Handles arbitrary vocabulary sizes V (from 10 to 256,000+) in O(1) SRAM without
@@ -677,3 +705,270 @@ without materializing an `[N, V]` softmax tensor. Falls back to `nn-cross-entrop
                (l2d  ((tensor-contiguous logits) 'reshape (list rows cols)))
                (t1d  ((tensor-contiguous targets) 'reshape (list rows))))
           (nn-cross-entropy l2d t1d)))))
+
+;; ==================== 7. Chunked Fused Linear + Cross-Entropy (Zero [N, V] Logit Allocation) ====================
+
+(define-triton (%triton-ce-fwd-bwd-inplace-k
+                (logits-ptr ptr) (targets-ptr ptr) (loss-ptr ptr)
+                (n-cols i32) (inv-total-rows fp32) (BLOCK constexpr 1024))
+  (define row (tl-program-id 0))
+  (define base (* (tl-cast row tl-int64) n-cols))
+  (define t-idx (tl-cast (tl-load (+ targets-ptr row)) tl-int64))
+  (define t-val (tl-cast (tl-load (+ logits-ptr base t-idx)) tl-float32))
+  (define m-i -inf)
+  (define d-i 0.0)
+  (for (col0 0 n-cols BLOCK)
+    (define offs (+ col0 (tl-arange 0 BLOCK)))
+    (define mask (< offs n-cols))
+    (define x (tl-cast (tl-load (+ logits-ptr base offs) 'mask mask 'other -inf) tl-float32))
+    (define blk-max (tl-max x 'axis 0))
+    (define new-m (tl-maximum m-i blk-max))
+    (set! d-i (+ (tl-where (== d-i 0.0) 0.0 (* d-i (tl-exp (- m-i new-m))))
+                 (tl-sum (tl-exp (- x new-m)) 'axis 0)))
+    (set! m-i new-m))
+  (define lse (+ m-i (tl-log d-i)))
+  (tl-store (+ loss-ptr row) (- lse t-val))
+  (for (col0 0 n-cols BLOCK)
+    (define offs (+ col0 (tl-arange 0 BLOCK)))
+    (define mask (< offs n-cols))
+    (define x (tl-cast (tl-load (+ logits-ptr base offs) 'mask mask 'other -inf) tl-float32))
+    (define p (tl-exp (- x lse)))
+    (define is-t (== (tl-cast offs tl-int64) t-idx))
+    (define g (* (- p (tl-where is-t 1.0 0.0)) inv-total-rows))
+    (tl-store (+ logits-ptr base offs)
+              (tl-cast g (attr (attr logits-ptr dtype) element_ty))
+              'mask mask)))
+
+(define (triton-linear-cross-entropy x weight targets . rest)
+  "Chunked fused `Linear(x, weight) + CrossEntropy(targets)` (Liger / Cut-CE style).
+Tiles `x` along the token dimension (`chunk-size = 2048` by default) and computes online
+log-sum-exp + in-place logit gradients per chunk, NEVER materializing the `[B*T, V]`
+logits or `[B*T, V]` gradient tensors in HBM! Falls back cleanly on CPU."
+  (let* ((chunk-sz (if (pair? rest) (car rest) 2048))
+         (xsh      (tensor-shape x))
+         (wsh      (tensor-shape weight))
+         (D        (if (pair? xsh) (%triton-last-elem xsh) 0))
+         (V        (if (pair? wsh) (car wsh) 0)))
+    (if (and (triton-available?)
+             (%triton-gpu-tensor? x)
+             (%triton-gpu-tensor? weight)
+             (%triton-gpu-tensor? targets)
+             (eq? (tensor-device x) (tensor-device weight))
+             (eq? (tensor-device x) (tensor-device targets))
+             (> D 0) (> V 0))
+        (let* ((dev  (tensor-device x))
+               (xdt  (tensor-dtype x))
+               (wdt  (tensor-dtype weight))
+               (mdt  (if (torch-autocast-enabled? dev)
+                         (torch-autocast-dtype dev)
+                         (%triton-promote-fp-dtype xdt wdt)))
+               (blk  (min 1024 (triton-next-pow2 V)))
+               (ckey (format "lince|~a|~a|~a" dev mdt blk))
+               (hs   (or (dict-ref *triton-fast-op-cache* ckey #f)
+                         (let* ((warps (%triton-row-num-warps blk))
+                                (l-d   (tensor-empty '(1) 'dtype mdt 'device dev))
+                                (t-d   (tensor-zeros '(1) 'dtype 'int64 'device dev))
+                                (f32-d (tensor-empty '(1) 'dtype 'float32 'device dev))
+                                (fh    (%triton-ce-fwd-k 'resolve-handle l-d t-d f32-d f32-d V
+                                                         'BLOCK blk 'num-warps warps))
+                                (fbh   (%triton-ce-fwd-bwd-inplace-k 'resolve-handle l-d t-d f32-d V 1.0
+                                                                     'BLOCK blk 'num-warps warps))
+                                (pair  (cons fh fbh)))
+                           (dict-set! *triton-fast-op-cache* ckey pair)
+                           pair))))
+          (triton-exec-linear-ce! x weight targets chunk-sz (car hs) (cdr hs)))
+        (let* ((logits (nn-linear x weight))
+               (rows   (if (> V 0) (quotient (tensor-numel logits) V) 1)))
+          (nn-cross-entropy ((tensor-contiguous logits) 'reshape (list rows V))
+                            ((tensor-contiguous targets) 'reshape (list rows)))))))
+
+;; ==================== 8. Fused Token + Position Embedding ====================
+
+(define-triton (%triton-tok-pos-embed-fwd-k
+                (idx-ptr ptr) (wte-ptr ptr) (wpe-ptr ptr) (out-ptr ptr)
+                (seq-len i32) (n-cols i32)
+                (BLOCK constexpr 256))
+  (let* ((row      (tl-program-id 0))
+         (offs     (tl-arange 0 BLOCK))
+         (mask     (< offs n-cols))
+         (tok-id   (tl-cast (tl-load (+ idx-ptr row)) tl-int64))
+         (pos-id   (tl-cast (% row seq-len) tl-int64))
+         (wte-base (* tok-id n-cols))
+         (wpe-base (* pos-id n-cols))
+         (out-base (* (tl-cast row tl-int64) n-cols))
+         (te       (tl-cast (tl-load (+ wte-ptr wte-base offs) 'mask mask 'other 0.0) tl-float32))
+         (pe       (tl-cast (tl-load (+ wpe-ptr wpe-base offs) 'mask mask 'other 0.0) tl-float32))
+         (y        (+ te pe)))
+    (tl-store (+ out-ptr out-base offs)
+              (tl-cast y (attr (attr out-ptr dtype) element_ty))
+              'mask mask)))
+
+(define (triton-tok-pos-embed idx wte-weight wpe-weight)
+  "Fused `wte[idx] + wpe[0..T-1]` token + position embedding in a single GPU pass
+(emitting `bfloat16`/`float16` directly when `with-autocast` is active, with dense
+scatter-free `wpe` gradient reduction in backward)."
+  (let* ((ish (tensor-shape idx))
+         (wsh (tensor-shape wte-weight))
+         (D   (if (and (pair? wsh) (pair? (cdr wsh))) (cadr wsh) 0)))
+    (if (and (triton-available?)
+             (= (length ish) 2)
+             (%triton-gpu-tensor? idx)
+             (%triton-gpu-tensor? wte-weight)
+             (%triton-gpu-tensor? wpe-weight)
+             (eq? (tensor-device idx) (tensor-device wte-weight))
+             (eq? (tensor-device idx) (tensor-device wpe-weight))
+             (> D 0)
+             (<= D 8192))
+        (let* ((dev  (tensor-device wte-weight))
+               (tdt  (tensor-dtype wte-weight))
+               (pdt  (tensor-dtype wpe-weight))
+               (bdt  (%triton-promote-fp-dtype tdt pdt))
+               (odt  (if (torch-autocast-enabled? dev) (torch-autocast-dtype dev) bdt))
+               (blk  (triton-next-pow2 D))
+               (ckey (format "tokpos|~a|~a|~a|~a|~a" dev tdt pdt odt blk))
+               (fh   (or (dict-ref *triton-fast-op-cache* ckey #f)
+                         (let* ((warps (%triton-row-num-warps blk))
+                                (i-d   (tensor-zeros '(1) 'dtype 'int64 'device dev))
+                                (t-d   (tensor-empty '(1) 'dtype tdt 'device dev))
+                                (p-d   (tensor-empty '(1) 'dtype pdt 'device dev))
+                                (o-d   (tensor-empty '(1) 'dtype odt 'device dev))
+                                (h     (%triton-tok-pos-embed-fwd-k 'resolve-handle
+                                                                    i-d t-d p-d o-d 1 D
+                                                                    'BLOCK blk 'num-warps warps)))
+                           (dict-set! *triton-fast-op-cache* ckey h)
+                           h))))
+          (triton-exec-tok-pos-embed! idx wte-weight wpe-weight fh))
+        (let* ((T   (cadr ish))
+               (pos (tensor-arange T 'dtype 'int64 'device (tensor-device wpe-weight))))
+          ((nn-embedding idx wte-weight) 'add (nn-embedding pos wpe-weight))))))
+
+;; ==================== 9. Hopper FP8 Tensor-Core Linear (`at::_scaled_mm`) ====================
+
+(define-triton-py %triton-fp8-cast-1d-k
+  ((inp-ptr ptr) (amax-ptr ptr) (out-ptr ptr) (scale-out-ptr ptr) (n-elems i64)
+   (BLOCK constexpr 512))
+  "import triton
+import triton.language as tl
+
+@triton.jit
+def _triton_fp8_cast_1d_k(inp_ptr, amax_ptr, out_ptr, scale_out_ptr, n_elems, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    amax = tl.maximum(tl.load(amax_ptr).to(tl.float32), 1e-12)
+    scale = amax / 448.0
+    if pid == 0:
+        tl.store(scale_out_ptr, scale)
+    offs = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    mask = offs < n_elems
+    x = tl.load(inp_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    q = tl.minimum(tl.maximum(x * (448.0 / amax), -448.0), 448.0).to(tl.float8e4nv)
+    tl.store(out_ptr + offs, q, mask=mask)
+")
+
+(define-triton-py %triton-fp8-cast-transpose-k
+  ((inp-ptr ptr) (inv-scale-ptr ptr) (out-row-ptr ptr) (out-col-ptr ptr) (amax-i32-ptr ptr)
+   (M i32) (N i32)
+   (BLOCK_M constexpr 64) (BLOCK_N constexpr 64))
+  "import triton
+import triton.language as tl
+
+@triton.jit
+def _triton_fp8_cast_transpose_k(inp_ptr, inv_scale_ptr, out_row_ptr, out_col_ptr, amax_i32_ptr,
+                                 M, N, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr):
+    pid_m = tl.program_id(0)
+    pid_n = tl.program_id(1)
+    rm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    mask = (rm[:, None] < M) & (rn[None, :] < N)
+    x = tl.load(inp_ptr + rm[:, None].to(tl.int64) * N + rn[None, :].to(tl.int64),
+                mask=mask, other=0.0).to(tl.float32)
+    tile_amax = tl.max(tl.abs(x))
+    amax_bits = tile_amax.to(tl.int32, bitcast=True)
+    tl.atomic_max(amax_i32_ptr, amax_bits)
+    inv_s = tl.load(inv_scale_ptr)
+    q = tl.minimum(tl.maximum(x * inv_s, -448.0), 448.0).to(tl.float8e4nv)
+    tl.store(out_row_ptr + rm[:, None].to(tl.int64) * N + rn[None, :].to(tl.int64), q, mask=mask)
+    qt = tl.trans(q)
+    tmask = (rn[:, None] < N) & (rm[None, :] < M)
+    tl.store(out_col_ptr + rn[:, None].to(tl.int64) * M + rm[None, :].to(tl.int64), qt, mask=tmask)
+")
+
+(define-triton-py %triton-fp8-update-scales3-k
+  ((xa-ptr ptr) (xs-ptr ptr) (xi-ptr ptr)
+   (wa-ptr ptr) (ws-ptr ptr) (wi-ptr ptr)
+   (da-ptr ptr) (ds-ptr ptr) (di-ptr ptr))
+  "import triton
+import triton.language as tl
+
+@triton.jit
+def _triton_fp8_update_scales3_k(xa_ptr, xs_ptr, xi_ptr,
+                                 wa_ptr, ws_ptr, wi_ptr,
+                                 da_ptr, ds_ptr, di_ptr):
+    xa = tl.maximum(tl.load(xa_ptr).to(tl.float32, bitcast=True), 1e-12)
+    wa = tl.maximum(tl.load(wa_ptr).to(tl.float32, bitcast=True), 1e-12)
+    da = tl.maximum(tl.load(da_ptr).to(tl.float32, bitcast=True), 1e-12)
+    xs = xa / 448.0
+    ws = wa / 448.0
+    ds = da / 448.0
+    tl.store(xs_ptr, xs)
+    tl.store(xi_ptr, 1.0 / xs)
+    tl.store(xa_ptr, 0)
+    tl.store(ws_ptr, ws)
+    tl.store(wi_ptr, 1.0 / ws)
+    tl.store(wa_ptr, 0)
+    tl.store(ds_ptr, ds)
+    tl.store(di_ptr, 1.0 / ds)
+    tl.store(da_ptr, 0)
+")
+
+(define (triton-fp8-linear x weight . rest)
+  "Differentiable Hopper/Ada FP8 (`float8_e4m3fn`) Linear layer backed by `at::_scaled_mm`
+Tensor Cores + fused 2D `cast+transpose+amax` Triton kernels (with delayed scaling in training
+and zero-overhead weight FP8 caching in inference). Automatically falls back to `nn-linear`
+on non-FP8 devices or unaligned small shapes (`M, N, K < 64` or `% 16 != 0`)."
+  (let ((bias (if (pair? rest) (car rest) #f)))
+    (if (and (torch-fp8-available?)
+             (eq? (triton-runtime-backend) 'cuda)
+             (%triton-gpu-tensor? x)
+             (%triton-gpu-tensor? weight)
+             (eq? (tensor-device x) (tensor-device weight)))
+        (let* ((dev  (tensor-device x))
+               (xdt  (tensor-dtype x))
+               (wdt  (tensor-dtype weight))
+               (mdt  (if (eq? xdt 'float16) 'float16 'bfloat16))
+               (ckey (format "fp8lin-v2|~a|~a|~a|~a" dev xdt wdt mdt))
+               (hs   (or (dict-ref *triton-fast-op-cache* ckey #f)
+                         (let* ((x-d   (tensor-empty '(1) 'dtype xdt 'device dev))
+                                (w-d   (tensor-empty '(1) 'dtype wdt 'device dev))
+                                (dy-d  (tensor-empty '(1) 'dtype mdt 'device dev))
+                                (f8-d  (tensor-empty '(1) 'dtype 'float8_e4m3fn 'device dev))
+                                (f32-d (tensor-empty '(1) 'dtype 'float32 'device dev))
+                                (i32-d (tensor-zeros '(1) 'dtype 'int32 'device dev))
+                                (c1x-h (%triton-fp8-cast-1d-k 'resolve-handle
+                                                              x-d f32-d f8-d f32-d 1
+                                                              'BLOCK 512 'num-warps 4))
+                                (c1w-h (%triton-fp8-cast-1d-k 'resolve-handle
+                                                              w-d f32-d f8-d f32-d 1
+                                                              'BLOCK 512 'num-warps 4))
+                                (ctx-h (%triton-fp8-cast-transpose-k 'resolve-handle
+                                                                     x-d f32-d f8-d f8-d i32-d 64 64
+                                                                     'BLOCK_M 64 'BLOCK_N 64 'num-warps 4))
+                                (ctw-h (%triton-fp8-cast-transpose-k 'resolve-handle
+                                                                     w-d f32-d f8-d f8-d i32-d 64 64
+                                                                     'BLOCK_M 64 'BLOCK_N 64 'num-warps 4))
+                                (ctd-h (%triton-fp8-cast-transpose-k 'resolve-handle
+                                                                     dy-d f32-d f8-d f8-d i32-d 64 64
+                                                                     'BLOCK_M 64 'BLOCK_N 64 'num-warps 4))
+                                (upd-h (%triton-fp8-update-scales3-k 'resolve-handle
+                                                                     i32-d f32-d f32-d
+                                                                     i32-d f32-d f32-d
+                                                                     i32-d f32-d f32-d
+                                                                     'num-warps 1))
+                                (tup   (list c1x-h c1w-h ctx-h ctw-h ctd-h upd-h)))
+                           (dict-set! *triton-fast-op-cache* ckey tup)
+                           tup))))
+          (triton-exec-fp8-linear! x weight bias
+                                   (list-ref hs 0) (list-ref hs 1) (list-ref hs 2)
+                                   (list-ref hs 3) (list-ref hs 4) (list-ref hs 5)))
+        (if bias
+            (nn-linear x weight bias)
+            (nn-linear x weight)))))

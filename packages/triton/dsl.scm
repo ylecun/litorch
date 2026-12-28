@@ -40,6 +40,8 @@
   '((tl-float32 . "tl.float32") (tl-fp32 . "tl.float32")
     (tl-float16 . "tl.float16") (tl-fp16 . "tl.float16")
     (tl-bfloat16 . "tl.bfloat16") (tl-bf16 . "tl.bfloat16")
+    (tl-float8e4nv . "tl.float8e4nv") (tl-fp8e4nv . "tl.float8e4nv")
+    (tl-float8e5 . "tl.float8e5") (tl-fp8e5 . "tl.float8e5")
     (tl-float64 . "tl.float64") (tl-fp64 . "tl.float64")
     (tl-int64 . "tl.int64") (tl-i64 . "tl.int64")
     (tl-int32 . "tl.int32") (tl-i32 . "tl.int32")
@@ -161,10 +163,10 @@
          ((or (eq? head 'tl-relu) (eq? head 'relu))
           (string-append "tl.maximum(" (%triton-emit-expr (car args)) ", 0.0)"))
 
-         ;; Type cast shorthand: (tl-cast x tl-float32) -> (x).to(tl.float32)
+         ;; Type cast shorthand: (tl-cast x tl-float32 ['bitcast #t]) -> (x).to(tl.float32, ...)
          ((eq? head 'tl-cast)
           (string-append "(" (%triton-emit-expr (car args)) ").to("
-                         (%triton-emit-expr (cadr args)) ")"))
+                         (%triton-emit-call-args (cdr args)) ")"))
 
          ;; Tensor indexing / slicing: (slice a 'all 'newaxis) -> (a)[:, None]
          ((eq? head 'slice)

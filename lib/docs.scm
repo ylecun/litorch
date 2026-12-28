@@ -572,6 +572,12 @@ and (dict-set! ctx 'key val) / (dict-ref ctx 'key) for any other saved state.")
 (set-doc! 'with-no-grad "(with-no-grad thunk) — Run thunk inside torch::NoGradGuard (see also macro no-grad).")
 (set-doc! 'with-enable-grad "(with-enable-grad thunk) — Run thunk with PyTorch autograd explicitly enabled (see also macro enable-grad).")
 (set-doc! 'with-autocast "(with-autocast device dtype body...) — Run body... inside a PyTorch AMP autocast guard ('cpu|'xpu|'cuda|'mps, 'bfloat16|'float16).")
+(set-doc! 'torch-cuda-capability "(torch-cuda-capability [dev-idx]) — Return '(major minor) CUDA compute capability (e.g. '(9 0) on Hopper H200) or ().")
+(set-doc! 'torch-fp8-available? "(torch-fp8-available?) — Return #t when native FP8 Tensor Cores (CUDA SM >= 8.9 Ada/Hopper/Blackwell) are available.")
+(set-doc! 'torch-sdp-priority "(torch-sdp-priority) — Return active PyTorch SDPA backend priority list ('cudnn, 'flash, 'efficient, 'math).")
+(set-doc! 'torch-sdp-priority! "(torch-sdp-priority! order-list) — Set PyTorch SDPA backend priority order (e.g. '(cudnn flash efficient math)).")
+(set-doc! 'torch-enable-hopper-sdp! "(torch-enable-hopper-sdp! [bool=#t]) — Prioritize cuDNN 9 Hopper wgmma/TMA SDPA ahead of Ampere FlashAttention-2 on SM90+ GPUs.")
+(set-doc! 'torch-scaled-mm "(torch-scaled-mm a b scale-a scale-b [bias] [out-dtype 'bfloat16] [fast-accum? #t]) — Native FP8 Tensor-Core GEMM (`at::_scaled_mm`).")
 (set-doc! 'linalg-solve "(linalg-solve A B) — Solve linear system AX = B.")
 (set-doc! 'linalg-svd "(linalg-svd A [full-matrices?]) — Singular value decomposition returning (U S Vh).")
 (set-doc! 'linalg-eigh "(linalg-eigh A) — Symmetric eigendecomposition returning (eigenvalues eigenvectors).")
@@ -1013,10 +1019,13 @@ Capture a fixed-shape CUDA tensor callable `fn` into a native `at::cuda::CUDAGra
   Compiles Triton kernels AOT to Apple Metal `.metal` (MPS, pure Scheme with zero Python even on cache misses),
   SPIR-V `.spv` (XPU), or CUBIN/PTX (CUDA) once per content hash into `build/triton_cache/`, then launches directly
   on PyTorch's active MPS/SYCL/CUDA stream with zero Python overhead at runtime.
-  Effortless APIs: triton-map, triton-fuse, define-triton-fused (with scalar & 1D broadcast autograd),
-  triton-rmsnorm, triton-add-rmsnorm, triton-fused-add-rmsnorm, triton-layernorm, triton-softmax,
-  triton-swiglu, triton-swiglu-packed, triton-geglu, triton-cross-entropy, triton-autotune.
-  Auto-integrated in `lib/nnlib` (RMSNorm, TransformerBlock/GPT residual stream, SwiGLUMLP, GPT.loss via `nn-enable-triton!`) and `packages/dl_opt` (`'backend 'triton`).
+  Effortless APIs: triton-map, triton-fuse, define-triton-fused (pure-C++ autograd with scalar & 1D broadcast),
+  triton-rmsnorm, triton-add-rmsnorm, triton-fused-add-rmsnorm, triton-layernorm, triton-fused-add-layernorm,
+  triton-tok-pos-embed, triton-softmax, triton-swiglu, triton-swiglu-packed, triton-geglu,
+  triton-cross-entropy, triton-linear-cross-entropy, triton-fp8-linear, triton-autotune.
+  Auto-integrated in `lib/nnlib` (RMSNorm, LayerNorm, TransformerBlock/GPT residual stream, SwiGLUMLP,
+  GPT embeddings + chunked Linear Cross-Entropy, and Hopper FP8 Linear via `nn-enable-triton!` / `nn-enable-fp8!`)
+  and `packages/dl_opt` (`'backend 'triton`, `auto-tune-model`).
   Low-level DSL & tools: define-triton, define-triton-py, define-triton-autograd, triton-cdiv,
   triton-next-pow2, triton-available?, triton-backend, triton-sync!, triton-source, triton-fused-source,
   triton-clear-cache!, triton-stats.

@@ -896,39 +896,51 @@ Methods:
     (setq pos-ids (pos-ids 'to dev))
     self)
 
+  (method (forward-features idx)
+    "Compute final normalized hidden states [B, T, n-embd] prior to the LM head."
+    (let* ((T     (idx 'size 1))
+           (x-in  (if (and *nn-use-triton* (%nn-gpu-tensor? idx) (<= n-embd 8192) (%nn-ensure-triton!))
+                      (%nn-triton-tok-pos-embed-fn idx (field wte 'weight) (field wpe 'weight))
+                      (let ((tok-emb (wte idx))
+                            (pos-emb (wpe (pos-ids 'narrow 0 0 T))))
+                        (tok-emb 'add pos-emb))))
+           (x-raw (drop x-in))
+           (x0    (let ((d (x-raw 'device)))
+                    (if (and (torch-autocast-enabled? d)
+                             (not (eq? (x-raw 'dtype) (torch-autocast-dtype d))))
+                        (x-raw 'to (torch-autocast-dtype d))
+                        x-raw)))
+           (mods  (field blocks 'modules)))
+      (if (pair? mods)
+          ;; Thread (delta, residual) across all blocks so every residual add is
+          ;; fused into the next RMSNorm / LayerNorm (`forward-add`)!
+          (let loop ((bs mods) (delta #f) (res x0))
+            (if (null? bs)
+                (car (ln-f 'forward-add delta res))
+                (let ((st ((car bs) 'forward-stream delta res)))
+                  (loop (cdr bs) (car st) (cadr st)))))
+          (ln-f x0))))
+
   (method (forward idx)
     "Compute next-token logits [B, T, vocab-size] for token ID tensor `idx` [B, T]."
-    (let* ((T       (idx 'size 1))
-           (tok-emb (wte idx))
-           (pos-emb (wpe (pos-ids 'narrow 0 0 T)))
-           (x-raw   (drop (tok-emb 'add pos-emb)))
-           (x0      (let ((d (x-raw 'device)))
-                      (if (and rmsnorm? (torch-autocast-enabled? d))
-                          (x-raw 'to (torch-autocast-dtype d))
-                          x-raw)))
-           (mods    (field blocks 'modules))
-           (xf      (if (and rmsnorm? (pair? mods))
-                        ;; Thread (delta, residual) across all blocks so every residual add is
-                        ;; fused into the next RMSNorm (`triton-fused-add-rmsnorm`)!
-                        (let loop ((bs mods) (delta #f) (res x0))
-                          (if (null? bs)
-                              (car (ln-f 'forward-add delta res))
-                              (let ((st ((car bs) 'forward-stream delta res)))
-                                (loop (cdr bs) (car st) (cadr st)))))
-                        (ln-f (fold-left (lambda (h blk) (blk h)) x0 mods)))))
-      ;; Weight-tied LM head sharing `wte` weights
-      (nn-linear xf (field wte 'weight))))
+    (let ((xf (self 'forward-features idx))
+          (w  (field wte 'weight)))
+      (if (and *nn-use-fp8* (%nn-gpu-tensor? xf) (%nn-ensure-triton!))
+          (%nn-triton-fp8-linear-fn xf w #f)
+          (nn-linear xf w))))
 
   (method (loss idx targets)
-    "Compute mean cross-entropy language modeling loss over [B, T] token targets."
-    (let ((logits (self 'forward idx)))
-      (if (and *nn-use-triton* (%nn-gpu-tensor? logits) (%nn-ensure-triton!))
-          (%nn-triton-ce-fn logits targets)
-          (let* ((B (logits 'size 0))
-                 (T (logits 'size 1))
-                 (V (logits 'size 2)))
-            (nn-cross-entropy (logits 'reshape (list (* B T) V))
-                              (targets 'reshape (list (* B T))))))))
+    "Compute mean cross-entropy language modeling loss over [B, T] token targets.
+On GPU with Triton enabled, dispatches to chunked `triton-linear-cross-entropy` so the
+full `[B*T, vocab-size]` logits tensor is never materialized in HBM!"
+    (if (and *nn-use-triton* (%nn-gpu-tensor? idx) (%nn-ensure-triton!))
+        (%nn-triton-linear-ce-fn (self 'forward-features idx) (field wte 'weight) targets)
+        (let* ((logits (self 'forward idx))
+               (B (logits 'size 0))
+               (T (logits 'size 1))
+               (V (logits 'size 2)))
+          (nn-cross-entropy (logits 'reshape (list (* B T) V))
+                            (targets 'reshape (list (* B T)))))))
 
   (method (generate prompt-ids max-new-tokens . rest)
     "Autoregressively sample `max-new-tokens` IDs from `prompt-ids` with optional `[temperature=0.8] [top-k=20]`."

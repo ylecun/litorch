@@ -31,9 +31,11 @@ Usage:
   (method (own-parameters)
     (if use-bias (list weight bias) (list weight)))
   (method (forward x)
-    (if use-bias
-        (nn-linear x weight bias)
-        (nn-linear x weight))))
+    (if (and *nn-use-fp8* (%nn-gpu-tensor? x) (%nn-ensure-triton!))
+        (%nn-triton-fp8-linear-fn x weight (if use-bias bias #f))
+        (if use-bias
+            (nn-linear x weight bias)
+            (nn-linear x weight)))))
 
 (define-class Conv1d (Module)
   "1D Convolutional layer over [B, C_in, L] inputs.

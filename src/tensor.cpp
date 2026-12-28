@@ -5,13 +5,16 @@
 
 #include <ATen/ATen.h>
 #include <ATen/Context.h>
+#include <ATen/SDPBackend.h>
 #include <ATen/autocast_mode.h>
 #include <ATen/ops/_foreach_add.h>
+#include <ATen/ops/_foreach_copy.h>
 #include <ATen/ops/_foreach_mul.h>
 #include <ATen/ops/_foreach_norm.h>
 #include <ATen/ops/_foreach_zero.h>
 #include <ATen/ops/_fused_adam.h>
 #include <ATen/ops/_fused_adamw.h>
+#include <ATen/ops/_scaled_mm.h>
 #include <torch/fft.h>
 #include <torch/nn/functional.h>
 #include <torch/optim/adam.h>
@@ -19,6 +22,7 @@
 #include <torch/optim/sgd.h>
 #include <torch/serialize.h>
 #if defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+#include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDAGraph.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
@@ -56,6 +60,8 @@ torch::ScalarType parse_dtype(const Val& v) {
     if (s == "float64" || s == "double" || s == "f64") return torch::kFloat64;
     if (s == "float16" || s == "half" || s == "f16") return torch::kFloat16;
     if (s == "bfloat16" || s == "bf16") return torch::kBFloat16;
+    if (s == "float8_e4m3fn" || s == "fp8_e4m3" || s == "e4m3") return torch::kFloat8_e4m3fn;
+    if (s == "float8_e5m2" || s == "fp8_e5m2" || s == "e5m2") return torch::kFloat8_e5m2;
     if (s == "int8" || s == "i8") return torch::kInt8;
     if (s == "uint8" || s == "u8" || s == "byte") return torch::kUInt8;
     if (s == "int16" || s == "i16" || s == "short") return torch::kInt16;
@@ -73,6 +79,8 @@ std::string dtype_to_name(torch::ScalarType dt) {
         case torch::kFloat64: return "float64";
         case torch::kFloat16: return "float16";
         case torch::kBFloat16: return "bfloat16";
+        case torch::kFloat8_e4m3fn: return "float8_e4m3fn";
+        case torch::kFloat8_e5m2: return "float8_e5m2";
         case torch::kInt8: return "int8";
         case torch::kUInt8: return "uint8";
         case torch::kInt16: return "int16";
@@ -628,9 +636,26 @@ static void optim_zero_grad_impl(OptimizerObj* opt) {
     }
 }
 
+static void optim_sync_master_impl(OptimizerObj* opt) {
+    torch::NoGradGuard ng;
+    const auto& pvals = opt->param_vals();
+    auto& states = opt->fused_states();
+    for (size_t i = 0; i < states.size() && i < pvals.size(); ++i) {
+        if (states[i].master_param.defined() && pvals[i].is_tensor()) {
+            states[i].master_param.copy_(pvals[i].as_tensor()->tensor());
+        }
+    }
+}
+
 static void optim_reset_state_impl(OptimizerObj* opt) {
     torch::NoGradGuard ng;
-    for (auto& st : opt->fused_states()) {
+    const auto& pvals = opt->param_vals();
+    auto& states = opt->fused_states();
+    for (size_t i = 0; i < states.size(); ++i) {
+        auto& st = states[i];
+        if (st.master_param.defined() && i < pvals.size() && pvals[i].is_tensor()) {
+            st.master_param.copy_(pvals[i].as_tensor()->tensor());
+        }
         if (st.exp_avg.defined()) st.exp_avg.zero_();
         if (st.exp_avg_sq.defined()) st.exp_avg_sq.zero_();
         if (st.step.defined()) st.step.zero_();
@@ -640,11 +665,63 @@ static void optim_reset_state_impl(OptimizerObj* opt) {
     }
 }
 
+static void optim_step_master_fallback(OptimizerObj* opt, bool is_adamw) {
+    torch::NoGradGuard ng;
+    const auto& pvals = opt->param_vals();
+    auto& states = opt->fused_states();
+    if (states.size() < pvals.size()) states.resize(pvals.size());
+    const double lr = opt->lr();
+    const double b1 = opt->beta1();
+    const double b2 = opt->beta2();
+    const double eps = opt->eps();
+    const double wd = opt->weight_decay();
+
+    for (size_t i = 0; i < pvals.size(); ++i) {
+        if (!pvals[i].is_tensor()) continue;
+        torch::Tensor& p = pvals[i].as_tensor()->tensor_mut();
+        const torch::Tensor& g = p.grad();
+        if (!g.defined()) continue;
+        const bool use_master = (p.scalar_type() == torch::kBFloat16 || p.scalar_type() == torch::kFloat16);
+        auto& st = states[i];
+        torch::Tensor work_p = use_master ? st.master_param : p;
+        if (!st.step.defined() || st.exp_avg.device() != p.device() ||
+            (use_master && (!st.master_param.defined() || st.master_param.device() != p.device()))) {
+            if (use_master) {
+                st.master_param = p.detach().to(torch::kFloat32);
+                work_p = st.master_param;
+            }
+            st.exp_avg = torch::zeros_like(work_p, torch::MemoryFormat::Preserve);
+            st.exp_avg_sq = torch::zeros_like(work_p, torch::MemoryFormat::Preserve);
+            st.step = torch::zeros({}, p.options().dtype(torch::kFloat32));
+        }
+        st.step.add_(1.0f);
+        int64_t t_step = std::max<int64_t>(1, static_cast<int64_t>(st.step.item<float>()));
+        torch::Tensor gf = use_master ? g.to(torch::kFloat32) : g;
+        if (wd != 0.0) {
+            if (is_adamw) {
+                work_p.mul_(1.0 - lr * wd);
+            } else {
+                gf = gf.add(work_p, wd);
+            }
+        }
+        st.exp_avg.mul_(b1).add_(gf, 1.0 - b1);
+        st.exp_avg_sq.mul_(b2).addcmul_(gf, gf, 1.0 - b2);
+        double bc1 = 1.0 - std::pow(b1, static_cast<double>(t_step));
+        double bc2 = 1.0 - std::pow(b2, static_cast<double>(t_step));
+        double step_size = lr / bc1;
+        torch::Tensor denom = st.exp_avg_sq.sqrt().div_(std::sqrt(bc2)).add_(eps);
+        work_p.addcdiv_(st.exp_avg, denom, -step_size);
+        if (use_master) {
+            p.copy_(work_p);
+        }
+    }
+}
+
 static void optim_step_impl(OptimizerObj* opt) {
     const std::string& kind = opt->opt_kind();
     const bool is_adamw = (kind == "AdamW");
     const bool is_adam = (kind == "Adam");
-    if ((!is_adamw && !is_adam) || opt->fused_disabled()) {
+    if (!is_adamw && !is_adam) {
         opt->opt()->step();
         return;
     }
@@ -652,15 +729,37 @@ static void optim_step_impl(OptimizerObj* opt) {
     const auto& pvals = opt->param_vals();
     if (pvals.empty()) return;
 
+    bool any_low_prec = false;
+    for (const auto& pv : pvals) {
+        if (!pv.is_tensor()) continue;
+        auto st = pv.as_tensor()->tensor().scalar_type();
+        if (st == torch::kBFloat16 || st == torch::kFloat16) {
+            any_low_prec = true;
+            break;
+        }
+    }
+
+    if (opt->fused_disabled()) {
+        if (any_low_prec) {
+            optim_step_master_fallback(opt, is_adamw);
+        } else {
+            opt->opt()->step();
+        }
+        return;
+    }
+
     torch::NoGradGuard ng;
     struct GroupKey {
         torch::Device dev;
-        at::ScalarType dtype;
+        at::ScalarType live_dtype;
+        bool use_master;
     };
     struct FusedGroup {
         GroupKey key;
-        std::vector<torch::Tensor> params;
-        std::vector<torch::Tensor> grads;
+        std::vector<torch::Tensor> live_params;
+        std::vector<torch::Tensor> master_params;
+        std::vector<torch::Tensor> raw_grads;
+        std::vector<torch::Tensor> fp32_grads;
         std::vector<torch::Tensor> exp_avgs;
         std::vector<torch::Tensor> exp_avg_sqs;
         std::vector<torch::Tensor> max_exp_avg_sqs;
@@ -673,10 +772,17 @@ static void optim_step_impl(OptimizerObj* opt) {
         const auto& p = pv.as_tensor()->tensor();
         const auto& g = p.grad();
         if (!g.defined()) continue;
-        if (!p.is_floating_point() || p.is_complex() || g.is_sparse() ||
-            g.scalar_type() != p.scalar_type() || g.device() != p.device()) {
+        if (!p.is_floating_point() || p.is_complex() || g.is_sparse() || g.device() != p.device()) {
             opt->disable_fused();
-            opt->opt()->step();
+            if (any_low_prec) optim_step_master_fallback(opt, is_adamw);
+            else opt->opt()->step();
+            return;
+        }
+        const bool is_lp = (p.scalar_type() == torch::kBFloat16 || p.scalar_type() == torch::kFloat16);
+        if (!is_lp && g.scalar_type() != p.scalar_type()) {
+            opt->disable_fused();
+            if (any_low_prec) optim_step_master_fallback(opt, is_adamw);
+            else opt->opt()->step();
             return;
         }
     }
@@ -692,32 +798,57 @@ static void optim_step_impl(OptimizerObj* opt) {
         const torch::Tensor& g = p.grad();
         if (!g.defined()) continue;
 
+        const bool use_master = (p.scalar_type() == torch::kBFloat16 || p.scalar_type() == torch::kFloat16);
         auto& st = states[i];
-        if (!st.step.defined() || st.exp_avg.device() != p.device() || st.exp_avg.scalar_type() != p.scalar_type()) {
-            st.exp_avg = torch::zeros_like(p, torch::MemoryFormat::Preserve);
-            st.exp_avg_sq = torch::zeros_like(p, torch::MemoryFormat::Preserve);
-            st.step = torch::zeros({}, p.options().dtype(torch::kFloat32));
+        if (use_master) {
+            if (!st.step.defined() || !st.master_param.defined() ||
+                st.master_param.device() != p.device() || st.master_param.sizes() != p.sizes()) {
+                st.master_param = p.detach().to(torch::kFloat32);
+                st.grad_fp32 = torch::empty_like(st.master_param, torch::MemoryFormat::Preserve);
+                st.exp_avg = torch::zeros_like(st.master_param, torch::MemoryFormat::Preserve);
+                st.exp_avg_sq = torch::zeros_like(st.master_param, torch::MemoryFormat::Preserve);
+                st.step = torch::zeros({}, p.options().dtype(torch::kFloat32));
+            }
+        } else {
+            if (!st.step.defined() || st.exp_avg.device() != p.device() || st.exp_avg.scalar_type() != p.scalar_type()) {
+                st.master_param = torch::Tensor();
+                st.grad_fp32 = torch::Tensor();
+                st.exp_avg = torch::zeros_like(p, torch::MemoryFormat::Preserve);
+                st.exp_avg_sq = torch::zeros_like(p, torch::MemoryFormat::Preserve);
+                st.step = torch::zeros({}, p.options().dtype(torch::kFloat32));
+            }
         }
 
+        at::ScalarType g_key_dt = use_master ? g.scalar_type() : p.scalar_type();
         size_t gidx = groups.size();
         for (size_t j = 0; j < groups.size(); ++j) {
-            if (groups[j].key.dev == p.device() && groups[j].key.dtype == p.scalar_type()) {
+            if (groups[j].key.dev == p.device() &&
+                groups[j].key.live_dtype == g_key_dt &&
+                groups[j].key.use_master == use_master) {
                 gidx = j;
                 break;
             }
         }
         if (gidx == groups.size()) {
-            FusedGroup fg{GroupKey{p.device(), p.scalar_type()}, {}, {}, {}, {}, {}, {}};
-            fg.params.reserve(pvals.size());
-            fg.grads.reserve(pvals.size());
+            FusedGroup fg{GroupKey{p.device(), g_key_dt, use_master}, {}, {}, {}, {}, {}, {}, {}, {}};
+            fg.live_params.reserve(pvals.size());
+            if (use_master) {
+                fg.master_params.reserve(pvals.size());
+                fg.fp32_grads.reserve(pvals.size());
+            }
+            fg.raw_grads.reserve(pvals.size());
             fg.exp_avgs.reserve(pvals.size());
             fg.exp_avg_sqs.reserve(pvals.size());
             fg.steps.reserve(pvals.size());
             groups.push_back(std::move(fg));
         }
         auto& fg = groups[gidx];
-        fg.params.push_back(p);
-        fg.grads.push_back(g);
+        fg.live_params.push_back(p);
+        fg.raw_grads.push_back(g);
+        if (use_master) {
+            fg.master_params.push_back(st.master_param);
+            fg.fp32_grads.push_back(st.grad_fp32);
+        }
         fg.exp_avgs.push_back(st.exp_avg);
         fg.exp_avg_sqs.push_back(st.exp_avg_sq);
         fg.steps.push_back(st.step);
@@ -727,32 +858,45 @@ static void optim_step_impl(OptimizerObj* opt) {
 
     auto run_groups = [&]() {
         for (auto& fg : groups) {
+            at::TensorList opt_params = fg.key.use_master ? at::TensorList(fg.master_params) : at::TensorList(fg.live_params);
+            at::TensorList opt_grads = fg.raw_grads;
+            if (fg.key.use_master) {
+                if (fg.key.live_dtype == torch::kFloat32) {
+                    opt_grads = fg.raw_grads;
+                } else {
+                    at::_foreach_copy_(fg.fp32_grads, fg.raw_grads);
+                    opt_grads = fg.fp32_grads;
+                }
+            }
             at::_foreach_add_(fg.steps, 1.0);
             if (fg.key.dev.is_cuda()) {
                 const torch::Tensor& lr_t = opt->cuda_lr_tensor(fg.key.dev);
                 if (is_adamw) {
-                    at::_fused_adamw_(fg.params, fg.grads, fg.exp_avgs, fg.exp_avg_sqs,
+                    at::_fused_adamw_(opt_params, opt_grads, fg.exp_avgs, fg.exp_avg_sqs,
                                       fg.max_exp_avg_sqs, fg.steps, lr_t,
                                       opt->beta1(), opt->beta2(), opt->weight_decay(), opt->eps(),
                                       /*amsgrad=*/false, /*maximize=*/false);
                 } else {
-                    at::_fused_adam_(fg.params, fg.grads, fg.exp_avgs, fg.exp_avg_sqs,
+                    at::_fused_adam_(opt_params, opt_grads, fg.exp_avgs, fg.exp_avg_sqs,
                                      fg.max_exp_avg_sqs, fg.steps, lr_t,
                                      opt->beta1(), opt->beta2(), opt->weight_decay(), opt->eps(),
                                      /*amsgrad=*/false, /*maximize=*/false);
                 }
             } else {
                 if (is_adamw) {
-                    at::_fused_adamw_(fg.params, fg.grads, fg.exp_avgs, fg.exp_avg_sqs,
+                    at::_fused_adamw_(opt_params, opt_grads, fg.exp_avgs, fg.exp_avg_sqs,
                                       fg.max_exp_avg_sqs, fg.steps, opt->lr(),
                                       opt->beta1(), opt->beta2(), opt->weight_decay(), opt->eps(),
                                       /*amsgrad=*/false, /*maximize=*/false);
                 } else {
-                    at::_fused_adam_(fg.params, fg.grads, fg.exp_avgs, fg.exp_avg_sqs,
+                    at::_fused_adam_(opt_params, opt_grads, fg.exp_avgs, fg.exp_avg_sqs,
                                      fg.max_exp_avg_sqs, fg.steps, opt->lr(),
                                      opt->beta1(), opt->beta2(), opt->weight_decay(), opt->eps(),
                                      /*amsgrad=*/false, /*maximize=*/false);
                 }
+            }
+            if (fg.key.use_master) {
+                at::_foreach_copy_(fg.live_params, fg.master_params);
             }
         }
     };
@@ -762,10 +906,14 @@ static void optim_step_impl(OptimizerObj* opt) {
             run_groups();
             opt->mark_fused_verified();
         } catch (...) {
-            // Backend lacks _fused_adam(w)_ kernel (e.g. XPU): cleanly fall back to LibTorch C++ optimizer
+            // Backend lacks _fused_adam(w)_ kernel (e.g. XPU/MPS): cleanly fall back with FP32 master weights
             opt->disable_fused();
             states.clear();
-            opt->opt()->step();
+            if (any_low_prec) {
+                optim_step_master_fallback(opt, is_adamw);
+            } else {
+                opt->opt()->step();
+            }
         }
     } else {
         run_groups();
@@ -787,6 +935,10 @@ static Val optimizer_dispatch_impl(OptimizerObj* opt, const std::vector<Val>& ar
     }
     if (method == "reset-state!") {
         optim_reset_state_impl(opt);
+        return Val::make_void();
+    }
+    if (method == "sync-master!") {
+        optim_sync_master_impl(opt);
         return Val::make_void();
     }
     if (method == "params") {
@@ -2674,6 +2826,131 @@ static void register_tensor_impl(EnvObj* env) {
     def("torch-cuda-device-count", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (!args.empty()) throw LispError("torch-cuda-device-count: expects 0 args");
         return Val::make_int(static_cast<int64_t>(torch::cuda::device_count()));
+    });
+    def("torch-cuda-capability", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() > 1) throw LispError("torch-cuda-capability: expects 0 or 1 integer device index");
+#if defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+        if (!torch::cuda::is_available()) return Val::nil();
+        c10::DeviceIndex idx = args.empty() ? c10::cuda::current_device()
+                                            : static_cast<c10::DeviceIndex>(args[0].as_int());
+        cudaDeviceProp* prop = at::cuda::getDeviceProperties(idx);
+        if (!prop) return Val::nil();
+        return vec_to_list({Val::make_int(prop->major), Val::make_int(prop->minor)});
+#else
+        return Val::nil();
+#endif
+    });
+    def("torch-fp8-available?", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-fp8-available?: expects 0 args");
+#if defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+        if (!torch::cuda::is_available()) return Val::make_bool(false);
+        cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
+        if (!prop) return Val::make_bool(false);
+        int sm = prop->major * 10 + prop->minor;
+        return Val::make_bool(sm >= 89);
+#else
+        return Val::make_bool(false);
+#endif
+    });
+    def("torch-sdp-priority", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (!args.empty()) throw LispError("torch-sdp-priority: expects 0 args");
+        auto ord = at::globalContext().sDPPriorityOrder();
+        std::vector<Val> out;
+        out.reserve(ord.size());
+        for (auto b : ord) {
+            switch (b) {
+                case at::SDPBackend::cudnn_attention:     out.push_back(make_symbol("cudnn")); break;
+                case at::SDPBackend::flash_attention:     out.push_back(make_symbol("flash")); break;
+                case at::SDPBackend::efficient_attention: out.push_back(make_symbol("efficient")); break;
+                case at::SDPBackend::math:                out.push_back(make_symbol("math")); break;
+                case at::SDPBackend::overrideable:        out.push_back(make_symbol("overrideable")); break;
+                default:                                  out.push_back(make_symbol("unknown")); break;
+            }
+        }
+        return vec_to_list(out);
+    });
+    def("torch-sdp-priority!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 1) throw LispError("torch-sdp-priority!: expects 1 list of backend symbols");
+        auto items = list_to_vec(args[0], "torch-sdp-priority!");
+        std::vector<int64_t> ord;
+        ord.reserve(static_cast<size_t>(at::num_sdp_backends));
+        auto add_unique = [&](int64_t v) {
+            for (int64_t x : ord) {
+                if (x == v) return;
+            }
+            ord.push_back(v);
+        };
+        for (const auto& it : items) {
+            std::string s = sym_or_str(it, "torch-sdp-priority!");
+            if (s == "cudnn") add_unique(static_cast<int64_t>(at::SDPBackend::cudnn_attention));
+            else if (s == "flash") add_unique(static_cast<int64_t>(at::SDPBackend::flash_attention));
+            else if (s == "efficient") add_unique(static_cast<int64_t>(at::SDPBackend::efficient_attention));
+            else if (s == "math") add_unique(static_cast<int64_t>(at::SDPBackend::math));
+            else if (s == "overrideable") add_unique(static_cast<int64_t>(at::SDPBackend::overrideable));
+            else throw LispError("torch-sdp-priority!: unknown SDP backend '" + s + "'");
+        }
+        add_unique(static_cast<int64_t>(at::SDPBackend::cudnn_attention));
+        add_unique(static_cast<int64_t>(at::SDPBackend::flash_attention));
+        add_unique(static_cast<int64_t>(at::SDPBackend::efficient_attention));
+        add_unique(static_cast<int64_t>(at::SDPBackend::math));
+        if (static_cast<int>(ord.size()) < static_cast<int>(at::num_sdp_backends)) {
+            add_unique(static_cast<int64_t>(at::SDPBackend::overrideable));
+        }
+        at::globalContext().setSDPPriorityOrder(ord);
+        return Val::make_void();
+    });
+    def("torch-enable-hopper-sdp!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() > 1) throw LispError("torch-enable-hopper-sdp!: expects 0 or 1 boolean");
+        bool en = args.empty() ? true : args[0].is_truthy();
+#if defined(LITORCH_WITH_CUDA) && LITORCH_WITH_CUDA
+        if (!torch::cuda::is_available()) return Val::make_bool(false);
+        cudaDeviceProp* prop = at::cuda::getCurrentDeviceProperties();
+        if (!prop || prop->major < 9) return Val::make_bool(false);
+        at::globalContext().setSDPUseCuDNN(en);
+        std::vector<int64_t> ord;
+        if (en) {
+            ord = {
+                static_cast<int64_t>(at::SDPBackend::cudnn_attention),
+                static_cast<int64_t>(at::SDPBackend::flash_attention),
+                static_cast<int64_t>(at::SDPBackend::efficient_attention),
+                static_cast<int64_t>(at::SDPBackend::math),
+                static_cast<int64_t>(at::SDPBackend::overrideable),
+            };
+        } else {
+            ord = {
+                static_cast<int64_t>(at::SDPBackend::flash_attention),
+                static_cast<int64_t>(at::SDPBackend::efficient_attention),
+                static_cast<int64_t>(at::SDPBackend::math),
+                static_cast<int64_t>(at::SDPBackend::cudnn_attention),
+                static_cast<int64_t>(at::SDPBackend::overrideable),
+            };
+        }
+        ord.resize(static_cast<size_t>(at::num_sdp_backends));
+        at::globalContext().setSDPPriorityOrder(ord);
+        return Val::make_bool(en);
+#else
+        (void)en;
+        return Val::make_bool(false);
+#endif
+    });
+    def("torch-scaled-mm", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() < 4 || args.size() > 7) {
+            throw LispError("torch-scaled-mm: expects (a b scale-a scale-b [bias] [out-dtype] [fast-accum?])");
+        }
+        const auto& a = expect_tensor("torch-scaled-mm", args[0]);
+        const auto& b = expect_tensor("torch-scaled-mm", args[1]);
+        const auto& sa = expect_tensor("torch-scaled-mm", args[2]);
+        const auto& sb = expect_tensor("torch-scaled-mm", args[3]);
+        std::optional<torch::Tensor> bias = std::nullopt;
+        if (args.size() >= 5 && args[4].is_tensor()) {
+            bias = args[4].as_tensor()->tensor();
+        }
+        std::optional<at::ScalarType> out_dt = torch::kBFloat16;
+        if (args.size() >= 6 && !args[5].is_nil() && !(args[5].is_bool() && !args[5].as_bool())) {
+            out_dt = parse_dtype(args[5]);
+        }
+        bool fast_accum = (args.size() >= 7) ? args[6].is_truthy() : true;
+        return make_tensor(at::_scaled_mm(a, b, sa, sb, bias, std::nullopt, out_dt, fast_accum));
     });
     def("torch-cuda-synchronize!", [](const std::vector<Val>& args, EnvObj*) -> Val {
         if (!args.empty()) throw LispError("torch-cuda-synchronize!: expects 0 args");

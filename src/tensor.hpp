@@ -33,6 +33,8 @@ inline Val make_tensor(torch::Tensor t) {
 class OptimizerObj : public HeapObject {
 public:
     struct FusedState {
+        torch::Tensor master_param;
+        torch::Tensor grad_fp32;
         torch::Tensor exp_avg;
         torch::Tensor exp_avg_sq;
         torch::Tensor step;

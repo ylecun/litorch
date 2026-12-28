@@ -138,17 +138,17 @@ Usage: (TransformerBlock embed-dim num-heads ['n-layer 1] ['dropout 0.0] ['norm 
   (method (submodules)
     (list ln1 attn ln2 mlp))
   (method (forward x)
-    (if rmsnorm?
-        (let* ((d  (x 'device))
-               (x0 (if (torch-autocast-enabled? d) (x 'to (torch-autocast-dtype d)) x))
-               (a  (attn (ln1 x0)))
-               (p2 (ln2 'forward-add a x0)))
-          ((cadr p2) 'add (mlp (car p2))))
-        (let ((x1 (x 'add (attn (ln1 x)))))
-          (x1 'add (mlp (ln2 x1))))))
+    (let* ((d  (x 'device))
+           (x0 (if (and (torch-autocast-enabled? d)
+                        (not (eq? (x 'dtype) (torch-autocast-dtype d))))
+                   (x 'to (torch-autocast-dtype d))
+                   x))
+           (a  (attn (ln1 x0)))
+           (p2 (ln2 'forward-add a x0)))
+      ((cadr p2) 'add (mlp (car p2)))))
   (method (forward-stream prev-delta prev-res)
-    "Chained residual-stream step for multi-layer RMSNorm stacks: fuses `prev-res + prev-delta` into `ln1`,
-and `res1 + attn` into `ln2`, returning `(list mlp-delta res2)` for the next block or final `ln-f`."
+    "Chained residual-stream step for multi-layer Transformer stacks: fuses `prev-res + prev-delta`
+into `ln1` (`RMSNorm` or `LayerNorm`), and `res1 + attn` into `ln2`, returning `(list mlp-delta res2)`."
     (let* ((p1 (if prev-delta
                    (ln1 'forward-add prev-delta prev-res)
                    (list (ln1 prev-res) prev-res)))
@@ -176,6 +176,12 @@ Usage: (TransformerEncoderBlock embed-dim num-heads ['n-layer 1] ['dropout 0.0] 
     (list ln1 attn ln2 mlp))
   (method (forward x . rest)
     (let* ((mask (if (pair? rest) (car rest) #f))
-           (h    (ln1 x))
-           (x1   (x 'add (attn h h h mask #f))))
-      (x1 'add (mlp (ln2 x1))))))
+           (d    (x 'device))
+           (x0   (if (and (torch-autocast-enabled? d)
+                          (not (eq? (x 'dtype) (torch-autocast-dtype d))))
+                     (x 'to (torch-autocast-dtype d))
+                     x))
+           (h    (ln1 x0))
+           (a    (attn h h h mask #f))
+           (p2   (ln2 'forward-add a x0)))
+      ((cadr p2) 'add (mlp (car p2))))))
