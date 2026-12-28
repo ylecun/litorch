@@ -163,7 +163,4 @@ Implements Agent–Environment factorization for world models (cf. Goswami, Kris
 
 # Ego/Exo Factorized World Model training, held-out rollout, zero-shot ego shift & pushing benchmark
 ./litorch examples/deep-learning/ego_exo_world_model_demo.scm
-
-# 4-stage 4x4x4 spatiotemporal Video Hierarchical JEPA (256x256 @ 16 Hz, 32s–64s clips, separate stage training)
-./litorch examples/deep-learning/video_hjepa_4x4x4_demo.scm --smoke-test
 ```
