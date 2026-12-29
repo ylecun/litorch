@@ -1,6 +1,6 @@
 # LiTorch Performance & Optimization Guide
 
-This guide is the end-to-end engineering playbook for getting maximum training and inference speed out of **LiTorch**—combining **PyTorch (`libtorch`)**, **Automatic Mixed Precision (`with-autocast`)**, **Zero-Python AOT Triton GPU Kernels (`packages/triton`)**, the **Homoiconic DL Compiler (`packages/dl_opt`, `shape_verify`, `ad_compile`)**, **Native C++17 + OpenMP (`define-native` / `parallel-for`)**, **Zero-GIL C++17 Data Loading (`lib/data.scm`)**, **OpenVINO (`lib/openvino.scm`)**, and **Multi-Node RPC (`lib/remote.scm`)**.
+This guide is the end-to-end engineering playbook for getting maximum training and inference speed out of **LiTorch**—combining **PyTorch (`libtorch`)**, **Automatic Mixed Precision (`with-autocast`)**, **Zero-Python AOT Triton GPU Kernels (`packages/triton`)**, **Zero-Python OpenXLA / StableHLO / Shardy SPMD via PJRT (`packages/xla`)**, the **Homoiconic DL Compiler (`packages/dl_opt`, `shape_verify`, `ad_compile`)**, **Native C++17 + OpenMP (`define-native` / `parallel-for`)**, **Zero-GIL C++17 Data Loading (`lib/data.scm`)**, **OpenVINO (`lib/openvino.scm`)**, and **Multi-Node RPC (`lib/remote.scm`)**.
 
 ---
 
@@ -33,7 +33,7 @@ Always **profile before optimizing**, then climb this ladder from highest-levera
 | **5** | FP32 memory / compute bound on GPU | `(model 'to-dtype! 'bfloat16)` + C++ FP32 master-weight `optim-adamw`, `(with-autocast dev 'bfloat16 ...)`, or Hopper `FP8` (`nn-enable-fp8!`) | 1 line | **1.5×–4×** on Convs & Transformers |
 | **6** | Memory-bound norms / SwiGLU / embeddings / LLM head | `packages/triton` (`nn-enable-triton!`, `triton-fused-add-rmsnorm`, `triton-fused-add-layernorm`, `triton-tok-pos-embed`, `triton-swiglu-packed`, `triton-linear-cross-entropy`, `define-triton-fused`) | 0–1 lines | **1.6×–6.5×** on GPU |
 | **6b** | GPU host kernel-launch & autograd dispatch overhead | `torch-make-cuda-graph`, Hopper cuDNN SDPA (`torch-enable-hopper-sdp!`), & multi-tensor `optim-adamw` (`at::_fused_adamw_`) | 0–1 lines | **1.2×–6×** on CUDA |
-| **6c** | Whole-graph cross-layer fusion & multi-GPU / TPU SPMD | `packages/xla` (`xla-jit`, `xla-value-and-grad`, `xla-device-put`, Shardy `xla-mesh`) | 1 wrapper | **2×–6.9×** fwd+bwd & **3.4×** on 4×H200 NVLink |
+| **6c** | Whole-graph cross-layer fusion & multi-GPU / TPU SPMD | `packages/xla` (`xla-compile-module`, `xla-jit`, `xla-value-and-grad`, `xla-device-put`, Shardy `xla-mesh`) | 1 wrapper | **2×–6.9×** fwd+bwd & **3.4×** on 4×H200 NVLink |
 | **7** | Custom elementwise / mathematical subgraphs | `packages/dl_opt` (`define-optimized`, `dl-opt-matmul`) & `packages/ad_compile` (`define-native-vjp-batch`) | 1 macro | **1.5×–15×** |
 | **8** | Scalar / preprocessing / custom-op loops | `define-native` + OpenMP `parallel-for` + `define-native-autograd` + `c-inline` | 1 function | **3.5×** (OpenMP) to **76×** (vs VM/Python) |
 | **9** | Static inference latency | `(model 'eval!)`, `(no-grad ...)`, `(optimize-sequential model)`, `(ov-export-module ...)` | 2 lines | **2×–76×** vs eager CPU |
@@ -43,7 +43,7 @@ Always **profile before optimizing**, then climb this ladder from highest-levera
 
 ## 2. Automatic Hardware Model Auto-Tuning (`auto-tune-model`)
 
-Because the fastest configuration depends on **both your model architecture and your exact machine** (for example, MLP training can be fastest in XPU FP32 while ConvNet training wins in XPU AMP `bfloat16`, GPT wins in XPU AMP `bfloat16` + Triton, and ConvNet/MLP inference wins in OpenVINO GPU), `packages/dl_opt` ships a built-in **hardware-aware model auto-tuner**:
+Because the fastest configuration depends on **both your model architecture and your exact machine** (for example, small MLPs/Transformers can win in **OpenXLA / PJRT** whole-graph compilation, ConvNet training wins in GPU AMP `bfloat16`, large GPTs win in GPU `bfloat16`/`FP8` + AOT Triton + CUDA Graphs, and ConvNet inference wins in OpenVINO GPU), `packages/dl_opt` ships a built-in **hardware-aware model auto-tuner**:
 
 ```scheme
 (import "nnlib")
@@ -53,6 +53,7 @@ Because the fastest configuration depends on **both your model architecture and 
 (define tuned
   (auto-tune-model model sample-x
                    'mode    'both           ; 'train | 'infer | 'both
+                   'xla?    'auto           ; 'auto | #t | #f (benchmarks OpenXLA/PJRT via xla-compile-module)
                    'loss-fn (lambda (out) (nn-cross-entropy out (sample-y 'to (out 'device))))
                    'cache?  #t))            ; caches winning plan in build/autotune_cache/
 
@@ -61,10 +62,16 @@ Because the fastest configuration depends on **both your model architecture and 
 (define infer-mod (tuned 'infer-model))     ; AutoTunedInfer (no-grad + folded / Triton / OpenVINO / XLA)
 
 ;; 3. Train using the winning training configuration:
+;;    Works seamlessly with any PyTorch optimizer — even when an OpenXLA plan wins
+;;    (routes through XlaModule's autograd bridge automatically)!
 (define opt (train-mod 'make-optimizer 'type 'adamw 'lr 1e-3))
 (train-mod 'step! opt x y (lambda (out tgt) (nn-cross-entropy out tgt)) 'grad-clip 1.0)
 
-;; 4. Refresh the inference runner (e.g. folded Conv+BN or OpenVINO) with trained weights & run:
+;;    Or, when `(eq? (train-mod 'backend) 'xla)`, run 100% fused on-device XLA SGD steps:
+;;    (train-mod 'xla-step! x y 1e-3)
+;;    (train-mod 'push-weights!)            ; copy PJRT buffers back into PyTorch parameters
+
+;; 4. Refresh the inference runner (folded Conv+BN, OpenVINO, or OpenXLA) with trained weights & run:
 (infer-mod 'sync-weights! (train-mod 'model))
 (define logits (infer-mod x))
 ```
@@ -75,6 +82,21 @@ Because the fastest configuration depends on **both your model architecture and 
 3. **Numerical Accuracy Gate**: Compares every candidate's deterministic `eval!` output against the FP32 CPU reference—rejecting any candidate producing `NaN`/`Inf` or exceeding `'atol` (default `0.15` for reduced precision, strict `1e-2` for FP32).
 4. **Synchronized Median Timing**: Warms up every candidate (triggering AOT Triton / OpenXLA / OpenVINO compilation once), calls the proper GPU synchronize primitive, and ranks candidates by median latency. Pass `'xla? #f` to skip OpenXLA candidates (defaults to `'auto`).
 5. **Persistent Disk Caching (`build/autotune_cache/`)**: Keys the winning plan by `(hardware-fingerprint, model-structure, input-shape, mode)` so subsequent launches instantiate the winning wrappers immediately without re-benchmarking (`(autotune-clear-cache!)` clears the cache).
+
+### OpenXLA / PJRT Candidate Plans in `auto-tune-model`
+
+Whenever `build/liblitorch_pjrt.so` and a PJRT plugin (`scripts/setup_pjrt.sh --cpu` / `--cuda` / `--tpu`) are installed and `'xla?` is `'auto` (default) or `#t`, `auto-tune-model` automatically adds whole-graph OpenXLA candidates via [`xla-compile-module`](xla.md#33-step-2b--transform-the-exact-same-net-to-use-openxla--pjrt-xla-compile-module):
+
+| Candidate Plan | Platforms | What It Benchmarks & Wraps |
+| :--- | :--- | :--- |
+| `xla-<backend>-fp32` | `cpu`, `cuda`, `tpu`, `rocm`, `mps` | Whole-graph FP32 StableHLO/XLA executable with weights resident in `PJRT_Buffer` memory |
+| `xla-<backend>-bf16` | `cuda`, `tpu`, `rocm` | Whole-graph native `BF16` StableHLO/XLA executable on Tensor Cores / TPU MXUs |
+
+- **Automatic graceful fallback**: Models containing layers not yet lowered to StableHLO (such as `Conv2d` without a custom `(method (xla-forward x lookup-tensor) ...)`) are cleanly marked `unsupported` while all other backends compete normally.
+- **Drop-in `AutoTunedTrain` & `AutoTunedInfer` behavior**:
+  - **`AutoTunedInfer`** (`(eq? (im 'backend) 'xla)`): Keeps weights permanently on the PJRT device. Accepts either standard PyTorch `Tensor`s (`(im x)`) **or** persistent PJRT buffer handles (`(im (xla-device-put x))`) for zero-copy on-device execution; `(im 'sync-weights! mod)` refreshes PJRT weight buffers after training.
+  - **`AutoTunedTrain`** (`(eq? (tm 'backend) 'xla)`): Supports both standard PyTorch optimizers (`(tm 'step! opt x y loss-fn)` via `(xla-mod 'autograd)`) **and** 100% fused on-device forward+backward+SGD via `(tm 'xla-step! x y lr [xla-loss])` (or passing a numeric `lr` to `step!`), plus `(tm 'push-weights!)` / `(tm 'xla-module)`.
+- **Example verified result (`./litorch tests/test_autotune.scm`)**: On a 4-layer `Linear -> GELU -> RMSNorm -> Linear` MLP (`B=16, D=32→64→8`) on Intel Core Ultra 7 268V + Arc 140V, `auto-tune-model` automatically picked **`xla-cpu-fp32`** over both PyTorch CPU and Arc XPU for **both training (`0.55 ms`, 70.7× vs CPU)** and **inference (`0.03 ms`, 282.4× vs CPU)** with `0.0` max error.
 
 ### Verified Auto-Tune Results (`./litorch examples/homoiconic-ai/autotune_model_demo.scm`)
 
@@ -495,6 +517,28 @@ On Intel hardware, **OpenVINO** performs aggressive whole-graph static compilati
 
 *(Note: Intel NPU requires static input shapes—pass the exact batch/spatial shape like `'(1 3 224 224)`.)*
 
+### Step 5b: Whole-Graph OpenXLA / PJRT Compilation (`xla-compile-module`)
+
+For Transformer, MLP, `SwiGLUMLP`, `RMSNorm`/`LayerNorm`, or custom `xla-forward` models across **NVIDIA CUDA, Google Cloud TPU, AMD ROCm, Apple MPS, or CPU**, `packages/xla` compiles the entire `nnlib` module into a **single fused OpenXLA executable** with persistent device-resident weights (`PJRT_Buffer`) and zero Python at runtime:
+
+```scheme
+(import "nnlib")
+(import "xla")
+
+(define xla-net (xla-compile-module model 'name "my_xla_model"))
+
+;; Standard Tensor call (weights stay on PJRT device):
+(define logits (xla-net x))
+
+;; Zero-copy persistent on-device call (no H2D/D2H copy per step):
+(define bx   (xla-device-put x))
+(define bout (xla-net bx))
+(define y    (xla-device-get bout))
+(xla-device-free! (list bx bout))
+```
+
+Or simply let **`auto-tune-model`** (with default `'xla? 'auto`) benchmark `xla-<backend>-fp32` / `xla-<backend>-bf16` head-to-head against PyTorch, AOT Triton, CUDA Graphs, and OpenVINO automatically. See **[StableHLO / XLA / Shardy Guide (`docs/xla.md`)](xla.md)** and **[Multi-GPU Benchmarks (`docs/benchmarks.md`)](benchmarks.md)**.
+
 ### Step 6: Deterministic Memory Control for Low-Latency Serving
 
 Unlike Python or tracing-GC Lisps, LiTorch uses **deterministic O(1) reference counting** (`docs/gc.md`): intermediate tensors are freed the instant they leave scope, with zero unpredictable stop-the-world GC pauses. For long-running inference servers, periodically call `(gc-collect-cycles)` between requests only if you allocate cyclic closures, and inspect `(gc-stats)` / `(memory-report)` to confirm zero memory growth.
@@ -579,6 +623,8 @@ make -j$(nproc) USE_CUDA=1 NATIVE_ARCH=1 torch data triton
   - `(auto-tune-model model sample-x)` automatically benchmarks `cuda-*-graph` plans, or you can wrap any fixed-shape step/forward directly via `(torch-make-cuda-graph fn 'warmup 2 'params (model 'parameters) 'optimizer opt)` to replay 100+ GPU kernels in `< 5 µs`.
 - **Autotuning**: Wrap custom `define-triton` kernels with **`triton-autotune`** across `BLOCK` (`128..2048`) and `num-warps` (`2, 4, 8`) to saturate SM warps on your exact GPU generation.
 - **Zero-GIL DataLoader + Timing**: Use `(DataLoader X Y 'batch-size 128 'num-workers 4 'prefetch 8 'device 'cuda)` to keep the GPU fed, and always call `(torch-cuda-synchronize!)` before measuring latency.
+- **OpenXLA / PJRT Whole-Graph Fusion & Multi-GPU Shardy SPMD**:
+  - Install the CUDA PJRT plugin (`bash scripts/setup_pjrt.sh --cuda && make USE_CUDA=1 pjrt`) to unlock whole-graph StableHLO/XLA compilation (`xla-compile-module`, `xla-jit`, `xla-value-and-grad`) and automatic `xla-cuda-fp32` / `xla-cuda-bf16` plans inside `auto-tune-model` (plus **3.4× multi-GPU NVLink scaling** via Shardy `xla-mesh` on 4×H200 — see [docs/xla.md](xla.md) and [docs/benchmarks.md](benchmarks.md)).
 - **Multi-GPU & Slurm HPC**: Use `packages/remote_session` (`(rs.connect 'host "..." 'gpu 0 'slurm '((partition . "gpu") (gres . "gpu:1") ...))`) or `WorkerPool` across multiple worker processes (each pinned via `CUDA_VISIBLE_DEVICES`).
 
 ---
@@ -625,7 +671,7 @@ make -j$(nproc) USE_XPU=0 USE_CUDA=1 NATIVE_ARCH=1 torch data
 3. `DataLoader` uses `'num-workers > 0` (`(loader 'native?)` → `#t`).
 4. GPU device is active (`(torch-default-device)` ≠ `'cpu`), timings call `(torch-synchronize!)`, and AMP `bfloat16` has been A/B-tested on your batch size.
 5. `RMSNorm`/`SwiGLUMLP` + `triton-cross-entropy` + `define-triton-fused` are active on supported Triton GPUs (`mps`/`xpu`/`cuda`).
-6. Inference runs under `(model 'eval!)` + `(no-grad ...)` + `(optimize-sequential model)` (and `ov-export-module` on Intel targets).
+6. Inference runs under `(model 'eval!)` + `(no-grad ...)` + `(optimize-sequential model)` (and `ov-export-module` on Intel targets or `xla-compile-module` / `auto-tune-model` `'xla? 'auto` for whole-graph OpenXLA compilation).
 
 <!-- doc-nav -->
 ---
