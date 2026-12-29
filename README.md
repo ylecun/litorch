@@ -2,9 +2,15 @@
 
 **Lisp malleability, Lush-style inline C++17 speed, and full PyTorch (`libtorch`) GPU/autograd power — in one interactive, homoiconic environment.**
 
-LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively on PyTorch (`libtorch`) for **Linux** (CPU, Intel Arc `xpu`, NVIDIA `cuda`, OpenVINO `NPU`), **macOS** (Apple Silicon `mps` & Intel), and **Windows** (WSL2 or native MSVC + CMake). It lets Python & PyTorch developers keep familiar tensor ergonomics (`{W @ x + b}`, `(M [1:4, ::-1])`, `(import "nnlib" as 'nn)`, Hugging Face `.safetensors`, local PyTorch ↔ LiTorch translators) while unlocking compile-time macros, inline differentiable C++17 kernels, deterministic O(1) tensor deallocation, a self-hosted homoiconic DL compiler, and a non-blocking live REPL & Qt 6 IDE.
+LiTorch is a C++17 Scheme/OOP interpreter and multi-tier compiler built natively on PyTorch (`libtorch`) for **Linux** (CPU, Intel Arc `xpu`, NVIDIA `cuda`, Google TPU via PJRT, OpenVINO `NPU`), **macOS** (Apple Silicon `mps` & Intel), and **Windows** (WSL2 or native MSVC + CMake). It lets Python & PyTorch developers keep familiar tensor ergonomics (`{W @ x + b}`, `(M [1:4, ::-1])`, `(import "nnlib" as 'nn)`, Hugging Face `.safetensors`, local PyTorch ↔ LiTorch translators) while unlocking compile-time macros, inline differentiable C++17 kernels, zero-Python **AOT Triton** & **OpenXLA / StableHLO / Shardy** GPU/TPU compilers, automatic hardware tuning (`auto-tune-model`), deterministic O(1) tensor deallocation, and a non-blocking live REPL & Qt 6 IDE.
 
 > **New to LiTorch?** Start with the **[Friendly Guided Tour (No Lisp or Autograd Needed)](docs/teaser_general.md)**, the **[3-Minute Teaser for Python & PyTorch Developers](docs/teaser.md)** (or run `./litorch examples/core/teaser.scm`), and the **[Complete LiTorch Tutorial](docs/tutorial.md)**.
+
+---
+
+## Authors
+
+LiTorch was produced by Yann LeCun with the help of Antigravity with Gemini Neon High.
 
 ---
 
@@ -22,22 +28,26 @@ LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively o
 │  tail-call optimization, live break  │  define-native-autograd (cached .so)  │
 ├──────────────────────────────────────┴───────────────────────────────────────┤
 │  Runtime Core:  libtorch (CPU/XPU/CUDA/MPS)  │  Deterministic O(1) RC + GC   │
-│                 C/C++ FFI (libffi + headers) │  C++ VM Execution Tracer      │
-├──────────────────────────────────────────────────────────────────────────────┤
-│  Core Libraries (lib/)         │  18 Core Packages + 4 Sibling Repos (lipip) │
-│  nnlib, optim, image, audio,   │  Core: gui, plot, ide, remote_session,      │
-│  video, data, openvino,        │  dl_opt, shape_verify, ad_compile, sym, z3, │
-│  profile, remote, match, pkg   │  jepa, diffusion, fixedpoint, translate,    │
-│                                │  trace, dwim, os (+ -cad/-music/-sim/-math) │
+│                 OpenXLA/PJRT & AOT Triton    │  C/C++ FFI & VM Tracer        │
+├────────────────────────────────┬─────────────┴───────────────────────────────┤
+│  Core Libraries (lib/)         │  20 Core Packages + 4 Sibling Repos (lipip) │
+│  nnlib, optim, image, audio,   │  Core: triton, xla, dl_opt, shape_verify,   │
+│  video, data, openvino,        │  ad_compile, sym, z3, jepa, diffusion,      │
+│  profile, remote, match, pkg   │  fixedpoint, gui, plot, ide, remote_session,│
+│                                │  translate, trace, dwim, os (+ 4 repos)     │
 └────────────────────────────────┴─────────────────────────────────────────────┘
 ```
 
 ## Key Highlights
 
-- **Scheme + Dot-Notation OOP + Pythonic Ergonomics**: Lexical closures, proper TCO, compile-time `define-macro`, algebraic `match`, `{W @ x + b}` infix math, `[1:4, ::-1]` tensor slicing, isolated `(import "nnlib" as 'nn)` namespaces, `./lipip` package manager (supporting multi-package Git `#subdir` repos, out-of-tree C++ extensions, and `--sys-deps` OS library resolution), and inline docstrings inspected live with `(help)`, `(doc)`, `(apropos)`, and `:p`.
+- **Scheme + Dot-Notation OOP + Pythonic Ergonomics**: Lexical closures, proper TCO, compile-time `define-macro`, algebraic `match`, `{W @ x + b}` infix math, `[1:4, ::-1]` tensor slicing, isolated `(import "nnlib" as 'nn)` namespaces, `./lipip` package manager (supporting multi-package Git `#subdir` repos, out-of-tree C++ extensions, and `--sys-deps` OS library resolution), protected core globals, and inline docstrings inspected live with `(help)`, `:h <sym>`, `(doc)`, `(apropos)`, and `:p`.
 - **Two-Tier Compiler**: Automatic direct-threaded bytecode VM (outperforming CPython 3.13 on pure recursion/loops, with checked `int64` overflow promotion) + Lush-style inline C++17/C++20 transpiler (`define-native`, `c-inline`, `define-native-autograd`) compiled directly via `exec-argv` with `-O3 -march=native` and content-hashed caching (~65–75× faster than Python).
 - **First-Class PyTorch (`libtorch`) & Deterministic GC**: Functional (`tensor-*`, `nn-*`, `linalg-*`, `fft-*`) and OOP (`(t.matmul b)`, `(loss.backward!)`) tensor APIs, `lib/nnlib` (`Module` with automatic field-based parameter, buffer, and submodule discovery, ResNet/ConvNeXt/ViT/GPT, EBMs, CTP-JEPA, `AssociativeMemory`, native `.safetensors` Hugging Face Hub), and O(1) reference-counted memory reclamation with Bacon-Rajan cycle collection.
-- **Homoiconic DL Compiler & Neuro-Symbolic Suite**: Algebraic graph optimizer & multi-backend GPU fused kernel codegen (`nvcc` CUDA, Apple Metal/MPS, Intel XPU/SYCL with zero-copy strided broadcasting, mixed precision, and CPU OpenMP fallback in `packages/dl_opt` & `packages/sym`), Microsoft Z3 static symbolic tensor shape verifier (`packages/shape_verify`), zero-tape CPU/GPU source-to-source Reverse/Forward AD (`packages/ad_compile`), and CWM VM tracing (`packages/trace`).
+- **Zero-Python GPU/TPU Compilers & Hardware Auto-Tuning (`packages/triton`, `packages/xla`, `packages/dl_opt`)**:
+  - **AOT Triton (`packages/triton`)**: Homoiconic S-expression GPU DSL + fused forward/backward ops compiled AOT to Apple Metal (`.metal`), Intel Arc SPIR-V (`.spv`), or NVIDIA CUBIN/PTX with zero Python at runtime.
+  - **OpenXLA / StableHLO / Shardy via PJRT (`packages/xla`)**: Whole-program & whole-module (`xla-compile-module`) compilation with persistent on-device `PJRT_Buffer` memory, source-to-source reverse-mode AD (`xla-value-and-grad`), and multi-GPU / Google TPU Shardy SPMD (`xla-mesh`, 3.4× on 4×H200 NVLink).
+  - **One-Call Hardware Auto-Tuner (`auto-tune-model`)**: Automatically benchmarks PyTorch (FP32 / AMP `bfloat16` / live `BF16` / Hopper `FP8`), AOT Triton, CUDA Graphs, OpenXLA / PJRT (`xla-<backend>-fp32`/`bf16`), and OpenVINO behind an accuracy gate, caches winning plans to disk, and returns drop-in training & inference wrappers.
+  - Plus algebraic graph fusion (`dl_opt`), Z3 static symbolic tensor shape proofs (`shape_verify`), zero-tape CPU/GPU Reverse/Forward AD (`ad_compile`), and CWM VM tracing (`trace`).
 - **Modular Sibling-Repo Ecosystem via `lipip`**: Standard Qt 6 `gui`, `plot`, `ide`, and `remote_session` ship in core `packages/`, while specialized domain suites install cleanly via `./lipip install <pkg>` — [`litorch-cad`](https://github.com/ylecun/litorch-cad) (`gl3d`, `opencsg`, `cgal`), [`litorch-sim`](https://github.com/ylecun/litorch-sim) (`mujoco`, `raylib`, `control`, `rl`), [`litorch-math`](https://github.com/ylecun/litorch-math) (`nummath`, `optim`, `pde`, `sat`, `combopt`, `graph`, `nevergrad`, `symreg`, `prob`, `gofai`, `lean`, `proof_world_model`, `faiss`), and [`litorch-modelzoo`](https://github.com/ylecun/litorch-modelzoo) (`modelzoo`, `llm`, `vision`, `vlm`, `speech`, `genmodels`, `detection`).
 - **Bidirectional PyTorch Translators & DWIM**: 100% local offline PyTorch ↔ LiTorch AST & `torch.fx` translators (`packages/translate`, `scripts/torch2litorch.py`, `scripts/litorch2torch`), plus compile-time natural-language synthesis (`packages/dwim`).
 
@@ -51,6 +61,7 @@ LiTorch is a C++17 Scheme/OOP interpreter and two-tier compiler built natively o
 | **Linux (Intel Arc XPU)** | `./scripts/setup_intel_accel.sh --xpu` or `make -j$(nproc) USE_XPU=1` |
 | **Linux (NVIDIA CUDA)** | `make -j$(nproc) USE_CUDA=1` (auto-linked when `libtorch_cuda.so` is present) |
 | **Linux (OpenVINO NPU/GPU)** | `./scripts/setup_intel_accel.sh --openvino` or `make openvino` |
+| **OpenXLA / Shardy PJRT (CPU/CUDA/TPU)** | `bash scripts/setup_pjrt.sh --cpu` (or `--cuda` / `--tpu`) && `make pjrt` |
 | **macOS (Apple Silicon MPS / Intel)** | `bash scripts/setup_macos.sh` |
 | **Windows (WSL2 — recommended)** | Ubuntu 24.04 in WSL2 + `make -j$(nproc)` (see [Windows Guide](docs/README.md#building-on-windows)) |
 | **Windows (Native MSVC + CMake)** | `cmake -B build-win -G "Visual Studio 17 2022" -A x64 ... && cmake --build build-win --config Release` |
@@ -79,7 +90,7 @@ Complete manual and build guide: **[docs/README.md](docs/README.md)**.
 - **[Complete LiTorch Tutorial (Python & PyTorch → LiTorch)](docs/tutorial.md)** — Hands-on illustrated guide from REPL/IDE/Emacs and Scheme fundamentals to autograd, transpiler, DWIM, macros, live debugging, inline C++17, FFI, and modern AI packages
 - **[Why Homoiconicity + Autograd? Superpowers Unlocked](docs/homoiconicity_autograd.md)** — Runnable examples of AST rewriting, differentiable program synthesis, Z3 CEGIS training, hybrid symbolic–numeric AD, and self-modifying graphs
 - **[Homoiconic Deep Learning Compiler Suite](docs/dl_compiler.md)** — Algebraic graph fusion (`dl_opt`), Z3 static shape proofs (`shape_verify`), and zero-tape OpenMP AD (`ad_compile`)
-- **[Performance & Optimization Guide](docs/optimization_guide.md)** — End-to-end training & inference optimization tutorials, architecture benchmarks (MLP, ResNet-18, Transformer, GPT), and hardware playbooks for Intel, Apple Silicon, NVIDIA, and AMD
+- **[Performance & Optimization Guide](docs/optimization_guide.md)** — One-call hardware auto-tuning (`auto-tune-model` across PyTorch, AMP `bfloat16`/Hopper `FP8`, AOT Triton, CUDA Graphs, **OpenXLA/PJRT**, and OpenVINO), whole-graph compilation (`xla-compile-module`), training & inference tutorials, architecture benchmarks (MLP, ResNet-18, Transformer, GPT), and hardware playbooks for Intel, Apple Silicon, NVIDIA, and AMD
 - **[Benchmarks: NVIDIA H200, Apple Silicon M5 & Intel Arc](docs/benchmarks.md)** — Consolidated kernel, whole-model, and multi-GPU Shardy benchmarks comparing LiTorch AOT Triton, OpenXLA/PJRT, CUDA Graphs, PyTorch Eager, and `torch.compile`
 - **[Overview, Building (Linux, macOS & Windows) & CLI/REPL Guide](docs/README.md)** — Prerequisites, build flags, WSL2/MSVC setup, REPL shortcuts, debugger, and repository map
 - **[Examples Catalog](examples/README.md)** — 35+ runnable demos organized by domain
@@ -117,7 +128,7 @@ Self-contained core packages bundled in `packages/` (immediately importable with
 - **Homoiconic DL Compiler, Symbolic AI, Reasoning & World Models**
   - [Homoiconic Deep Learning Compiler Suite (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`)](docs/dl_compiler.md) — Graph fusion, Z3 static shape proofs & zero-tape OpenMP AD
   - [Zero-Python AOT Triton GPU Kernels (`packages/triton`)](docs/triton.md) — Homoiconic S-expression Triton DSL, Apple Silicon Metal (MPS), SPIR-V (Intel Arc XPU) & CUBIN/PTX (CUDA) AOT launcher, autograd & auto-fused forward+backward GPU ops
-  - [StableHLO / XLA / Shardy via PJRT (`packages/xla`)](docs/xla.md) — Zero-Python OpenXLA compiler & PJRT C-API runtime (CPU, NVIDIA CUDA, **Google TPU**, ROCm, MPS) with `xla-jit`, `xla-value-and-grad`, Shardy SPMD & PyTorch autograd interop
+  - [StableHLO / XLA / Shardy via PJRT (`packages/xla`)](docs/xla.md) — Zero-Python OpenXLA compiler & PJRT C-API runtime (CPU, NVIDIA CUDA, **Google TPU**, ROCm, MPS) with `xla-compile-module`, persistent on-device `PJRT_Buffer`s, `xla-jit`, `xla-value-and-grad`, Shardy SPMD & `auto-tune-model` / PyTorch autograd interop
   - [Symbolic Codegen & Z3 SMT (`packages/sym`, `packages/z3`)](docs/advanced_libraries.md) — Symbolic algebra, differentiation, fused C++17/GPU autograd kernels & Microsoft Z3 SMT FFI bridge
   - [Execution Tracing for Code World Models (`packages/trace`)](docs/tracing.md) — C++ VM state-transition JSONL traces
   - [DWIM Code Synthesis & Bidirectional PyTorch ↔ LiTorch Translators (`packages/dwim`, `packages/translate`, `packages/py_compat`)](docs/translators.md)
@@ -160,9 +171,11 @@ Browse all 36 core runnable examples in **[examples/README.md](examples/README.m
 ./litorch examples/deep-learning/gpt2_text.scm                      # Mini GPT-2 causal Transformer trained on text
 
 # Homoiconic DL Compiler & Execution Tracing
+./litorch examples/homoiconic-ai/autotune_model_demo.scm            # Hardware-aware auto-tune-model (PyTorch / Triton / XLA / OpenVINO)
 ./litorch examples/homoiconic-ai/homoiconic_dl_compiler_demo.scm    # Graph Fusion + Z3 Shape Proofs + Zero-Tape AD
 ./litorch examples/homoiconic-ai/triton_gpu_demo.scm                # Zero-Python AOT Triton Metal/SPIR-V/CUBIN GPU kernels & fusion benchmark
 ./litorch examples/homoiconic-ai/xla_shardy_demo.scm                # StableHLO / XLA / Shardy 2x2 SPMD & TPU/GPU PJRT demo
+./litorch examples/homoiconic-ai/xla_gpu_bench.scm                  # PyTorch Eager vs AOT Triton vs OpenXLA/PJRT & 4xH200 Shardy benchmark
 ./litorch examples/homoiconic-ai/cwm_trace_demo.scm                 # C++ VM execution traces for Code World Models
 
 # GUI, Plotting, Vision & System
