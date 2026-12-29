@@ -1,0 +1,717 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=0.95in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,backgrounds}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{placeins}
+\usepackage[hidelinks,colorlinks=true,linkcolor=blue!55!black,citecolor=teal!60!black,urlcolor=blue!60!black]{hyperref}
+
+% ---------- Colors & Code Listing Style ----------
+\definecolor{ltBg}{RGB}{248,249,252}
+\definecolor{ltFrame}{RGB}{210,216,228}
+\definecolor{ltKw}{RGB}{24,78,168}
+\definecolor{ltStr}{RGB}{152,44,44}
+\definecolor{ltCmt}{RGB}{92,108,128}
+\definecolor{ltAccent}{RGB}{32,96,158}
+\definecolor{ltBox1}{RGB}{235,243,252}
+\definecolor{ltBox2}{RGB}{236,248,242}
+\definecolor{ltBox3}{RGB}{252,244,232}
+\definecolor{ltBox4}{RGB}{244,238,252}
+\definecolor{ltBox5}{RGB}{242,244,248}
+
+\lstdefinelanguage{LiTorch}{
+  morekeywords={define,define-class,define-method,define-macro,define-native,
+    define-native-module,define-native-autograd,define-optimized,define-triton,
+    define-triton-fused,define-native-vjp,define-native-vjp-batch,define-xla,
+    lambda,let,let*,letrec,if,cond,case,when,unless,begin,for,while,parallel-for,
+    match,import,from-import,as,export,setq,set!,try,catch,no-grad,with-autocast,
+    c-inline,fields,constructor,method,super,forward,backward,eval,quote},
+  sensitive=true,
+  morecomment=[l]{;},
+  morestring=[b]",
+  alsoletter={-,!,?,*,/,+,<,>,=,.,:}
+}
+
+\lstset{
+  language=LiTorch,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{ltKw}\bfseries,
+  stringstyle=\color{ltStr},
+  commentstyle=\color{ltCmt}\itshape,
+  backgroundcolor=\color{ltBg},
+  frame=single,
+  rulecolor=\color{ltFrame},
+  frameround=tttt,
+  framesep=4pt,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2,
+  columns=fullflexible,
+  keepspaces=true,
+  aboveskip=7pt,
+  belowskip=7pt
+}
+
+\setlist[itemize]{noitemsep,topsep=3pt,leftmargin=1.4em}
+\setlist[enumerate]{noitemsep,topsep=3pt,leftmargin=1.5em}
+\emergencystretch=1.8em
+
+\title{\vspace{-1.2em}\textbf{LiTorch: A Homoiconic Scheme/OOP Environment with Native C++17 Compilation, Deterministic Memory Management, and Multi-Backend Differentiable Computing}}
+
+\author{Yann LeCun, AMI Labs \& Courant Institute, NYU\\
+(with Google Antigravity with Gemini Neon High)\\[4pt]
+\small \url{https://github.com/ylecun/litorch}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Modern deep learning workflows face two persistent architectural frictions: the \emph{two-language problem}, in which prototyping occurs in Python while performance-critical kernels require out-of-band C++, CUDA, and binding toolchains; and the \emph{code--graph impedance mismatch}, in which compilers must reconstruct computation graphs from dynamic bytecode via proxy tracers that break on control flow or custom operators. We present \textbf{LiTorch}, a self-contained C++17 Scheme and object-oriented programming environment built natively on PyTorch (\texttt{libtorch}) that resolves both frictions within a single interactive runtime. LiTorch combines (i) a 65-opcode direct-threaded stack virtual machine with proper tail-call optimization, (ii) a Lush-inspired inline C++17/OpenMP transpiler (\texttt{define-native}, \texttt{c-inline}, \texttt{define-native-autograd}), (iii) a deterministic $O(1)$ reference-counted garbage collector paired with a Bacon--Rajan cycle collector, and (iv) zero-Python Ahead-of-Time (AOT) compilation pipelines targeting Triton GPU kernels (Apple Metal, Intel SPIR-V, NVIDIA CUBIN/PTX), OpenXLA/StableHLO+Shardy via the pure-C PJRT API, and Intel OpenVINO. Because LiTorch is \emph{homoiconic}---programs and neural computation graphs are first-class S-expressions sharing the same runtime as PyTorch autograd, Microsoft Z3, Lean~4, and a C++ VM execution tracer---passes such as algebraic fusion, static symbolic shape proofs, differentiable program synthesis, Counterexample-Guided Inductive Synthesis (CEGIS), self-modifying computation graphs, and hardware-aware model auto-tuning become ordinary Lisp transformations. Across Intel Lunar Lake/Arc~140V, Apple~M5, and NVIDIA Hopper~H200 hardware, LiTorch achieves 45--76$\times$ speedups over CPython~3.13 on scalar kernels, 4.1--6.5$\times$ speedups from zero-Python AOT Triton GPU fusion (up to 4.28~TB/s on H200), 3.2--6.9$\times$ whole-graph forward+backward speedups via OpenXLA PJRT (scaling to 2.22~PFLOPS on 4$\times$H200 NVLink via Shardy 2D SPMD), up to 18.4$\times$ ConvNet training and 76.0$\times$ OpenVINO inference acceleration over CPU baselines, and automatic per-architecture plan selection across PyTorch, Triton, CUDA Graphs, Hopper~FP8, OpenVINO, and OpenXLA via \texttt{auto-tune-model}.
+\end{abstract}
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Deep learning systems research has largely converged on Python frontends coupled to C++/CUDA tensor engines such as PyTorch~\cite{paszke2019pytorch} and JAX~\cite{bradbury2018jax}. While productive for standard neural architectures, this split introduces three compounding systems limitations:
+
+\begin{enumerate}
+  \item \textbf{The Two-Language Problem.} Moving a tight numeric loop, custom data parser, signal-processing recurrence, or novel differentiable operator out of Python requires leaving the interactive workflow for \texttt{pybind11}, \texttt{CMake}/\texttt{setup.py}, ABI matching, and separate compilation cycles.
+  \item \textbf{The Code--Graph Impedance Mismatch.} Python is not homoiconic: its AST is discarded before execution, forcing ML compilers such as TorchDynamo and \texttt{torch.fx}~\cite{ansel2024pytorch2} to intercept bytecode or trace proxy tensors to recover a graph IR, frequently encountering graph breaks on arbitrary control flow, data-dependent shapes, or symbolic reasoning calls.
+  \item \textbf{Runtime Predictability and Concurrency.} Global Interpreter Lock (GIL) contention complicates multi-threaded data loading and real-time audio/vision/GUI loops, while generational tracing garbage collectors can delay reclamation of gigabyte-scale GPU tensors.
+\end{enumerate}
+
+\textbf{LiTorch} addresses these limitations by synthesizing three proven ideas into one cohesive C++17 codebase ($\approx$30,000 lines of C++17 core and on-demand extensions, $\approx$18,250 lines of core Scheme standard libraries, $\approx$33,450 lines of bundled packages, and 45 automated test suites):
+\begin{itemize}
+  \item \textbf{Lush-style single-file Lisp + native C++17~\cite{bottou2002lush}:} Dynamic Scheme prototyping, inline C++17 escape hatches (\texttt{c-inline}), OpenMP loops (\texttt{parallel-for}), and custom PyTorch \texttt{torch::autograd::}\allowbreak\texttt{Function} kernels (\texttt{define-native-autograd}) coexist inside the same \texttt{.scm} file and hot-compile into content-hashed shared libraries.
+  \item \textbf{First-class PyTorch ergonomics without Python:} LiTorch loads \texttt{libtorch} on demand, exposing both functional and dot-notation OOP tensor APIs, full NumPy/PyTorch bracket slicing (\texttt{(M [1:4, ::-1])}), compile-time infix math (\texttt{\{W @ x + b\}}), a PyTorch-style \texttt{lib/nnlib} module library, zero-dependency Hugging Face \texttt{.safetensors} loading, and offline bidirectional PyTorch\,$\leftrightarrow$\,LiTorch AST translators.
+  \item \textbf{Homoiconicity coupled natively to autograd and multi-backend compilers:} Because every expression is an inspectable Lisp list in the same process as PyTorch autograd, Z3, Lean~4, AOT Triton, StableHLO/PJRT, and a C++ VM execution tracer, discrete symbolic structure and continuous gradient optimization operate over one unified representation.
+\end{itemize}
+
+The remainder of this paper details LiTorch's system architecture (\S\ref{sec:arch}), language and ergonomics (\S\ref{sec:lang}), standard libraries (\S\ref{sec:stdlib}), bundled and sibling package ecosystem (\S\ref{sec:packages}), homoiconicity-enabled capabilities (\S\ref{sec:homoiconicity}), empirical benchmarks across Intel, Apple Silicon, and NVIDIA hardware (\S\ref{sec:eval}), and related work (\S\ref{sec:related}).
+
+% ============================================================================
+\section{System Architecture}
+\label{sec:arch}
+
+Figure~\ref{fig:arch} illustrates LiTorch's five-layer architecture. A deliberate design principle is keeping the core \texttt{./litorch} binary lean ($\approx$10~MiB startup footprint) by loading heavy native runtimes—\texttt{libtorch} (\texttt{liblitorch\_torch.so}), Qt~6 (\texttt{liblitorch\_qt.so}), Triton (\texttt{liblitorch\_triton.so}), PJRT/XLA (\texttt{liblitorch\_pjrt.so}), OpenVINO (\texttt{liblitorch\_ov.so}), FFmpeg/V4L2 (\texttt{liblitorch\_video.so}), multi-threaded DataLoader (\texttt{liblitorch\_data.so}), and POSIX/OS (\texttt{liblitorch\_os.so})—as on-demand C++17 extensions guarded by a binary ABI fingerprint (\texttt{litorch-abi-fingerprint}).
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\sffamily\footnotesize,
+  box/.style={draw=black!55, rounded corners=3pt, align=center, inner sep=6pt},
+  layer/.style={box, text width=15.0cm, minimum height=1.15cm},
+  half/.style={box, text width=7.25cm, minimum height=1.95cm},
+  third/.style={box, text width=4.72cm, minimum height=2.45cm},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, draw=black!55}
+]
+  % Layer 1: Surfaces
+  \node[layer, fill=ltBox5] (surf) {
+    \textbf{Interactive Surfaces \& Tooling}\\[2pt]
+    Readline / Win32 REPL \ $\cdot$ \ Live \texttt{break[N]>} Debugger \ $\cdot$ \ Self-Hosted Qt~6 IDE (\texttt{packages/ide}) \ $\cdot$ \ Emacs / CLI
+  };
+
+  % Layer 2: Frontend
+  \node[layer, fill=ltBox1, below=0.35cm of surf] (front) {
+    \textbf{Homoiconic Language Frontend}\\[2pt]
+    Scheme (Lexical Scope, TCO, \texttt{define-macro}) \ $\cdot$ \ Dot-OOP (\texttt{define-class}) \ $\cdot$ \ \texttt{\{Infix\}} \ $\cdot$ \ \texttt{[Slice]} \ $\cdot$ \ Algebraic \texttt{match} \ $\cdot$ \ \texttt{import}/\texttt{lipip}
+  };
+
+  % Layer 3: Multi-tier Execution & Compilation (3 equal-height columns)
+  \node[third, fill=ltBox2, below=0.38cm of front, xshift=-5.14cm] (vm) {
+    \textbf{Tier 1: Bytecode VM}\\[3pt]
+    65-opcode computed-goto VM,\\
+    TCO, named-\texttt{let} loops,\\
+    inline caches, CWM tracer
+  };
+  \node[third, fill=ltBox3, below=0.38cm of front] (native) {
+    \textbf{Tier 2: Native C++17 / OpenMP}\\[3pt]
+    \texttt{define-native}, \texttt{c-inline},\\
+    \texttt{define-native-autograd},\\
+    \texttt{ad\_compile} zero-tape AD
+  };
+  \node[third, fill=ltBox4, below=0.38cm of front, xshift=5.14cm] (gpucomp) {
+    \textbf{Tier 3: GPU \& Graph Compilers}\\[3pt]
+    AOT Triton (Metal/SPIR-V/CUBIN),\\
+    StableHLO + Shardy (PJRT),\\
+    OpenVINO IR, \texttt{auto-tune-model}
+  };
+
+  % Layer 4: Runtime Core
+  \node[layer, fill=ltBox5, below=0.38cm of native] (core) {
+    \textbf{C++17 Runtime Core \& On-Demand Native Extensions}\\[2pt]
+    16-Byte Tagged \texttt{Val} + $O(1)$ RefCount GC + Bacon--Rajan Cycle Collector \ $\cdot$ \ \texttt{libtorch} (CPU/XPU/CUDA/MPS)\\
+    \texttt{libffi} + C++17 Extension ABI \ $\cdot$ \ Binary Tensor RPC (\texttt{LTRP}: Pipes/SSH/TCP) \ $\cdot$ \ Zero-GIL C++17 \texttt{PrefetchDataLoader}
+  };
+
+  % Layer 5: Ecosystem (2 equal-height columns)
+  \node[half, fill=ltBox1, below=0.35cm of core, xshift=-3.88cm] (lib) {
+    \textbf{8 Built-in Standard Libraries (\texttt{lib/})}\\[3pt]
+    \texttt{nnlib}, \texttt{image}, \texttt{audio}, \texttt{video},\\
+    \texttt{data}, \texttt{openvino}, \texttt{profile}, \texttt{remote}
+  };
+  \node[half, fill=ltBox2, below=0.35cm of core, xshift=3.88cm] (pkg) {
+    \textbf{20 Bundled Packages + 4 Sibling Repos (\texttt{lipip})}\\[3pt]
+    \texttt{jepa}, \texttt{diffusion}, \texttt{fixedpoint}, \texttt{dl\_opt}, \texttt{triton}, \texttt{xla},\\
+    \texttt{z3}, \texttt{gui}, \texttt{plot}, \texttt{os}, \texttt{remote\_session}, \dots + 27 domain pkgs
+  };
+
+  \draw[arr] (surf.south) -- (front.north);
+  \draw[arr] (front.south -| vm.north) -- (vm.north);
+  \draw[arr] (front.south) -- (native.north);
+  \draw[arr] (front.south -| gpucomp.north) -- (gpucomp.north);
+  \draw[arr] (vm.south) -- (core.north -| vm.south);
+  \draw[arr] (native.south) -- (core.north);
+  \draw[arr] (gpucomp.south) -- (core.north -| gpucomp.south);
+  \draw[arr] (core.south -| lib.north) -- (lib.north);
+  \draw[arr] (core.south -| pkg.north) -- (pkg.north);
+\end{tikzpicture}%
+}
+\caption{LiTorch layered architecture: one homoiconic S-expression frontend compiles seamlessly across a 65-opcode bytecode VM, Lush-style native C++17/OpenMP, AOT Triton GPU kernels, StableHLO/Shardy via PJRT, and OpenVINO, backed by deterministic reference counting and on-demand \texttt{libtorch}.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Tagged Value Representation and Deterministic Memory Management}
+\label{sec:gc}
+
+Every Lisp value in LiTorch is stored in a compact \textbf{16-byte tagged \texttt{Val}} (\texttt{src/value.hpp}). Immediate values (\texttt{Nil}, \texttt{Void}, \texttt{Bool}, \texttt{Int64}, \texttt{Float64}, \texttt{Char}) live inline inside \texttt{Val} with zero heap allocation and zero reference-count traffic. Heap-allocated objects inherit from an intrusive \texttt{RcObject} carrying a 64-bit reference count, Bacon--Rajan color bits, and intrusive doubly-linked purple-buffer pointers (\texttt{src/gc.hpp}, \texttt{src/gc.cpp}).
+
+\paragraph{Immediate $O(1)$ Reclamation and Iterative Freeing.}
+When a heap object's reference count drops to zero, it is reclaimed immediately---releasing multi-gigabyte GPU/CPU \texttt{TensorObj} allocations, C \texttt{ffi-alloc} buffers, and activation frames the exact instant they leave lexical scope. At the exit of every non-tail \texttt{let}/\texttt{let*}/\texttt{letrec} block, the bytecode compiler emits \texttt{CLEAR\_LOCALS} to drop dead stack slots deterministically. To prevent C++ call-stack overflow when freeing arbitrarily deep linked lists, \texttt{GcRuntime::release\_zero()} pushes dying objects onto an iterative worklist (\texttt{free\_queue\_}), reclaiming $N$ objects in $O(N)$ time and $O(1)$ C++ stack space.
+
+\paragraph{Bacon--Rajan Synchronous Cycle Collection.}
+Recursive closures (\texttt{define}/\texttt{letrec}), cyclic pairs/vectors, and cyclic OOP instances can form reference cycles. Only cyclic container types (\texttt{ConsObj}, \texttt{VectorObj}, \texttt{DictObj}, \texttt{EnvObj}, \texttt{ClosureObj}, \texttt{ClassObj}, \texttt{InstanceObj}, etc.) participate in cycle tracking; leaf objects (\texttt{TensorObj}, \texttt{StringObj}, \texttt{SymbolObj}, \texttt{PointerObj}) never enter the purple buffer. When a cyclic container's count drops to $>0$, it is linked into the intrusive purple list in $O(1)$ time with zero allocation. An iterative three-phase Bacon--Rajan pass (\textsc{MarkGray}, \textsc{Scan}/\textsc{ScanBlack}, \textsc{CollectWhite})~\cite{bacon2001concurrent} runs either when \texttt{purple\_count} reaches a configurable threshold (default 4096) or explicitly via \texttt{(gc-collect-cycles)}. Real-time control, audio, or 60~FPS rendering loops can disable automatic collection via \texttt{(gc-set-auto-cycle! \#f)} and collect at chosen frame boundaries.
+
+\subsection{Multi-Tier Execution and Compilation}
+\label{sec:vm}
+
+\paragraph{Tier 1: Direct-Threaded 65-Opcode Bytecode VM (\texttt{src/vm.\{hpp,cpp\}}).}
+Every \texttt{define}, \texttt{lambda}, top-level \texttt{let}, and OOP \texttt{constructor}/\texttt{method} compiles automatically to 32-bit fixed-width instructions packing \texttt{(op:8, a:8, b:16)} across 65 opcodes. Key optimizations include:
+\begin{itemize}
+  \item \textbf{Computed-goto dispatch} (\texttt{goto *kDispatch[op]}) under GCC/Clang for per-opcode branch prediction;
+  \item \textbf{Pre-allocated value and call-frame stacks} eliminating heap allocation on non-escaping calls;
+  \item \textbf{Selective upvalue boxing (\texttt{BoxObj}):} local variables live in stack slots and are boxed only when both captured by an inner closure and mutated;
+  \item \textbf{Tail-call optimization and direct named-\texttt{let} jump loops:} \texttt{TAIL\_CALL} reuses the active frame in $O(1)$ space, while tail-only named-\texttt{let} loops compile straight to \texttt{SET\_LOCAL\_POP} + \texttt{JUMP} with zero closures;
+  \item \textbf{Inline global slot caching and fused superinstructions:} \texttt{GET\_GLOBAL} caches node-stable \texttt{Val*} pointers, while unshadowed primitives emit fused instructions (\texttt{ADD\_LOCAL\_IMM}, \texttt{LT\_LOCAL\_IMM}, \texttt{ADD2}, \texttt{CAR1}, etc.) guarded by \texttt{EnvObj::prim\_epoch()} so runtime redefinition of primitives remains 100\% sound.
+\end{itemize}
+Users can inspect compiled bytecode interactively via \texttt{(disassemble fn)}.
+
+\paragraph{Tier 2: Lush-Style Inline C++17/OpenMP Transpiler (\texttt{lib/compiler.scm}).}
+Inspired by Lush's \texttt{dhc-make}~\cite{bottou2002lush}, \texttt{define-native}, \texttt{define-native-module}, and \texttt{define-native-autograd} transpile statically typed Scheme functions (supporting \texttt{int64}, \texttt{int32}, \texttt{float64}, \texttt{float32}, \texttt{bool}, \texttt{void}, \texttt{string}, \texttt{pointer}, typed raw pointers \texttt{f32*}/\texttt{f64*}/\texttt{i64*}, and zero-copy \texttt{tensor}) directly into C++17 shared libraries compiled via \texttt{g++}/\texttt{clang++ -O3 -march=native -shared}, cached by FNV-1a content hash in \texttt{build/native\_cache/}, and hot-loaded via \texttt{ffi-load-extension}. Raw C++17 (including ATen/libtorch APIs, STL, or CPU intrinsics) can be interspersed inside any native function via \texttt{(c-inline "...")}, and \texttt{(parallel-for (i 0 n) ...)} emits \texttt{\#pragma omp parallel for schedule(static)} with \texttt{-fopenmp}.
+
+\paragraph{Tier 3: Zero-Python GPU and Whole-Graph Compilers.}
+Beyond C++17 CPU codegen, LiTorch provides three zero-Python-at-runtime accelerator compilation paths: (i) \texttt{packages/triton} for AOT GPU kernels (Apple Metal \texttt{.metal}, Intel Arc SPIR-V \texttt{.spv}, NVIDIA CUDA \texttt{.cubin}/\texttt{.ptx}), (ii) \texttt{packages/xla} for StableHLO + Shardy SPMD execution over the pure-C PJRT API (CPU, NVIDIA CUDA, Google Cloud TPU \texttt{libtpu.so}, AMD ROCm, Apple MPS), and (iii) \texttt{lib/openvino.scm} for direct \texttt{nnlib}\,$\to$\,OpenVINO IR static compilation onto Intel NPU, Arc GPU, and CPU.
+
+\subsection{First-Class \texttt{libtorch} Integration, FFI, Live Debugging, and Binary RPC}
+
+\begin{itemize}
+  \item \textbf{On-Demand \texttt{libtorch} (\texttt{src/tensor.cpp}):} All PyTorch tensor operations, autograd, optimizers (\texttt{SGD}, \texttt{Adam}, \texttt{AdamW}), \texttt{linalg-*}, \texttt{fft-*}, \texttt{nn-*} layers, \texttt{with-autocast} AMP, and custom \texttt{autograd-function} hooks live in \texttt{build/liblitorch\_torch.so} and load lazily on first tensor call.
+  \item \textbf{C/C++ FFI (\texttt{src/ffi.cpp}, \texttt{include/litorch\_ffi.hpp}):} Supports dynamic \texttt{dlopen}/\texttt{libffi} calls, variadic C functions, Lisp-to-C callbacks (\texttt{ffi-callback}), refcounted raw buffers, zero-copy \texttt{tensor-data-ptr}, and header-only C++17 extensions.
+  \item \textbf{Self-Hosted Live Debugger and Non-Blocking GUI:} Pressing \texttt{Ctrl-C} or hitting \texttt{(break)} drops into a nested \texttt{break[N]>} REPL where users inspect stack frames (\texttt{:bt}, \texttt{:l}), step/continue (\texttt{:c}), or live-patch functions. When Qt~6 (\texttt{packages/gui}) is loaded, a non-blocking REPL event hook multiplexes GNU Readline and the Qt event loop so windows, plots, and training dashboards stay live while typing expressions.
+  \item \textbf{Binary Tensor RPC (\texttt{src/remote.cpp}, \texttt{lib/remote.scm}):} Implements the \texttt{LTRP} length-prefixed binary wire protocol over POSIX pipes (\texttt{--worker}), SSH (\texttt{ssh -T}), and TCP (\texttt{--serve}), transferring every Lisp value and PyTorch \texttt{Tensor} with bit-exact fidelity ($\approx$400~MB/s locally) while isolating worker \texttt{stdout}\,$\to$\,\texttt{stderr} so diagnostic logs never corrupt the stream.
+\end{itemize}
+
+% ============================================================================
+\section{Language Design and Pythonic Ergonomics}
+\label{sec:lang}
+
+LiTorch preserves Scheme's core semantics---lexical closures, proper tail recursion, quasiquotation, and compile-time \texttt{define-macro}---while lowering the barrier for Python and PyTorch practitioners:
+
+\begin{itemize}
+  \item \textbf{Single-Inheritance Dot-OOP (\texttt{define-class}):} Classes support per-instance default fields, constructors, multi-level \texttt{super}, direct lexical field access via \texttt{setq}, callable instances via the \texttt{'call} method, and dot notation (\texttt{obj.field}, \texttt{(obj.method args...)}).
+  \item \textbf{Compile-Time Infix Math (\texttt{lib/infix.scm}) and Bracket Slicing:} Curly braces \texttt{\{W @ x + b\}} expand at compile time into standard prefix S-expressions with full operator precedence, while \texttt{(M [1:4, ::-1])} and \texttt{(M [0, :] val)} implement full PyTorch/NumPy slicing and slice assignment.
+  \item \textbf{Algebraic Pattern Matching (\texttt{lib/match.scm}):} \texttt{match} destructures literals, lists, vectors, dicts, OOP objects, and PyTorch tensors by shape and dtype (e.g., \texttt{(tensor (B 3 H W) 'float32)}).
+  \item \textbf{Python-Style Modules and \texttt{./lipip} (\texttt{lib/pkg.scm}):} \texttt{(import "nnlib" as 'nn)} creates isolated module namespaces (\texttt{nn.Linear}, \texttt{nn.Sequential}, \texttt{nn.relu}), alongside \texttt{from-import}, \texttt{export}, \texttt{reload-module!}, and the \texttt{./lipip} package manager supporting multi-package Git \texttt{\#subdir} repositories, out-of-tree C++ builds, and cross-platform OS dependency resolution (\texttt{--sys-deps}).
+  \item \textbf{Built-In Online Documentation (\texttt{lib/docs.scm}):} Every function, macro, class, method, and variable supports inline docstrings queried live via \texttt{(help sym)}, \texttt{:h sym}, \texttt{(doc sym)}, and \texttt{(apropos "kw")}.
+\end{itemize}
+
+\begin{lstlisting}[caption={Idiomatic LiTorch combining Pythonic module namespaces, dot-OOP, \texttt{\{infix\}} math, \texttt{[slice]} indexing, PyTorch autograd, and inline C++17 in a single file.}]
+(import "nnlib" as 'nn)
+
+(define dev (torch-default-device))                 ; 'cuda -> 'xpu -> 'mps -> 'cpu
+(define W   (tensor-randn '(4 3) 'device dev 'requires-grad #t))
+(define b   (tensor-zeros '(4)   'device dev 'requires-grad #t))
+(define x   (tensor-randn '(8 3) 'device dev))
+
+;; Infix tensor math + bracket slicing + PyTorch autograd:
+(define y    {x @ (W 't) + b})                      ; shape (8 4)
+(define sub  (y [1:5, ::-1]))                       ; 4x4 reversed slice
+((tensor-mean {sub ** 2}) 'backward!)
+
+;; Bare-metal C++17 + OpenMP kernel in the same file (zero pybind11/CMake):
+(define-native (scale-inplace! (a float32) (t tensor) -> void)
+  (let ((p (tensor-data-f32 t)) (n (tensor-numel t)))
+    (parallel-for (i 0 n)
+      (aset! p i (* a (aref p i))))))
+\end{lstlisting}
+
+% ============================================================================
+\section{Core Standard Libraries (\texttt{lib/})}
+\label{sec:stdlib}
+
+LiTorch ships 8 core standard libraries in \texttt{lib/} (Table~\ref{tab:stdlib}) alongside the automatically loaded runtime foundation (\texttt{prelude.scm}, \texttt{match.scm}, \texttt{infix.scm}, \texttt{compiler.scm}, \texttt{pkg.scm}, \texttt{pretty.scm}, \texttt{docs.scm}).
+
+\begin{table}[t]
+\centering
+\caption{Built-in LiTorch standard libraries in \texttt{lib/}. Optional native C++17 extensions load on demand via \texttt{ffi-load-extension}.}
+\label{tab:stdlib}
+\small
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+\textbf{Library} & \textbf{Alias} & \textbf{Core Capabilities \& Optional Native Backend} \\
+\midrule
+\texttt{nnlib} & \texttt{nn} & 13 core submodules: \texttt{Module}/\texttt{Sequential}/\texttt{Residual}, \texttt{Linear}, \texttt{Conv1d/2d/3d}, norms (\texttt{LayerNorm}, \texttt{RMSNorm}, \texttt{BatchNorm}, \texttt{GroupNorm}), \texttt{MultiHeadAttention}, \texttt{CausalSelfAttention}, \texttt{SwiGLUMLP}, \texttt{TransformerBlock}, Vision Zoo (\texttt{LeNet5}, \texttt{ResNet18--101}, \texttt{ResNeXt}, \texttt{ConvNeXt}, \texttt{ViT}, \texttt{MobileNetV2}, \texttt{VGG}, \texttt{UNet}, \texttt{MLPMixer}), \texttt{GPT}, modular \texttt{EBM}/\texttt{Inferencer}/\texttt{EBMLoss}, differentiable \texttt{AssociativeMemory}, zero-dependency C++17 \texttt{.safetensors}/HF Hub, \texttt{DataLoader}/\texttt{Trainer}, MNIST \& streaming ImageNet-1k Parquet loaders. \\
+\texttt{image} & \texttt{img} & Tensor-backed differentiable image ops on \texttt{[H,W]}/\texttt{[C,H,W]}/\texttt{[N,C,H,W]}: PNG/JPG/WebP I/O, RGB/Gray/HSV/YUV/Lab, histograms/Otsu, differentiable \texttt{rotate}/\texttt{affine}/\texttt{warp-perspective}, Sobel/Canny/Harris, bilateral/median filtering, morphology, 2D FFT, PSNR/SSIM. \\
+\texttt{audio} & \texttt{aud} & Hybrid PyTorch + compiled C++17 audio/speech DSP: WAV I/O, PipeWire/ALSA/CoreAudio live mic capture (\texttt{audio-record}, \texttt{audio-input-devices}, streaming \texttt{s16le} PCM), FIR/IIR/RBJ biquads, STFT/Mel/MFCC, differentiable Time-Domain CQT (\texttt{nn-conv1d}), Cepstrum, Levinson--Durbin LPC \& formants, YIN pitch, TD-PSOLA, Phase Vocoder, reverb/compressor. \\
+\texttt{video} & \texttt{vid} & Native C++17 live camera (\texttt{Camera}: Linux V4L2 DMA \texttt{mmap} ring-buffer / macOS AVFoundation) and FFmpeg (\texttt{VideoReader}/\texttt{VideoWriter}) decoding/encoding directly to/from PyTorch tensors (\texttt{liblitorch\_video.so}). \\
+\texttt{data} & \texttt{data} & Zero-GIL multi-threaded C++17 \texttt{PrefetchDataLoader} with background shuffling, native C++ augmentations (\texttt{hflip-prob}, \texttt{noise-std}, \texttt{norm-mean/std}), and async device prefetching (\texttt{liblitorch\_data.so}). \\
+\texttt{openvino} & \texttt{ov} & Direct \texttt{nnlib}\,$\to$\,OpenVINO IR graph lowering (\texttt{ov-export-module}, \texttt{OVModel}) compiling PyTorch weights directly for Intel NPU, Arc GPU, or CPU with zero Python or ONNX export (\texttt{liblitorch\_ov.so}). \\
+\texttt{profile} & \texttt{prof} & Zero-overhead C++ VM call profiler (\texttt{profile-run}, \texttt{profile-report}), per-layer \texttt{nnlib} shape/latency/FLOPs profiler (\texttt{profile-model}), and heap/tensor \texttt{memory-report}. \\
+\texttt{remote} & \texttt{rem} & Lush-style \texttt{RemoteLiTorch}, non-blocking \texttt{RemoteFuture}/\texttt{await}, and \texttt{WorkerPool} dynamic work-stealing \texttt{pmap} + distributed tensor collectives (\texttt{set-all!}, \texttt{all-gather}, \texttt{all-reduce!}). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ============================================================================
+\section{Bundled Core Packages (\texttt{packages/}) and Sibling Ecosystem}
+\label{sec:packages}
+
+To keep the core distribution self-contained yet modular, 20 core packages ship under \texttt{packages/} (Table~\ref{tab:packages}), while 27 specialized domain packages live in 4 official GitHub sibling repositories registered in \texttt{packages/registry.scm} and installed cleanly into \texttt{local/} via \texttt{./lipip install <pkg>}:
+
+\begin{itemize}
+  \item \textbf{\texttt{ylecun/litorch-math} (13 packages):} \texttt{nummath} (ODEs/Neural ODEs, quadrature, splines, CARE/DARE, GMRES/Lanczos/rSVD, Kalman/EKF/UKF, Sinkhorn OT, LP/QP/ADMM), \texttt{optim} (Strong-Wolfe, 5 Nonlinear CGs, BFGS, L-BFGS, Pearlmutter Newton-CG, Nelder--Mead), \texttt{pde} (Spectral/Multigrid, ADI, MUSCL-TVD Euler, Navier--Stokes, Schr\"odinger, 2D P1 FEM, PINNs), \texttt{sat} (CDCL SAT/1-UIP/WPM1 MaxSAT), \texttt{combopt} (Simplex LP, Branch-and-Cut MILP, QUBO/Ising SA \& Parallel Tempering, GW SDP, TSP/CVRP), \texttt{graph}, \texttt{nevergrad} (15 gradient-free solvers), \texttt{symreg} (GP+autograd, SINDy, EQL), \texttt{prob} (differentiable PPL: MAP/SVI/HMC), \texttt{gofai} (Prolog, MYCIN, soft-logic, CSP, STRIPS), \texttt{lean} (persistent Lean~4 tactic server), \texttt{proof\_world\_model}, and \texttt{faiss} (native Meta FAISS vector search).
+  \item \textbf{\texttt{ylecun/litorch-modelzoo} (7 packages):} \texttt{modelzoo} (unified hub, C++17 BPE tokenizer, sharded \texttt{.safetensors}), \texttt{llm} (Qwen3/MoE, Llama~3, Mistral/Ministral~3, Gemma~2/3, Phi-3/4, DeepSeek-V3 MLA, Muse Glimmer, Nemotron-H/3, Mamba~S6), \texttt{vision} (DINOv2/v3, CLIP/SigLIP-2, SAM/SAM-2, Depth Anything V2, V-JEPA~2), \texttt{vlm} (LLaVA, Qwen2.5-VL, PaliGemma, InternVL, Muse Glimmer), \texttt{speech} (Whisper, Wav2Vec2/HuBERT, EnCodec/DAC), \texttt{genmodels} (AutoencoderKL, DiT, FLUX/SD3 MMDiT, VideoDiT), and \texttt{detection} (DETR, YOLOv8/11, Mask2Former).
+  \item \textbf{\texttt{ylecun/litorch-cad} (3 packages):} \texttt{gl3d} (Qt~6 + OpenGL~3.3 Core), \texttt{opencsg} (OpenCSG~1.8.2 parametric CSG), and \texttt{cgal} (CGAL~6.x exact B-Rep solid modeling with AABB-tree SDF/raycasting into PyTorch tensors).
+  \item \textbf{\texttt{ylecun/litorch-sim} (4 packages):} \texttt{mujoco} (MuJoCo C++ physics/robotics bridged to PyTorch tensors), \texttt{raylib} (raylib~5.5 2D/3D engine), \texttt{control} (CEM, MPPI, Shooting MPC, iLQR), and \texttt{rl} (Bandits, DP, DQN, PPO, DDPG, TD3, SAC, MCTS).
+\end{itemize}
+
+\begin{table}[tbp]
+\centering
+\caption{The 20 core bundled packages shipping in \texttt{packages/}, grouped by domain.}
+\label{tab:packages}
+\footnotesize
+\renewcommand{\arraystretch}{1.04}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+\textbf{Domain} & \textbf{Package} & \textbf{Summary} \\
+\midrule
+\multirow{3}{*}{\textbf{Deep Learning}}
+  & \texttt{jepa} & Multi-modal 5D \texttt{State}, \texttt{Cost} \& ALM constraints, \texttt{XPJEPA}, \texttt{CTPJEPA}, \texttt{HierarchicalJEPA}, SVReg/Slow-SVReg~\cite{lecun2022path}. \\
+  & \texttt{diffusion} & \texttt{VectorFieldEBM < EBM}: scalar EBM + DSM/SSM, DAE, Score/NCSN, DDPM/DDIM+CFG, EDM, OT-CFM Flow Matching, Consistency. \\
+  & \texttt{fixedpoint} & $O(1)$-memory implicit differentiation (Almeida/Pineda/LeCun RBP~\cite{almeida1987,pineda1987,lecun1988}, DEQ~\cite{bai2019deq}, monDEQ, OptNet): Picard/Anderson/Broyden \& GMRES/RBP adjoints. \\
+\midrule
+\multirow{7}{*}{\textbf{Compilers \& Formal}}
+  & \texttt{dl\_opt} & Algebraic rewrites, DP MatMul chain, CSE, C++17/Triton fusion (\texttt{define-optimized}), Conv+BN folding, and \texttt{auto-tune-model}. \\
+  & \texttt{shape\_verify} & Z3 static symbolic tensor shape proofs (\texttt{verify-model-shapes}), counterexamples, and backwards input-shape synthesis. \\
+  & \texttt{ad\_compile} & Source-to-source Reverse (VJP) \& Forward (JVP) AD compiled to zero-tape OpenMP C++17 (\texttt{define-native-vjp-batch}). \\
+  & \texttt{triton} & Zero-Python AOT Triton GPU compiler (\texttt{liblitorch\_triton.so}): S-expr DSL, auto fwd+bwd fusion, \texttt{RMSNorm}/\texttt{SwiGLU}/\texttt{CrossEntropy} (Metal/SPIR-V/CUBIN). \\
+  & \texttt{xla} & Zero-Python OpenXLA / StableHLO + Shardy SPMD over pure-C PJRT (\texttt{liblitorch\_pjrt.so}): CPU, CUDA, Google Cloud TPU, ROCm, MPS. \\
+  & \texttt{sym} & Symbolic algebra, differentiation, Jacobians/Hessians, Taylor series, LaTeX, and fused C++17/GPU autograd codegen. \\
+  & \texttt{z3} & Dynamic FFI bridge to Microsoft Z3 SMT solver~\cite{demoura2008z3} with S-expression SMT-LIB2 API (\texttt{z3-solve}, \texttt{z3-prove}). \\
+\midrule
+\multirow{4}{*}{\textbf{AI \& Interop}}
+  & \texttt{trace} & Zero-overhead C++ VM hook (\texttt{trace-run}) recording Code World Model \texttt{(state\_t, op, state\_t1, delta)} trajectories. \\
+  & \texttt{dwim} & Compile-time natural-language code synthesis macro (\texttt{dwim}, \texttt{define-dwim}) with lexical context and disk caching. \\
+  & \texttt{translate} & 100\% offline bidirectional PyTorch\,$\leftrightarrow$\,LiTorch AST \& \texttt{torch.fx} translators (\texttt{torch->litorch}, \texttt{litorch->torch}). \\
+  & \texttt{py\_compat} & Lightweight runtime shims supporting code emitted by \texttt{torch->litorch}. \\
+\midrule
+\multirow{3}{*}{\textbf{GUI \& IDE}}
+  & \texttt{gui} & Qt~6 OOP GUI toolkit (\texttt{liblitorch\_qt.so}) with non-blocking Live REPL multiplexing, widgets, Tensor \texttt{Canvas}, \texttt{Sprite}, \texttt{Timer}. \\
+  & \texttt{plot} & Matplotlib-style 2D/3D plotting (\texttt{pyplot} \& \texttt{Figure}/\texttt{Axes}): line, scatter, contour, heatmap, 3D surface, Qt~6 viewer, PNG/SVG. \\
+  & \texttt{ide} & Self-hosted split-pane Qt~6 IDE with Lisp highlighting, Emacs/Standard/Vim modes, live REPL, Inspector, and Translator. \\
+\midrule
+\multirow{3}{*}{\textbf{System}}
+  & \texttt{os} & Native C++17 POSIX \& Lisp shell (\texttt{liblitorch\_os.so}): \texttt{Path}, \texttt{Process}/\texttt{sh-pipe}, \texttt{ls}/\texttt{grep}/\texttt{tar}/\texttt{|>}, sockets/HTTP, JSON/TOML. \\
+  & \texttt{remote\_session} & Interactive SSH / Slurm HPC GPU / TCP controller streaming live metrics, tensor frames, and sliders to a local Qt~6 monitor. \\
+  & \texttt{vecmath} & Reference minimal installable package template (2D/3D vector helpers). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+% ============================================================================
+\section{Capabilities Enabled by Homoiconicity + Autograd}
+\label{sec:homoiconicity}
+
+In conventional Python frameworks, programs (source text / bytecode) and differentiable computation graphs (FX graphs, HLO, dynamic autograd tapes) live in separate worlds separated by fragile tracing boundaries. In LiTorch, \textbf{every program is an S-expression data structure} residing in the exact same memory space as PyTorch autograd, Z3, Lean~4, and native compilers. This unification unlocks six concrete capabilities that are awkward or brittle in non-homoiconic ML stacks.
+
+\subsection{The Model \emph{Is} the Compiler IR (Zero-Tracer Optimization and Multi-Target Fusion)}
+
+Because neural computation graphs are already plain Lisp lists, compiler passes require no bytecode hooks or proxy tensors---they are ordinary recursive transformations using \texttt{lib/match.scm}. For instance, replacing every activation, injecting LoRA adapters, or fusing a multi-op expression is a few lines of pattern matching. Building directly on this mechanism:
+\begin{itemize}
+  \item \textbf{\texttt{packages/dl\_opt}} applies fixed-point algebraic and numerical stability rewrites (\texttt{(log (tensor-sum (exp x) d))} $\to$ \texttt{(tensor-logsumexp x d)}, \texttt{(log (nn-softmax x d))} $\to$ \texttt{(nn-log-softmax x d)}, \texttt{(* x (nn-sigmoid x))} $\to$ \texttt{(nn-silu x)}), optimal dynamic-programming matrix-chain parenthesization (\texttt{dl-opt-matmul}, reducing FLOPs by up to $8.3\times$), common subexpression elimination (\texttt{dl-cse}), eval-mode \texttt{Conv2d+BatchNorm2d} folding (\texttt{optimize-sequential}), and automatic multi-op subgraph fusion (\texttt{define-optimized}).
+  \item \textbf{\texttt{packages/triton}} inspects any plain LiTorch elementwise expression via \texttt{define-triton-fused} or \texttt{triton-map}, lowers it to SSA, performs \textbf{source-to-source reverse-mode AD}, and synthesizes \emph{both} a fused forward GPU kernel and a register-recomputing analytical backward GPU kernel wrapped in \texttt{autograd-function}. On Apple Silicon (\texttt{mps}), a pure-Scheme backend (\texttt{packages/triton/metal.scm}) emits Apple Metal Shading Language (\texttt{.metal}) with \textbf{zero Python even on cache misses}; on Intel XPU and NVIDIA CUDA, AOT compilation produces cached \texttt{.spv}/\texttt{.cubin} binaries launched directly onto PyTorch's active SYCL/CUDA stream with zero Python at runtime.
+  \item \textbf{\texttt{packages/xla}} lowers functional LiTorch S-expressions into typed SSA IR, performs exact source-to-source reverse-mode AD (\texttt{xla-value-and-grad}), emits StableHLO MLIR annotated with Shardy SPMD sharding (\texttt{sdy.mesh}, \texttt{sdy.sharding}), and executes via \texttt{dlopen} against vendor PJRT plugins across CPU, CUDA, Google Cloud TPU, ROCm, and MPS.
+\end{itemize}
+
+\begin{lstlisting}[caption={Single S-expression fused automatically into forward+backward GPU kernels (\texttt{triton}), zero-tape OpenMP C++17 (\texttt{ad\_compile}), or StableHLO/PJRT (\texttt{xla}).}]
+(import "triton")
+;; Synthesizes 1 fused forward + 1 fused backward Metal/SPIR-V/CUBIN kernel:
+(define-triton-fused (gated-block x y)
+  (+ (* (nn-sigmoid (+ x y)) (tanh x))
+     (* 0.5 (nn-softplus (- x y)))))
+
+;; Built-in lib/nnlib RMSNorm and SwiGLUMLP auto-dispatch to AOT Triton on GPU:
+(define y (gated-block x-gpu y-gpu))
+((tensor-sum y) 'backward!)
+\end{lstlisting}
+
+\subsection{Hardware-Aware Model Auto-Tuning (\texttt{auto-tune-model})}
+\label{sec:autotune}
+
+As our evaluation in \S\ref{sec:eval} demonstrates, the fastest execution plan varies dramatically by architecture and hardware: on Intel Core Ultra with Arc~140V, MLP and GPT prefer Live-BF16/AMP with Triton while ConvNet inference wins in OpenVINO GPU; on NVIDIA~H200, large LLMs (GPT-1.3B) win with Live-BF16/Hopper-FP8 + AOT Triton + CUDA Graphs while fusion-bound multi-layer stacks (4-layer MLP, 6-layer LLaMA) win with whole-graph OpenXLA PJRT; and on Apple~M5, native Metal Triton (\texttt{.metal}) pairs with \texttt{MPSGraph} BF16 GEMMs to outperform both Eager MPS and OpenXLA MPS. LiTorch's \texttt{auto-tune-model} (\path{packages/dl_opt/autotune.scm}) automates this search across PyTorch, AOT Triton, CUDA Graphs, Hopper~FP8, OpenVINO, and OpenXLA/PJRT (\texttt{xla-<backend>-fp32/bf16}):
+\begin{enumerate}
+  \item \textbf{Hardware Discovery:} Probes \texttt{torch-devices}, \texttt{triton-backend}, \texttt{ov-devices}, and CPU threads to construct a hardware fingerprint.
+  \item \textbf{Non-Destructive Snapshotting:} Saves every parameter and BatchNorm buffer via \texttt{state-dict} before benchmarking and restores exact weights afterward.
+  \item \textbf{Numerical Accuracy Gate:} Compares every candidate's deterministic \texttt{eval!} output against an FP32 CPU reference, rejecting plans with \texttt{NaN}/\texttt{Inf} or error exceeding \texttt{atol}.
+  \item \textbf{Synchronized Median Timing \& Persistent Cache:} Benchmarks median latency across warmed, synchronized runs and caches the winning plan in \texttt{build/autotune\_cache/} keyed by \texttt{(hardware-fingerprint, model-signature, input-shape, mode)}.
+  \item \textbf{Drop-In Wrappers:} Returns callable \texttt{AutoTunedTrain} (managing device, AMP, Triton, and optimizer creation) and \texttt{AutoTunedInfer} (dispatching to OpenVINO \texttt{OVModel} or folded/Triton/AMP PyTorch under \texttt{no-grad}, with \texttt{sync-weights!} to refresh trained weights).
+\end{enumerate}
+
+\subsection{Differentiable Program Synthesis and Self-Modifying Computation Graphs}
+
+Because programs are first-class lists, a discrete search algorithm (enumeration, genetic programming in \texttt{symreg}, MCTS, or a neural policy) can synthesize or mutate executable S-expressions containing free tensor parameters and immediately differentiate through them via \texttt{eval} + PyTorch autograd. For example, evaluating candidate program ASTs \texttt{(+ (* a x) b)}, \texttt{(+ (* a (* x x)) (* b x) c)}, and \texttt{(+ (* a (sin (* b x))) c)} on data from $y = 2.5\sin(1.5x)+0.3$ and fitting \texttt{(a, b, c)} with Adam identifies the exact symbolic law with $\mathrm{MSE} = 3.05\times 10^{-12}$ and exact constants $(2.5000, 1.5000, 0.3000)$.
+
+Similarly, training loops can inspect and rewrite their own model AST at runtime while preserving live weights---for instance, detecting underfitting on a linear AST \texttt{(+ (* w-lin x) b-lin)} ($\mathrm{MSE}=1.607$), splicing a quadratic branch \texttt{(+ ,model-ast (* w-quad (* x x)))} directly into the AST, hot-recompiling, and driving MSE down to $9.07\times 10^{-9}$.
+
+\subsection{Verification-in-the-Loop Training (CEGIS with Z3 and Lean~4)}
+
+Because Microsoft Z3 (\texttt{packages/z3}) and Lean~4 (\texttt{packages/lean}~\cite{moura2021lean4}) consume S-expressions directly inside the same interpreter as PyTorch autograd, LiTorch natively supports \textbf{Counterexample-Guided Inductive Synthesis (CEGIS)} and static formal verification:
+\begin{itemize}
+  \item \textbf{Static Symbolic Shape Verification (\texttt{packages/shape\_verify}):} \texttt{verify-model-shapes} encodes every layer's dimension constraints (including \texttt{Conv2d} stride/padding arithmetic and \texttt{Flatten}) into Z3 before allocating any tensor, proving shape safety across symbolic batch/spatial sizes or solving \emph{backwards} for valid input dimensions (\texttt{solve-valid-input-shape}).
+  \item \textbf{Provably Safe Policy Training:} A training loop queries \texttt{z3-solve} for any concrete input $x^*$ violating a safety invariant (e.g., $u_\theta(x) = wx + b \ge 0\;\forall x \in [-1,1]$), injects $x^*$ directly into a PyTorch hinge loss, takes Adam steps, and repeats until Z3 returns \texttt{'unsat}---mathematically certifying the trained weights over the continuous domain.
+\end{itemize}
+
+\begin{lstlisting}[caption={Closed-loop CEGIS: Z3 counterexample synthesis coupled directly to PyTorch autograd.}]
+(import "z3")
+(define w (tensor -1.2 'requires-grad #t))
+(define b (tensor  0.2 'requires-grad #t))
+(define opt (optim-adam (list w b) 0.15))
+
+(define (find-ce wv bv)
+  (z3-solve `((>= x -1.0) (<= x 1.0) (< (+ (* ,wv x) ,bv) 0.0)) '((x Real))))
+
+;; Alternates Z3 counterexample search with PyTorch gradient steps until UNSAT:
+(let loop ((r 1))
+  (let ((ce (find-ce (w 'item) (b 'item))))
+    (when (dict? ce)
+      (let ((x-bad (dict-ref ce 'x)))
+        (for (_ 0 15)
+          (opt 'zero-grad!)
+          ((+ (nn-relu (- 0.1 (+ (* w x-bad) b))) (* 0.05 (** (- w 0.5) 2))) 'backward!)
+          (opt 'step!))
+        (loop (+ r 1))))))
+\end{lstlisting}
+
+\subsection{Hybrid Symbolic--Numeric AD and Implicit Differentiation}
+
+\texttt{packages/sym} simplifies algebraic singularities before differentiation (\texttt{(log (exp x))} $\to$ \texttt{x}) and compiles analytical forward+backward passes directly into fused \texttt{torch::autograd::Function} C++17 kernels (\texttt{sym->native-autograd}). For general scalar/batched programs with \texttt{let*} and \texttt{if}, \texttt{packages/ad\_compile} compiles zero-tape OpenMP C++17 VJP/JVP kernels (\texttt{define-native-}\allowbreak\texttt{vjp-batch}, evaluating 100,000 exact Rosenbrock values and gradients in $\approx$1~ms with zero PyTorch tape). At the dynamical-systems level, \texttt{packages/fixedpoint} wraps fixed-point solvers (Picard, Anderson, Broyden, RK4-ODE) in native \texttt{autograd-function} with matrix-free adjoint solvers (Almeida--Pineda RBP, GMRES, BiCGSTAB) for $O(1)$-memory implicit differentiation without backpropagation through time.
+
+\subsection{Closed-Loop Execution Tracing, Code World Models, and DWIM}
+
+\texttt{packages/trace} attaches a zero-overhead hook (inactive unless enabled) inside the C++ VM (\texttt{src/trace.cpp}) to emit structured \texttt{(state\_t, instruction, state\_t1, delta)} trajectories in JSONL or S-expression format capturing call stacks, lexical locals, OOP fields, and PyTorch tensor summaries/gradients. Because code, execution traces, Lean~4 proof states, and JEPA world models share one runtime and S-expression representation, neural agents can read code as data, learn Code World Models or Proof World Models, verify proposals symbolically, and execute them live. The same representation powers \texttt{packages/dwim}, which compiles natural-language specifications referencing live Lisp bindings into cached bytecode functions.
+
+% ============================================================================
+\section{Empirical Evaluation and Benchmarks}
+\label{sec:eval}
+
+We evaluate LiTorch across four benchmark suites covering scalar compilation, end-to-end neural architectures, cross-vendor AOT Triton GPU kernels, and automated model tuning. All GPU timings include explicit stream synchronization (\texttt{torch-xpu/cuda/mps-synchronize!}) after warmup.
+
+\subsection{Scalar Execution: Bytecode VM vs.\ Native C++17 vs.\ Inline C++ vs.\ Python}
+
+Table~\ref{tab:fib} reports 5-run median timings for \texttt{examples/core/bench\_fib.scm} vs.\ \texttt{bench\_fib.py} on an Intel Core Ultra~7~268V (8 cores, Linux~7.0 x86\_64, \texttt{g++ 15.2.0 -O3 -march=native}, Python~3.13.2, warm \texttt{.so} cache). LiTorch's automatic Bytecode VM tracks CPython~3.13 closely while keeping dynamic Scheme semantics; adding type annotations via \texttt{define-native} compiles to machine code matching hand-written \texttt{c-inline} C++17, yielding \textbf{45--76$\times$ speedups over Python~3.13}.
+
+\begin{table}[htbp]
+\centering
+\caption{Scalar execution benchmarks on Intel Core Ultra~7~268V (median of 5 runs, warm \texttt{.so} cache).}
+\label{tab:fib}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Benchmark} & \textbf{Python 3.13.2} & \textbf{LiTorch VM} & \textbf{\texttt{define-native} (C++17)} & \textbf{\texttt{c-inline} (Raw C++17)} \\
+\midrule
+\texttt{fib-rec(30)} (2.69M calls) & 51.7 ms & 57.6 ms (0.90$\times$) & \textbf{0.68 ms (76$\times$)} & \textbf{0.76 ms (68$\times$)} \\
+\texttt{fib-iter(80) $\times$ 10,000} (800k iters) & 11.5 ms & 11.8 ms (0.97$\times$) & \textbf{0.24 ms (48$\times$)} & \textbf{0.26 ms (45$\times$)} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{End-to-End Neural Architecture Benchmarks}
+
+Table~\ref{tab:archbench} summarizes reproducible architecture benchmarks from \path{examples/core/optimization_bench.scm} on Intel Core Ultra~7~268V (30~GiB RAM, oneDNN + OpenMP 8 threads), Intel Arc Graphics~140V iGPU (\texttt{xpu}, PyTorch~2.7.1+xpu), AOT Triton SPIR-V, and OpenVINO~2026.5. Key observations:
+\begin{itemize}
+  \item \textbf{ResNet-18 ConvNet:} Moving from CPU to XPU AMP \texttt{bfloat16} accelerates training by \textbf{18.36$\times$} (1,969~ms $\to$ 107.2~ms) and inference by \textbf{19.92$\times$}; compiling static weights via \texttt{ov-export-module} to OpenVINO GPU reaches \textbf{7.17~ms (75.98$\times$ vs.\ CPU)}.
+  \item \textbf{LLaMA-Style GPT (6L/6H/384D, \texttt{RMSNorm+SwiGLU}):} Auto-dispatched AOT Triton cuts XPU FP32 training latency from 125.52~ms to \textbf{54.82~ms} (\textbf{2.29$\times$} from Triton alone), and combining AMP \texttt{bfloat16} + Triton reaches \textbf{46.26~ms (11,068~tok/s, 4.40$\times$)} in training and \textbf{6.16~ms (83,105~tok/s, 17.08$\times$)} in prefill inference.
+  \item \textbf{Architecture sensitivity (MLP):} On a medium 4-layer MLP, XPU FP32 training (5.13~ms, 5.47$\times$) outperforms XPU AMP \texttt{bfloat16} (7.39~ms) due to small-GEMM cast overhead, whereas OpenVINO GPU dominates inference at \textbf{0.46~ms (14.34$\times$)}---directly motivating automated hardware plan selection.
+  \item \textbf{Custom CPU/GPU Kernels and Data Loading:} On a 9-op gated subgraph ($4.19\text{M}$ floats, fwd+bwd), \texttt{define-triton-fused} achieves \textbf{3.41~ms} (\textbf{2.94$\times$} vs.\ eager XPU 10.02~ms, \textbf{15.05$\times$} vs.\ eager CPU 51.31~ms). Adding OpenMP \texttt{parallel-for} to a 4M-float \texttt{define-native} kernel gives \textbf{3.51$\times$} speedup (10.51~ms $\to$ 3.00~ms on 8 cores). Switching \texttt{DataLoader} to zero-GIL C++17 \texttt{PrefetchDataLoader} (4 workers, $16{,}384\times[3,32,32]$) speeds up epoch iteration by \textbf{2.31$\times$} (39.25~ms $\to$ 17.01~ms).
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{End-to-end architecture benchmarks (\texttt{optimization\_bench.scm}) on Intel Core Ultra~7~268V + Intel Arc~140V (\texttt{xpu}) + AOT Triton SPIR-V + OpenVINO~2026.5.}
+\label{tab:archbench}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrr@{}}
+\toprule
+\textbf{Architecture (Batch / Shape)} & \textbf{Execution Plan} & \textbf{Train (ms/step)} & \textbf{Infer (ms/batch)} \\
+\midrule
+\multirow{5}{*}{\textbf{MLP} (4L, 1024 hidden, $B{=}256$)}
+  & CPU FP32 (oneDNN + OpenMP) & 28.08 (1.00$\times$) & 6.62 (1.00$\times$) \\
+  & OpenVINO (\texttt{CPU}) & --- & 3.59 (1.84$\times$) \\
+  & XPU FP32 & \textbf{5.13 (5.47$\times$)} & 0.66 (10.06$\times$) \\
+  & XPU AMP \texttt{bf16} & 7.39 (3.80$\times$) & 0.63 (10.55$\times$) \\
+  & OpenVINO (\texttt{GPU}) & --- & \textbf{0.46 (14.34$\times$)} \\
+\midrule
+\multirow{5}{*}{\textbf{ResNet-18} ($3{\times}64{\times}64$, $B{=}32$)}
+  & CPU FP32 (oneDNN + OpenMP) & 1969.0 (1.00$\times$) & 544.95 (1.00$\times$) \\
+  & OpenVINO (\texttt{CPU}) & --- & 351.43 (1.55$\times$) \\
+  & XPU FP32 & 282.98 (6.96$\times$) & 85.00 (6.41$\times$) \\
+  & XPU AMP \texttt{bf16} & \textbf{107.22 (18.36$\times$)} & 27.36 (19.92$\times$) \\
+  & OpenVINO (\texttt{GPU}) & --- & \textbf{7.17 (75.98$\times$)} \\
+\midrule
+\multirow{4}{*}{\textbf{TransformerBlock} ($D{=}512,H{=}8,B{=}8,T{=}256$)}
+  & CPU FP32 & 209.54 (1.00$\times$) & 37.67 (1.00$\times$) \\
+  & XPU FP32 (Triton OFF) & 33.53 (6.25$\times$) & 7.91 (4.76$\times$) \\
+  & XPU FP32 (Triton ON) & 37.39 (5.60$\times$) & 7.13 (5.28$\times$) \\
+  & XPU AMP \texttt{bf16} + Triton ON & \textbf{23.66 (8.86$\times$)} & \textbf{4.53 (8.32$\times$)} \\
+\midrule
+\multirow{4}{*}{\textbf{GPT} (6L/6H/384D, $V{=}8192,B{=}4,T{=}128$)}
+  & CPU FP32 & 203.67 (1.00$\times$) & 105.22 (1.00$\times$) \\
+  & XPU FP32 (Triton OFF) & 125.52 (1.62$\times$) & 9.79 (10.74$\times$) \\
+  & XPU FP32 (Triton ON) & 54.82 (3.72$\times$) & --- \\
+  & XPU AMP \texttt{bf16} + Triton ON & \textbf{46.26 (4.40$\times$)} & \textbf{6.16 (17.08$\times$)} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Cross-Accelerator Zero-Python AOT Triton GPU Benchmarks}
+
+Table~\ref{tab:triton} presents verified AOT Triton kernel fusion results across \textbf{three GPU vendors} using the exact same LiTorch source code (\texttt{packages/triton} + \texttt{packages/dl\_opt}): NVIDIA Hopper \textbf{H200 SXM} (141~GB HBM3e, CUDA~13.4, Triton~3.9 CUBIN; sustained $[8192{\times}8192]$ BF16 GEMM = 795.7~TFLOPS), \textbf{Apple M5} (pure-Scheme Metal \texttt{.metal} with zero Python even on cache misses), and \textbf{Intel Arc~140V} (SPIR-V Level Zero). Across all three platforms, zero-Python AOT fusion delivers \textbf{2.4--6.5$\times$ speedups} over eager PyTorch GPU execution, saturating 4.28~TB/s (89\% of peak HBM3e bandwidth) on H200.
+
+\begin{table}[htbp]
+\centering
+\caption{Zero-Python AOT Triton GPU fusion speedups across NVIDIA Hopper H200, Apple M5 Metal, and Intel Arc 140V.}
+\label{tab:triton}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+\textbf{GPU Target (Binary)} & \textbf{Workload} & \textbf{Eager GPU} & \textbf{AOT Triton} & \textbf{Speedup} \\
+\midrule
+\multirow{3}{*}{\textbf{NVIDIA H200 SXM} (CUBIN)}
+  & BF16 \texttt{RMSNorm} ($[65536\times 4096]$) & 1.68 ms & \textbf{0.304 ms} & \textbf{5.50$\times$} \\
+  & \texttt{triton-cross-entropy} ($N{=}4096, V{=}128256$) & 2.80 ms & \textbf{0.428 ms} & \textbf{6.53$\times$} \\
+  & \texttt{define-optimized} (9-op, 67M fp32, 805~MB) & 0.948 ms & \textbf{0.188 ms} & \textbf{5.03$\times$} \\
+\midrule
+\multirow{3}{*}{\textbf{Apple M5} (Metal \texttt{.metal})}
+  & \texttt{nnlib} \texttt{RMSNorm} ($[4096\times 1024]$) & 1.48 ms & \textbf{0.29 ms} & \textbf{5.03$\times$} \\
+  & \texttt{triton-cross-entropy} ($N{=}512, V{=}32000$) & 2.19 ms & \textbf{0.53 ms} & \textbf{4.11$\times$} \\
+  & \texttt{define-optimized} (9-op, 4M fp32) & 2.75 ms & \textbf{0.47 ms} & \textbf{5.89$\times$} \\
+\midrule
+\multirow{3}{*}{\textbf{Intel Arc 140V} (SPIR-V)}
+  & \texttt{nnlib} \texttt{RMSNorm} ($[4096\times 1024]$) & 1.60 ms & \textbf{0.64 ms} & \textbf{2.49$\times$} \\
+  & \texttt{triton-cross-entropy} ($N{=}512, V{=}32000$) & 1.60 ms & \textbf{0.66 ms} & \textbf{2.41$\times$} \\
+  & \texttt{define-optimized} (9-op, 4M fp32) & 3.74 ms & \textbf{0.81 ms} & \textbf{4.62$\times$} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Automated Hardware Plan Selection (\texttt{auto-tune-model}) and OpenXLA / PJRT Benchmarks}
+
+LiTorch's \texttt{auto-tune-model} benchmarks PyTorch (\texttt{FP32}, \texttt{AMP-BF16}, \texttt{Live-BF16}, Hopper \texttt{FP8}), AOT Triton, CUDA Graphs, OpenVINO, and \textbf{OpenXLA / PJRT} (\texttt{xla-cpu-fp32}, \texttt{xla-cuda-fp32/bf16}, \texttt{xla-mps-fp32/bf16}) under a unified accuracy gate. Table~\ref{tab:autotune} reports live \texttt{auto-tune-model} selections (including OpenXLA candidate timings) across both Intel Core Ultra~7~268V (where PJRT runs its CPU plugin alongside Arc~140V XPU, Triton, and OpenVINO) and NVIDIA~H200~SXM (comparing \texttt{auto-tune-model} Live-BF16/FP8 + CUDA Graphs and OpenXLA CUDA PJRT against Python \texttt{torch.compile}).
+
+\begin{table}[htbp]
+\centering
+\caption{Automated hardware plan selection (\texttt{auto-tune-model}) including OpenXLA/PJRT candidates on Intel Core Ultra~7~268V + Arc~140V (\texttt{autotune\_model\_demo.scm}) and NVIDIA~H200~SXM (\texttt{docs/benchmarks.md}).}
+\label{tab:autotune}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llllll@{}}
+\toprule
+\textbf{Platform \& Architecture} & \textbf{Auto-Tuned Train} & \textbf{XLA Train} & \textbf{Auto-Tuned Infer} & \textbf{XLA Infer} & \textbf{Ref.\ / Speedup} \\
+\midrule
+\multicolumn{6}{@{}l}{\textit{Intel Core Ultra 7 268V + Intel Arc 140V (\texttt{xpu} + OpenVINO + \texttt{xla-cpu} PJRT):}} \\
+4-Layer MLP ($B{=}256$) & \texttt{xpu-bf16-triton} (\textbf{2.39 ms}) & 12.39 ms (\texttt{cpu}) & \texttt{xpu-bf16-triton} (\textbf{0.22 ms}) & 5.67 ms (\texttt{cpu}) & \textbf{3.86$\times$ / 10.53$\times$} vs CPU \\
+Seq.\ ConvNet (Conv+BN) & \texttt{xpu-amp-bf16} (\textbf{1.97 ms}) & unsup.\ (\texttt{Conv2d}) & \texttt{openvino-GPU-fp16} (\textbf{0.19 ms}) & unsup.\ (\texttt{Conv2d}) & \textbf{7.92$\times$ / 25.94$\times$} vs CPU \\
+LLaMA GPT (4L, $V{=}4096$) & \texttt{xpu-amp-bf16-triton} (\textbf{18.41 ms}) & unsup.\ (\texttt{Embed}) & \texttt{xpu-bf16-triton} (\textbf{1.80 ms}) & unsup.\ (\texttt{Embed}) & \textbf{6.57$\times$ / 19.04$\times$} vs CPU \\
+\midrule
+\multicolumn{6}{@{}l}{\textit{NVIDIA H200 SXM (\texttt{cuda} + AOT Triton + CUDA Graphs + Hopper FP8 + \texttt{xla-cuda} PJRT):}} \\
+4-Layer MLP ($B{=}256$, BF16) & \texttt{cuda-bf16-triton-graph} (0.20 ms) & \textbf{0.161 ms}$^\dagger$ & \texttt{cuda-bf16-triton-graph} (\textbf{0.04 ms}) & 0.130 ms & \textbf{3.32$\times$ / 5.0$\times$} vs \texttt{compile} \\
+1L LLaMA ($D{=}512,B{=}8,T{=}256$) & \texttt{cuda-bf16-triton-graph} (\textbf{0.38 ms}) & 0.392 ms$^\dagger$ & \texttt{cuda-bf16-triton-graph} (\textbf{0.09 ms}) & 0.176 ms & \textbf{2.03$\times$ / 1.44$\times$} vs \texttt{compile} \\
+6L LLaMA ($D{=}512,B{=}8,T{=}256$) & \texttt{cuda-bf16-triton} (4.51 ms)$^\dagger$ & \textbf{1.912 ms}$^\dagger$ & \texttt{cuda-bf16-triton} (0.97 ms) & \textbf{0.628 ms} & \textbf{3.21$\times$ / 1.97$\times$} vs Eager \\
+XL 24L GPT-1.3B ($B{=}8,T{=}512$) & \texttt{cuda-fp8-triton-graph} (\textbf{73.20 ms}) & --- & \texttt{cuda-fp8-triton-graph} (\textbf{16.31 ms}) & --- & 0.96$\times$ / \textbf{1.24$\times$} vs \texttt{compile} \\
+\bottomrule
+\end{tabular}%
+}
+\par\vspace{2pt}\raggedright\scriptsize $^\dagger$Whole-graph fused forward+backward via \texttt{xla-value-and-grad} / \texttt{xla-compile-module} (\texttt{xla\_gpu\_bench.scm}); full optimizer step timings shown for Stage~2 \texttt{auto-tune-model}. Python \texttt{compile} denotes PyTorch~2.15 \texttt{torch.compile} (\texttt{reduce-overhead}).
+\end{table}
+
+Table~\ref{tab:xla} isolates head-to-head \textbf{OpenXLA / PJRT vs.\ AOT Triton vs.\ PyTorch} performance across NVIDIA~H200 (\texttt{cuda}) and Apple Silicon~M5 (\texttt{mps}) on identical shapes (\path{examples/homoiconic-ai/xla_gpu_bench.scm}). On NVIDIA~H200, OpenXLA PJRT excels at fusing deep multi-op forward+backward graphs (\textbf{6.94$\times$} on 67.1M-element 9-op fwd+bwd, \textbf{3.52$\times$} on 4-layer BF16 MLP fwd+bwd, and \textbf{3.21$\times$} on 6-layer BF16 LLaMA fwd+bwd---2.4$\times$ faster than eager/Triton), while AOT Triton leads on SRAM-tiled custom reductions (\texttt{RMSNorm}, Llama-3 128k \texttt{Cross-Entropy}). On Apple~M5, LiTorch's pure-Scheme AOT Metal Triton (\texttt{.metal}) pairs with \texttt{MPSGraph} BF16 GEMMs to beat both Eager MPS and OpenXLA's \texttt{jax-mps} plugin across BF16 Transformers (1.31$\times$--6.78$\times$), while OpenXLA MPS still delivers 4.39$\times$ forward fusion speedup in FP32.
+
+\begin{table}[htbp]
+\centering
+\caption{Head-to-head OpenXLA / PJRT vs.\ AOT Triton vs.\ PyTorch Eager across NVIDIA~H200~SXM (\texttt{cuda}) and Apple~M5 (\texttt{mps}) on identical tensor shapes (\texttt{xla\_gpu\_bench.scm}).}
+\label{tab:xla}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcrrrrrr@{}}
+\toprule
+& & \multicolumn{3}{c}{\textbf{1$\times$ NVIDIA H200 SXM (\texttt{cuda})}} & \multicolumn{3}{c}{\textbf{Apple Silicon M5 (\texttt{mps})}} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+\textbf{Workload (Shape / Dtype)} & \textbf{Pass} & \textbf{Eager} & \textbf{Triton} & \textbf{OpenXLA} & \textbf{Eager} & \textbf{Triton} & \textbf{OpenXLA} \\
+\midrule
+\texttt{RMSNorm} ($[4096{\times}1024]$ FP32) & Fwd & 0.047 & \textbf{0.015} & 0.054 & 1.385 & \textbf{0.277} & 0.812 \\
+9-Op Gated Subgraph ($4.19\text{M}$ FP32) & Fwd & 0.093 & \textbf{0.019} & 0.091 & 2.672 & \textbf{0.394} & 0.608 \\
+9-Op Gated Subgraph ($4.19\text{M}$ FP32) & Fwd+Bwd & 0.289 & 0.116 & \textbf{0.114} & 8.163 & \textbf{2.958} & 4.390 \\
+9-Op Gated Subgraph ($67.1\text{M}$ FP32) & Fwd+Bwd & 3.766 & 1.246 & \textbf{0.542} & --- & --- & --- \\
+Cross-Entropy ($[512{\times}32000]$ FP32) & Fwd+Bwd & 0.239 & \textbf{0.151} & 0.210 & 7.652 & \textbf{3.583} & 13.427 \\
+4-Layer MLP ($B{=}256$, BF16) & Fwd+Bwd & 0.565 & 0.566 & \textbf{0.161} & \textbf{0.525} & \textbf{0.525} & 1.518 \\
+LLaMA SwiGLU ($[2048{\times}1024,H{=}2816]$ BF16) & Fwd+Bwd & 0.331 & \textbf{0.273} & 0.301 & 10.514 & \textbf{8.713} & 28.832 \\
+6-Layer LLaMA ($B{=}8,T{=}256,D{=}512$ BF16) & Fwd & 1.239 & 0.970 & \textbf{0.628} & 18.200 & \textbf{12.208} & 25.206 \\
+6-Layer LLaMA ($B{=}8,T{=}256,D{=}512$ BF16) & Fwd+Bwd & 6.146 & 4.513 & \textbf{1.912} & 71.198 & \textbf{54.372} & 84.379 \\
+\bottomrule
+\end{tabular}%
+}
+\par\vspace{2pt}\raggedright\scriptsize All latencies in milliseconds (median of 3 timed batches, 100\% on-device buffers, synchronized).
+\end{table}
+
+Finally, Table~\ref{tab:shardy} demonstrates multi-GPU \textbf{OpenXLA Shardy 2D SPMD} scaling across \textbf{4$\times$ NVIDIA H200 SXM} GPUs over NVLink~4.0 (900~GB/s per GPU) using \texttt{(xla-mesh '((data 2) (model 2)))} and persistent \texttt{xla-shard-put} buffers with zero Python and zero manual collective calls: LiTorch sustains \textbf{2.22~PFLOPS} forward (\textbf{3.62$\times$} vs.\ 1$\times$ Eager) and \textbf{2.08~PFLOPS} forward+backward (\textbf{3.53$\times$} vs.\ 1$\times$ Eager).
+
+\begin{table}[htbp]
+\centering
+\caption{Multi-GPU OpenXLA Shardy 2D SPMD scaling on 4$\times$ NVIDIA H200 SXM (NVLink~4.0) for BF16 SwiGLU FFN ($[8192{\times}4096, H{=}16384]$, 3.30~TFLOP fwd / 9.90~TFLOP fwd+bwd).}
+\label{tab:shardy}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Configuration} & \textbf{Fwd (ms)} & \textbf{Fwd Compute} & \textbf{Fwd+Bwd (ms)} & \textbf{Fwd+Bwd Compute} & \textbf{Scaling vs 1$\times$ Eager} \\
+\midrule
+1$\times$ H200 — PyTorch Eager (\texttt{cuda}) & 5.376 & 613.6 TFLOPS & 16.764 & 590.3 TFLOPS & 1.00$\times$ / 1.00$\times$ \\
+1$\times$ H200 — AOT Triton + CUDA Graph & 5.206 & 633.6 TFLOPS & 16.081 & 615.4 TFLOPS & 1.03$\times$ / 1.04$\times$ \\
+1$\times$ H200 — OpenXLA PJRT (\texttt{cuda}) & 5.009 & 658.5 TFLOPS & 15.130 & 654.0 TFLOPS & 1.07$\times$ / 1.11$\times$ \\
+\textbf{4$\times$ H200 — OpenXLA Shardy $2{\times}2$ SPMD} & \textbf{1.486} & \textbf{2.22 PFLOPS} & \textbf{4.753} & \textbf{2.08 PFLOPS} & \textbf{3.62$\times$ / 3.53$\times$} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\FloatBarrier
+% ============================================================================
+\section{Related Work and Discussion}
+\label{sec:related}
+
+\paragraph{Lush.} LiTorch directly inherits Lush's~\cite{bottou2002lush} philosophy of combining an interactive Lisp interpreter with inline compiled C/C++ (\texttt{dhc-make} $\to$ \texttt{define-native}/\texttt{c-inline}) and remote interpreter RPC (\texttt{remote-lush} $\to$ \texttt{RemoteLiTorch}). LiTorch modernizes this paradigm with lexical Scheme scoping, a 65-opcode bytecode VM, deterministic Bacon--Rajan cycle collection, full PyTorch GPU autograd, AOT Triton and StableHLO/PJRT compilation, and Z3/Lean~4 integration.
+
+\paragraph{PyTorch~2 (\texttt{torch.compile}) and JAX.} PyTorch~2~\cite{ansel2024pytorch2} uses TorchDynamo bytecode interception and TorchInductor to compile Python models, while JAX~\cite{bradbury2018jax} traces pure Python functions into Jaxprs lowered to StableHLO/XLA. Both deliver strong throughput on large Python ecosystems, yet both pay substantial complexity to recover graphs from a non-homoiconic host language and rely on Python runtime tooling. LiTorch trades Python's massive third-party package catalog for direct AST-level programmability, zero Python overhead at runtime, deterministic O(1) tensor deallocation, and single-file C++17/Triton/PJRT kernel authoring—while bridging back to the PyTorch ecosystem via \texttt{.safetensors}, Hugging Face Hub loaders, and offline PyTorch\,$\leftrightarrow$\,LiTorch AST translators.
+
+\paragraph{Julia ML Ecosystem.} Julia (Flux, Zygote, Enzyme, Reactant) also addresses the two-language problem via LLVM JIT compilation, but incurs notable time-to-first-X (TTFX) compilation latency and relies on a tracing GC. LiTorch instead provides near-instant startup ($\approx$10~MiB core binary, immediate bytecode execution), explicit opt-in native compilation with content-hashed \texttt{.so}/\texttt{.metal}/\texttt{.spv}/\texttt{.cubin} caching, and deterministic reference counting.
+
+\paragraph{Limitations and Future Work.} Current limitations include: (i) AMD ROCm GPUs run PyTorch/HIP ops via \texttt{USE\_CUDA=1}, while \texttt{liblitorch\_triton.so} currently targets Metal, Level Zero SPIR-V, and NVIDIA \texttt{libcuda.so.1} (native \texttt{libamdhip64.so} HSACO loading is planned); (ii) \texttt{packages/xla} and \texttt{packages/dl\_opt} continue expanding operator coverage for complex dynamic control-flow models; and (iii) expanding automated multi-GPU Shardy SPMD and distributed \texttt{WorkerPool} recipes for large-scale pretraining remains active work.
+
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+LiTorch demonstrates that pairing a homoiconic Scheme/OOP language with a 65-opcode bytecode VM, Lush-style inline C++17/OpenMP compilation, deterministic $O(1)$ reference counting, and first-class PyTorch, AOT Triton, StableHLO/PJRT, and OpenVINO backends yields an unusually unified platform for AI systems research. By placing discrete symbolic representations (ASTs, macros, Z3 constraints, Lean~4 tactics, VM execution traces) and continuous differentiable computation inside the same runtime, LiTorch turns DL graph optimization, hardware auto-tuning, formal verification-in-the-loop, and differentiable program synthesis into concise, composable, interactive programs---without sacrificing bare-metal CPU or GPU performance.
+
+\begin{thebibliography}{12}
+\small
+\bibitem{almeida1987}
+L.~B. Almeida.
+\newblock A learning rule for asynchronous perceptrons with feedback in a combinatorial environment.
+\newblock In \emph{Proc.\ IEEE First International Conference on Neural Networks}, vol.~2, pp.~609--618, 1987.
+
+\bibitem{ansel2024pytorch2}
+J.~Ansel et~al.
+\newblock PyTorch~2: Faster machine learning through dynamic Python bytecode transformation and graph compilation.
+\newblock In \emph{Proc.\ ASPLOS}, 2024.
+
+\bibitem{bacon2001concurrent}
+D.~F. Bacon and V.~T. Rajan.
+\newblock Concurrent cycle collection in reference counted systems.
+\newblock In \emph{Proc.\ ECOOP}, pp.~207--235, 2001.
+
+\bibitem{bai2019deq}
+S.~Bai, J.~Z. Kolter, and V.~Koltun.
+\newblock Deep equilibrium models.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2019.
+
+\bibitem{bottou2002lush}
+L.~Bottou and Y.~LeCun.
+\newblock Lush Reference Manual.
+\newblock \url{http://lush.sourceforge.net/}, 2002.
+
+\bibitem{bradbury2018jax}
+J.~Bradbury et~al.
+\newblock JAX: composable transformations of Python+NumPy programs.
+\newblock \url{http://github.com/jax-ml/jax}, 2018.
+
+\bibitem{demoura2008z3}
+L.~de~Moura and N.~Bj{\o}rner.
+\newblock Z3: An efficient SMT solver.
+\newblock In \emph{Proc.\ TACAS}, pp.~337--340, 2008.
+
+\bibitem{lecun1988}
+Y.~LeCun.
+\newblock A theoretical framework for back-propagation.
+\newblock In \emph{Proc.\ 1988 Connectionist Models Summer School}, pp.~21--28, 1988.
+
+\bibitem{lecun2022path}
+Y.~LeCun.
+\newblock A path towards autonomous machine intelligence.
+\newblock \emph{OpenReview Preprint}, 2022.
+
+\bibitem{moura2021lean4}
+L.~de~Moura and S.~Ullrich.
+\newblock The Lean~4 theorem prover and programming language.
+\newblock In \emph{Proc.\ CADE-28}, pp.~625--635, 2021.
+
+\bibitem{paszke2019pytorch}
+A.~Paszke et~al.
+\newblock PyTorch: An imperative style, high-performance deep learning library.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2019.
+
+\bibitem{pineda1987}
+F.~J. Pineda.
+\newblock Generalization of back-propagation to recurrent neural networks.
+\newblock \emph{Physical Review Letters}, 59(19):2229--2232, 1987.
+
+\bibitem{tillet2019triton}
+P.~Tillet, H.~T. Kung, and D.~Cox.
+\newblock Triton: An intermediate language and compiler for tiled neural network computations.
+\newblock In \emph{Proc.\ ACM SIGPLAN Workshop on Machine Learning and Programming Languages (MAPL)}, pp.~10--19, 2019.
+\end{thebibliography}
+
+\end{document}
