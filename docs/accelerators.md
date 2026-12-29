@@ -43,6 +43,7 @@ All acceleration features are **completely optional and switchable**:
 | `make -j$(nproc) NATIVE_ARCH=1` | Add `-march=native` when compiling the `litorch` binary itself (`define-native` always uses `-march=native`) |
 | `make openvino` | Build the optional **OpenVINO** inference extension (`build/liblitorch_ov.so`) |
 | `make USE_XPU=1 triton` / `make USE_CUDA=1 triton` *(auto-built by `make` on macOS)* | Build the **Zero-Python AOT Triton GPU** launcher extension (`build/liblitorch_triton.so`: Apple Silicon Metal/MPS, Intel XPU SPIR-V & CUDA, see [docs/triton.md](triton.md)) |
+| `make pjrt` | Build the optional **StableHLO / XLA / Shardy PJRT** extension (`build/liblitorch_pjrt.so`) for CPU, NVIDIA CUDA, **Google TPU**, ROCm & MPS (see [docs/xla.md](xla.md)) |
 
 A convenience helper script is provided in [scripts/setup_intel_accel.sh](../scripts/setup_intel_accel.sh):
 ```bash

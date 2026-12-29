@@ -1031,6 +1031,15 @@ Capture a fixed-shape CUDA tensor callable `fn` into a native `at::cuda::CUDAGra
   triton-clear-cache!, triton-stats.
   See docs/triton.md and examples/homoiconic-ai/triton_gpu_demo.scm.")
 
+(set-doc! 'xla
+  "Zero-Python StableHLO / XLA / Shardy SPMD Compiler & Native PJRT C-API Runtime (packages/xla, native build/liblitorch_pjrt.so):
+  Load via `(import \"xla\")` (setup plugin & build via `bash scripts/setup_pjrt.sh --cpu|--cuda|--tpu` or `make pjrt`).
+  Compiles LiTorch tensor graphs to StableHLO MLIR + Shardy (`sdy.mesh`, `sdy.sharding`) and runs natively on
+  CPU, NVIDIA CUDA, Google Cloud TPU (`libtpu.so`), AMD ROCm, or Apple MPS via pure-C PJRT plugins.
+  Key APIs: xla-init!, xla-mesh, xla-jit, xla-value-and-grad, xla-grad, xla-autograd,
+  define-xla, define-xla-grad, xla-stablehlo, xla-sharding-constraint, xla-compile-raw, xla-stats.
+  See docs/xla.md and examples/homoiconic-ai/xla_shardy_demo.scm.")
+
 (define-macro (:h . args)
   "Shorthand for `(help ...)` — inspect online documentation for any symbol, topic, class, method, or search string.
 At the REPL, type without outer parentheses:

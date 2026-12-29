@@ -135,6 +135,16 @@
    (make-target . "triton")
    (description . "Zero-Python-at-runtime AOT Triton GPU kernels: homoiconic S-expr DSL, Apple Silicon Metal (MPS), SPIR-V (Intel Arc XPU) & CUBIN/PTX (CUDA) launcher, autograd, and auto-fused forward+backward GPU ops"))
 
+  ((name . "xla")
+   (version . "1.0.0")
+   (kind . local)
+   (path . "packages/xla")
+   (alias . "xla")
+   (native-so . "build/liblitorch_pjrt.so")
+   (setup-script . "scripts/setup_pjrt.sh")
+   (make-target . "pjrt")
+   (description . "Zero-Python StableHLO / XLA / Shardy SPMD compiler and native PJRT C-API runtime (CPU, NVIDIA CUDA, Google Cloud TPU, AMD ROCm, Apple MPS) with JAX-style xla-jit, xla-value-and-grad, and PyTorch autograd interop"))
+
   ((name . "dwim")
    (version . "1.0.0")
    (kind . local)

@@ -255,10 +255,11 @@ OS_SO   := build/liblitorch_os.so
 GUI_SO    := build/liblitorch_qt.so
 OV_SO     := build/liblitorch_ov.so
 TRITON_SO := build/liblitorch_triton.so
+PJRT_SO   := build/liblitorch_pjrt.so
 
 OPTIONAL_SOS := $(if $(HAS_QT_GUI),$(GUI_SO),) $(if $(HAS_VIDEO),$(VIDEO_SO),) $(if $(HAS_TRITON_GPU),$(TRITON_SO),)
 
-.PHONY: all core torch test test-core test-ci test-san test-translate ext data os gui video openvino triton clean
+.PHONY: all core torch test test-core test-ci test-san test-translate ext data os gui video openvino triton pjrt clean
 
 all: $(TARGET) $(TORCH_SO) $(EXT_SO) $(DATA_SO) $(OS_SO) $(OPTIONAL_SOS)
 
@@ -313,6 +314,9 @@ $(TRITON_SO): src/triton_ext.cpp include/litorch_ffi.hpp $(HEADERS) | build
 	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $(TRITON_INCLUDES) $< $(TORCH_LDFLAGS) $(TORCH_LIBS) $(TRITON_EXTRA_LIBS) -ldl -o $@
 endif
 
+$(PJRT_SO): src/pjrt_ext.cpp include/third_party/pjrt_c_api.h include/litorch_ffi.hpp $(HEADERS) | build
+	$(CXX) $(CXXFLAGS) $(SHARED_FLAGS) $(INCLUDES) $< $(TORCH_LDFLAGS) $(TORCH_LIBS) -ldl -o $@
+
 ext: $(EXT_SO)
 data: $(DATA_SO)
 os: $(OS_SO)
@@ -320,6 +324,7 @@ gui: $(GUI_SO)
 video: $(VIDEO_SO)
 openvino: $(OV_SO)
 triton: $(TRITON_SO)
+pjrt: $(PJRT_SO)
 
 # Core Scheme/VM/GC/OOP/Package tests
 test-core: $(TARGET) $(TORCH_SO) $(OS_SO)
@@ -376,6 +381,7 @@ test: all test-ci
 	@if [ -d "$$HOME/Data/imagenet-1k/data" ]; then ./$(TARGET) tests/test_imagenet.scm; fi
 	@if [ -f $(OV_SO) ]; then ./$(TARGET) tests/test_openvino.scm; fi
 	@if [ -f $(TRITON_SO) ]; then ./$(TARGET) tests/test_triton.scm; fi
+	@if [ -f $(PJRT_SO) ]; then ./$(TARGET) tests/test_xla.scm; fi
 
 test-translate: $(TARGET)
 	./$(TARGET) tests/test_translate.scm

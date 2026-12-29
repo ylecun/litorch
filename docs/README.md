@@ -53,6 +53,7 @@ Self-contained core packages organized under `packages/` with `package.scm` mani
 ### Homoiconic DL Compiler, Symbolic AI, Reasoning & World Models
 18. **[Homoiconic Deep Learning Compiler Suite (`packages/dl_opt`, `packages/shape_verify`, `packages/ad_compile`)](dl_compiler.md)** — Algebraic/numerical DL graph rewrites, optimal DP MatMul parenthesization, CSE, automatic C++17 autograd kernel fusion (`define-optimized`), `Conv2d+BatchNorm2d` folding, Z3 static symbolic shape verification & backwards shape synthesis (`verify-model-shapes`, `solve-valid-input-shape`), and source-to-source Reverse/Forward AD compiled to zero-tape OpenMP C++17 kernels (`define-native-vjp`, `define-native-jvp`).
 19. **[Zero-Python AOT Triton GPU Kernels (`packages/triton`)](triton.md)** — Homoiconic S-expression Triton DSL (`define-triton`), inline `@triton.jit` Python (`define-triton-py`), custom autograd GPU ops (`define-triton-autograd`), and automatic forward + analytical backward GPU kernel fusion (`define-triton-fused`) compiled AOT to Apple Metal (`.metal` on Apple Silicon MPS), SPIR-V (Intel Arc XPU), or CUBIN/PTX (NVIDIA CUDA) and launched directly on PyTorch's GPU stream with zero Python at runtime.
+20. **[StableHLO / XLA / Shardy via PJRT (`packages/xla`)](xla.md)** — Zero-Python OpenXLA compiler & native PJRT C-API runtime (`build/liblitorch_pjrt.so`) supporting CPU, NVIDIA CUDA, **Google Cloud TPU** (`libtpu.so`), AMD ROCm, and Apple MPS: JAX-style `xla-jit`, fused forward+backward `xla-value-and-grad`, homoiconic `define-xla`/`define-xla-grad`, automatic multi-device Shardy SPMD (`xla-mesh`, `xla-sharding-constraint`), and PyTorch `xla-autograd` interop.
 19. **[Symbolic Codegen & Z3 SMT (`packages/sym`, `packages/z3`)](advanced_libraries.md)** — Symbolic algebra & differentiation → fused C++17/GPU autograd kernels (`packages/sym`) and Microsoft Z3 SMT solver dynamic FFI bridge (`packages/z3`).
 20. **[Execution Tracing for Code World Models (`packages/trace`)](tracing.md)** — Zero-overhead C++ VM execution tracer (`trace-run`) recording `(state_t, instruction, state_t1, delta)` JSONL/S-expr trajectories with call stacks, locals, OOP fields, and PyTorch tensor summaries.
 21. **[DWIM Code Synthesis & Bidirectional PyTorch ↔ LiTorch Translators (`packages/dwim`, `packages/translate`, `packages/py_compat`)](translators.md)** — Compile-time natural-language code synthesis via Antigravity (`dwim`/`define-dwim`, `agy login` setup, custom backends), plus 100% local offline PyTorch ↔ LiTorch AST transpilers (`scripts/torch2litorch.py`, `scripts/litorch2torch`), `torch.fx` + `.safetensors` exporter, and in-REPL `(torch->litorch ...)` / `(litorch->torch ...)` / `(eval-pytorch ...)`.
@@ -104,6 +105,7 @@ make -j$(nproc) USE_XPU=0
 # Optional core native SDK extensions (each has a helper script in scripts/ where needed)
 make gui        # Qt 6 GUI & IDE extension (liblitorch_qt.so)
 make triton     # AOT Triton GPU kernel launcher (liblitorch_triton.so)
+make pjrt       # StableHLO / XLA / Shardy PJRT C-API runtime (liblitorch_pjrt.so)
 make openvino   # Intel OpenVINO NPU/GPU/CPU inference (scripts/setup_intel_accel.sh)
 make video      # V4L2 camera + FFmpeg video I/O (scripts/setup_ffmpeg.sh)
 
@@ -301,6 +303,7 @@ LiTorch uses local disk caches so downloaded model weights, compiled C++17 kerne
 | `src/os_ext.cpp` | Zero-dependency C++17 POSIX, filesystem, subprocess/pipeline, socket, time, regex & crypto extension (`liblitorch_os.so`) |
 | `src/gui_qt.cpp` | Qt 6 GUI & IDE extension (`liblitorch_qt.so`) |
 | `src/triton_ext.cpp`, `src/triton_mps.mm` | Zero-Python AOT Triton GPU kernel launcher (`liblitorch_triton.so`: Apple Metal/MPS, SPIR-V & CUBIN/PTX) |
+| `src/pjrt_ext.cpp` | Zero-Python OpenXLA PJRT C-API extension (`liblitorch_pjrt.so`: StableHLO + Shardy on CPU, CUDA, Google TPU, ROCm & MPS) |
 | `src/video_ext.cpp`, `src/video_macos.mm` | V4L2 (Linux) / AVFoundation (macOS) camera capture & FFmpeg video I/O extensions |
 | `src/openvino_ext.cpp` | Optional OpenVINO C++17 inference extension (`liblitorch_ov.so`) for NPU/GPU/CPU |
 | `src/main.cpp`, `src/platform.hpp` | CLI driver (`--worker`, `--serve`), platform detection, and GNU Readline REPL |
