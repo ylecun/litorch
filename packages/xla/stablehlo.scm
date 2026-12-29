@@ -157,6 +157,30 @@ Example:
          (string-append "    " oname " = sdy.sharding_constraint " (aname 0)
                         " " sh-inner " : " otype)))
 
+      ((eq? op 'iota)
+       (string-append "    " oname " = stablehlo.iota dim = "
+                      (number->string (dict-ref attrs 'dim)) " : " otype))
+
+      ((eq? op 'slice)
+       (let* ((starts (dict-ref attrs 'starts))
+              (limits (dict-ref attrs 'limits))
+              (ranges (map (lambda (s e)
+                             (string-append (number->string s) ":" (number->string e)))
+                           starts limits)))
+         (string-append "    " oname " = stablehlo.slice " (aname 0)
+                        " [" (string-join ranges ", ") "]"
+                        " : (" (atype 0) ") -> " otype)))
+
+      ((eq? op 'pad)
+       (let* ((lows (dict-ref attrs 'lows))
+              (highs (dict-ref attrs 'highs))
+              (ints (map (lambda (_) "0") lows)))
+         (string-append "    " oname " = stablehlo.pad " (aname 0) ", " (aname 1)
+                        ", low = [" (string-join (map number->string lows) ", ") "]"
+                        ", high = [" (string-join (map number->string highs) ", ") "]"
+                        ", interior = [" (string-join ints ", ") "]"
+                        " : (" (atype 0) ", " (atype 1) ") -> " otype)))
+
       ;; Standard binary elementwise StableHLO ops
       ((memq op '(add sub mul div pow maximum minimum))
        (let ((hlo-op (cond ((eq? op 'add)     "stablehlo.add")

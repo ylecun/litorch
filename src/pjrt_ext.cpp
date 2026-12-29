@@ -213,6 +213,7 @@ static std::mutex g_pjrt_mu;
 static std::vector<std::unique_ptr<PjrtClientBox>> g_clients;
 static std::vector<std::unique_ptr<PjrtExecBox>> g_execs;
 static std::vector<std::unique_ptr<PjrtBufferBox>> g_buffers;
+static std::vector<int64_t> g_free_buffer_ids;
 
 PjrtClientBox* get_client(int64_t cid) {
     std::lock_guard<std::mutex> lk(g_pjrt_mu);
@@ -244,6 +245,12 @@ int64_t register_buffer(int64_t client_id, const PJRT_Api* api, PJRT_Buffer* buf
     b->api = api;
     b->buffer = buf;
     std::lock_guard<std::mutex> lk(g_pjrt_mu);
+    if (!g_free_buffer_ids.empty()) {
+        int64_t id = g_free_buffer_ids.back();
+        g_free_buffer_ids.pop_back();
+        g_buffers[static_cast<size_t>(id)] = std::move(b);
+        return id;
+    }
     g_buffers.push_back(std::move(b));
     return static_cast<int64_t>(g_buffers.size() - 1);
 }
@@ -389,6 +396,14 @@ extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
             }
         }
 
+        // Default XLA GPU BFC allocator to on-demand allocation (unless user explicitly set
+        // XLA_PYTHON_CLIENT_PREALLOCATE / XLA_PYTHON_CLIENT_MEM_FRACTION) so LibTorch CUDA
+        // and OpenXLA CUDA coexist cleanly in the same GPU process without grabbing 75% VRAM.
+#ifndef _WIN32
+        if (!std::getenv("XLA_PYTHON_CLIENT_MEM_FRACTION")) {
+            setenv("XLA_PYTHON_CLIENT_PREALLOCATE", "false", 0);
+        }
+#endif
         void* dl = dlopen(path.c_str(), RTLD_LAZY | RTLD_LOCAL);
         if (!dl) {
             const char* e = dlerror();
@@ -655,8 +670,9 @@ extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
         std::unique_ptr<PjrtBufferBox> owned;
         {
             std::lock_guard<std::mutex> lk(g_pjrt_mu);
-            if (bid >= 0 && static_cast<size_t>(bid) < g_buffers.size()) {
+            if (bid >= 0 && static_cast<size_t>(bid) < g_buffers.size() && g_buffers[static_cast<size_t>(bid)]) {
                 owned = std::move(g_buffers[static_cast<size_t>(bid)]);
+                g_free_buffer_ids.push_back(bid);
             }
         }
         if (owned && owned->buffer) {
@@ -873,5 +889,75 @@ extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
             out_ids.push_back(Val::make_int(register_buffer(eb->client_id, eb->api, ob)));
         }
         return vec_to_list(out_ids);
+    });
+
+    // (pjrt-execute-spmd! exec-id per-device-buf-id-lists) -> list of per-device output buf-id lists
+    def("pjrt-execute-spmd!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        if (args.size() != 2) {
+            throw LispError("pjrt-execute-spmd!: expects (exec-id per-device-buf-id-lists)");
+        }
+        PjrtExecBox* eb = get_exec(args[0].as_int());
+        auto dev_lists = list_to_vec(args[1], "pjrt-execute-spmd! per-device-buf-id-lists");
+        if (dev_lists.size() != eb->num_devices) {
+            throw LispError("pjrt-execute-spmd!: expected " + std::to_string(eb->num_devices) +
+                            " device argument lists, got " + std::to_string(dev_lists.size()));
+        }
+
+        size_t ndev = eb->num_devices;
+        size_t nargs = 0;
+        std::vector<std::vector<PJRT_Buffer*>> in_bufs(ndev);
+        for (size_t d = 0; d < ndev; ++d) {
+            auto d_vals = list_to_vec(dev_lists[d], "pjrt-execute-spmd! device args");
+            if (d == 0) nargs = d_vals.size();
+            else if (d_vals.size() != nargs) {
+                throw LispError("pjrt-execute-spmd!: all devices must receive the same number of arguments");
+            }
+            in_bufs[d].reserve(nargs);
+            for (const Val& v : d_vals) {
+                in_bufs[d].push_back(get_buffer(v.as_int())->buffer);
+            }
+        }
+
+        std::vector<PJRT_Buffer* const*> arg_ptrs(ndev, nullptr);
+        std::vector<std::vector<PJRT_Buffer*>> out_bufs(ndev, std::vector<PJRT_Buffer*>(eb->num_outputs, nullptr));
+        std::vector<PJRT_Buffer**> out_ptrs(ndev, nullptr);
+        std::vector<PJRT_Event*> done_evs(ndev, nullptr);
+        for (size_t d = 0; d < ndev; ++d) {
+            arg_ptrs[d] = in_bufs[d].empty() ? nullptr : in_bufs[d].data();
+            out_ptrs[d] = out_bufs[d].empty() ? nullptr : out_bufs[d].data();
+        }
+
+        PJRT_ExecuteOptions eopts{};
+        eopts.struct_size = PJRT_ExecuteOptions_STRUCT_SIZE;
+
+        PJRT_LoadedExecutable_Execute_Args exa{};
+        exa.struct_size = PJRT_LoadedExecutable_Execute_Args_STRUCT_SIZE;
+        exa.executable = eb->loaded_exec;
+        exa.options = &eopts;
+        exa.argument_lists = arg_ptrs.data();
+        exa.num_devices = ndev;
+        exa.num_args = nargs;
+        exa.output_lists = out_ptrs.data();
+        exa.device_complete_events = done_evs.data();
+        exa.execute_device = nullptr;
+
+        check_pjrt_error(eb->api, eb->api->PJRT_LoadedExecutable_Execute(&exa), "PJRT_LoadedExecutable_Execute (SPMD)");
+        for (size_t d = 0; d < ndev; ++d) {
+            if (done_evs[d]) {
+                await_and_destroy_event(eb->api, done_evs[d], "PJRT_LoadedExecutable_Execute (SPMD) await");
+            }
+        }
+
+        std::vector<Val> dev_outs;
+        dev_outs.reserve(ndev);
+        for (size_t d = 0; d < ndev; ++d) {
+            std::vector<Val> one_dev;
+            one_dev.reserve(eb->num_outputs);
+            for (PJRT_Buffer* ob : out_bufs[d]) {
+                one_dev.push_back(Val::make_int(register_buffer(eb->client_id, eb->api, ob)));
+            }
+            dev_outs.push_back(vec_to_list(one_dev));
+        }
+        return vec_to_list(dev_outs);
     });
 }

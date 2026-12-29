@@ -15,10 +15,11 @@
 (println "  LiTorch StableHLO / XLA / Shardy via Native PJRT C-API Demo")
 (println "=========================================================================")
 
-(unless (xla-available?)
-  (println "No PJRT plugin installed yet. Run:")
-  (println "  bash scripts/setup_pjrt.sh --cpu    # or --cuda / --tpu")
-  (exit 0))
+(if (not (xla-available?))
+    (begin
+      (println "No PJRT plugin installed yet. Run:")
+      (println "  bash scripts/setup_pjrt.sh --cpu    # or --cuda / --tpu / --mps"))
+    (begin
 
 ;; Use 4 virtual devices on CPU so Shardy's 2x2 SPMD partitioner runs live!
 (if (file-exists? ".opt/pjrt/lib/pjrt_c_api_cpu_plugin.so")
@@ -108,4 +109,4 @@
            "| dW norm:" (tensor-item (tensor-sqrt (tensor-sum (* (tensor-grad w) (tensor-grad w)))))))
 
 (println "\n--- 5. PJRT Runtime Stats ---")
-(println " " (xla-stats))
+(println " " (xla-stats))))

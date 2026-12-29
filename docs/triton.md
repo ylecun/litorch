@@ -259,39 +259,13 @@ Because LiTorch code is homoiconic S-expressions, `define-triton-fused` inspects
 
 ---
 
-## 4. Verified Live Benchmarks
+## 4. Benchmarks
 
-### NVIDIA H200 (Hopper `sm_90a` — CUDA / CUBIN)
+All verified kernel and end-to-end model benchmarks across **NVIDIA H200 SXM (`cuda` CUBIN)**, **Apple Silicon M5 (`mps` native `.metal`)**, and **Intel Arc 140V (`xpu` SPIR-V)** — including head-to-head comparisons against **OpenXLA / PJRT (`packages/xla`)**, **PyTorch Eager**, and **Python `torch.compile`** — now live on a dedicated page:
 
-Measured on Linux (**NVIDIA H200 SXM**, 141 GB HBM3e @ 4.8 TB/s, PyTorch `2.15.0+cu132`, CUDA `13.4`, Triton `3.9.0`; sustained `[8192 × 8192]` BF16 Tensor Core GEMM = **795.7 TFLOPS**):
-
-| Workload | Eager PyTorch CUDA | Fused AOT Triton CUBIN | Speedup |
-|---|---:|---:|---:|
-| BF16 `RMSNorm` (`[65536 × 4096]`, LLM batch) | 1.68 ms | **0.304 ms** | **5.50×** |
-| Streaming `triton-cross-entropy` (`N=4096, V=128256` Llama-3 vocab) | 2.80 ms | **0.428 ms** | **6.53×** |
-| `dl_opt` `define-optimized` (9-op gated block, `67M` fp32 = 805 MB I/O) | 0.948 ms | **0.188 ms** *(4.28 TB/s)* | **5.03×** |
-
-### Apple Silicon (Apple M5 — Metal / MPS)
-
-Measured on macOS (**Apple M5 GPU**, Metal Shading Language `.metal` + PyTorch `MPSStream`) with `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` (zero Python even on cache misses):
-
-| Workload | Eager PyTorch MPS | Fused Triton Metal (`.metal`) | Speedup |
-|---|---:|---:|---:|
-| `nnlib` `RMSNorm` (`[4096 × 1024]`, auto-dispatched) | 1.48 ms | **0.29 ms** | **5.03×** |
-| Streaming `triton-cross-entropy` (`N=512, V=32000` LLM vocab) | 2.19 ms | **0.53 ms** | **4.11×** |
-| `dl_opt` `define-optimized` (9-op gated block, 4M floats) | 2.75 ms | **0.47 ms** | **5.89×** |
-
-### Intel Arc 140V (XPU / SPIR-V)
-
-Measured on Intel Core Ultra 200V (**Intel Arc Graphics 140V**, 64 EUs, Lunar Lake) with `./litorch examples/homoiconic-ai/triton_gpu_demo.scm` (zero Python at runtime):
-
-| Workload | Eager PyTorch XPU | Fused AOT Triton SPIR-V | Speedup |
-|---|---:|---:|---:|
-| `nnlib` `RMSNorm` (`[4096 × 1024]`, auto-dispatched) | 1.60 ms | **0.64 ms** | **2.49×** |
-| Streaming `triton-cross-entropy` (`N=512, V=32000` LLM vocab) | 1.60 ms | **0.66 ms** | **2.41×** |
-| `dl_opt` `define-optimized` (9-op gated block, 4M floats) | 3.74 ms | **0.81 ms** | **4.62×** |
-
-For full end-to-end MLP, ResNet-18, Transformer, and GPT benchmarks combining Triton with AMP `bfloat16`, OpenMP, `PrefetchDataLoader`, and OpenVINO — plus Intel, Apple Silicon, NVIDIA, and AMD playbooks — see the **[Performance & Optimization Guide](optimization_guide.md)**.
+- **[LiTorch Benchmarks: NVIDIA H200, Apple Silicon & Intel Arc](benchmarks.md)**
+- Reproducible scripts: [`examples/homoiconic-ai/triton_gpu_demo.scm`](../examples/homoiconic-ai/triton_gpu_demo.scm), [`examples/homoiconic-ai/xla_gpu_bench.scm`](../examples/homoiconic-ai/xla_gpu_bench.scm), and [`examples/core/optimization_bench.scm`](../examples/core/optimization_bench.scm)
+- End-to-end optimization playbook: **[Performance & Optimization Guide](optimization_guide.md)**
 
 ---
 

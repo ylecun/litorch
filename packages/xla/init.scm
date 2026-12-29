@@ -39,13 +39,15 @@
     (ffi-load-extension so)))
 
 ;; Load IR tracer, source-to-source Reverse-Mode AD, and StableHLO+Shardy emitter
-(let ((pkg-dir (let ((p (resolve-load-path "packages/xla/ir.scm")))
-                 (if p
-                     (substring p 0 (- (string-length p) (string-length "/ir.scm")))
-                     "packages/xla"))))
-  (load (string-append pkg-dir "/ir.scm"))
-  (load (string-append pkg-dir "/ad.scm"))
-  (load (string-append pkg-dir "/stablehlo.scm")))
+(define *xla-pkg-dir*
+  (let ((p (resolve-load-path "packages/xla/ir.scm")))
+    (if p
+        (substring p 0 (- (string-length p) (string-length "/ir.scm")))
+        "packages/xla")))
+
+(load (string-append *xla-pkg-dir* "/ir.scm"))
+(load (string-append *xla-pkg-dir* "/ad.scm"))
+(load (string-append *xla-pkg-dir* "/stablehlo.scm"))
 
 ;; ==================== Plugin Discovery & Client Lifecycle ====================
 
@@ -171,6 +173,42 @@ Examples:
   "Clear cached compiled PJRT executables."
   (set! *xla-exec-cache* (make-dict))
   #t)
+
+;; ==================== Persistent On-Device PJRT Buffer Helpers ====================
+
+(define (xla-device-put t . rest)
+  "Transfer Tensor `t` to persistent PJRT device memory on `device-idx` (default 0).
+Passing persistent buffer handles directly to `xla-jit` / `xla-value-and-grad` / `define-xla`
+executes 100% on-device via `pjrt-execute!` with zero host copies and returns persistent buffer handle(s)."
+  (let ((cid (%xla-ensure-client!))
+        (dev (if (pair? rest) (car rest) 0)))
+    (pjrt-buffer-from-tensor cid t dev)))
+
+(define (xla-device-get buf)
+  "Copy a persistent PJRT device buffer handle (or nested list of handles) back to host Tensor(s)."
+  (cond
+    ((integer? buf) (pjrt-buffer->tensor buf))
+    ((pair? buf)    (map xla-device-get buf))
+    (else           buf)))
+
+(define (xla-device-free! buf)
+  "Free a persistent PJRT device buffer handle (or nested list of handles)."
+  (cond
+    ((integer? buf) (pjrt-buffer-free! buf))
+    ((pair? buf)    (for-each xla-device-free! buf))
+    (else           (void))))
+
+(define (xla-shard-put t mesh sharding)
+  "Shard Tensor `t` across `mesh` according to `sharding` and place each shard into persistent PJRT memory on devices `0..N-1`."
+  (let* ((cid (%xla-ensure-client!))
+         (shards (xla-shard-tensor t mesh sharding))
+         (ndev (length shards)))
+    (map (lambda (d s) (pjrt-buffer-from-tensor cid s d))
+         (%xla-range 0 ndev) shards)))
+
+(define (xla-unshard-get shard-bufs mesh sharding)
+  "Fetch a list of per-device PJRT buffer handles back to host and reassemble into one logical Tensor."
+  (xla-unshard-tensor (map pjrt-buffer->tensor shard-bufs) mesh sharding))
 
 ;; ==================== Shardy Tensor Sharding & Unsharding Helpers ====================
 
@@ -339,37 +377,86 @@ Options: `'grad? #f`, `'argnums #f`, `'mesh #f`, `'in-shardings #f`, `'out-shard
                   (%xla-trace-fn fn specs))))
       (xla-graph->stablehlo g name 'mesh mesh 'in-shardings in-shs 'out-shardings out-shs))))
 
+(define (%xla-arg-spec x mesh sharding)
+  (cond
+    ((tensor? x) (cons (tensor-shape x) (tensor-dtype x)))
+    ((integer? x)
+     (let ((info (pjrt-buffer-info x)))
+       (cons (dict-ref info 'shape) (dict-ref info 'dtype))))
+    ;; Sharded per-device buffer list `(buf0 buf1 ...)` -> reconstruct logical global shape!
+    ((and mesh (pair? x) (integer? (car x)))
+     (let* ((info (pjrt-buffer-info (car x)))
+            (lsh (dict-ref info 'shape))
+            (dt (dict-ref info 'dtype))
+            (rk (length lsh))
+            (eff-sh (if (or (not sharding) (eq? sharding 'replicated))
+                        (let loop ((i 0) (acc '())) (if (>= i rk) acc (loop (+ i 1) (cons #f acc))))
+                        sharding))
+            (co0 (car (map (lambda (d) (%xla-mesh-coords mesh d)) '(0))))
+            (gsh (let loop ((d 0) (ls lsh) (acc '()))
+                   (if (null? ls)
+                       (reverse acc)
+                       (let ((scnt (cdr (%xla-shard-index-and-count mesh co0 (list-ref eff-sh d)))))
+                         (loop (+ d 1) (cdr ls) (cons (* (car ls) scnt) acc)))))))
+       (cons gsh dt)))
+    (else (error "xla: expected Tensor or PJRT buffer handle, got" x))))
+
 (define (%xla-run-compiled eid args mesh in-shs out-shs)
-  (if (not mesh)
-      (pjrt-run! eid args)
-      (let* ((ndev (dict-ref mesh 'num-devices))
-             (nargs (length args))
-             ;; Shard each logical input tensor across the mesh devices
-             (sharded-by-arg
-               (let loop ((i 0) (xs args) (acc '()))
-                 (if (null? xs)
-                     (reverse acc)
-                     (let ((sh (if in-shs (list-ref in-shs i) #f)))
-                       (loop (+ i 1) (cdr xs) (cons (xla-shard-tensor (car xs) mesh sh) acc))))))
-             ;; Transpose [arg][dev] -> [dev][arg]
-             (per-dev-args
-               (map (lambda (d)
-                      (map (lambda (a) (list-ref (list-ref sharded-by-arg a) d))
-                           (%xla-range 0 nargs)))
-                    (%xla-range 0 ndev)))
-             (per-dev-outs (pjrt-run-spmd! eid per-dev-args))
-             (nouts (length (car per-dev-outs))))
-        ;; Unshard each output tensor back to its logical shape
-        (map (lambda (o)
-               (let ((shards (map (lambda (d) (list-ref (list-ref per-dev-outs d) o))
-                                  (%xla-range 0 ndev)))
-                     (osh (if out-shs (list-ref out-shs o) #f)))
-                 (xla-unshard-tensor shards mesh osh)))
-             (%xla-range 0 nouts)))))
+  (cond
+    ;; Fast path 1: single-device persistent on-device PJRT buffers (zero host copies!)
+    ((and (not mesh) (pair? args) (integer? (car args)))
+     (pjrt-execute! eid args))
+    ;; Fast path 2: multi-device Shardy SPMD persistent per-device PJRT buffers (zero PCIe copies!)
+    ((and mesh (pair? args) (pair? (car args)) (integer? (caar args)))
+     (let* ((ndev (dict-ref mesh 'num-devices))
+            (nargs (length args))
+            (per-dev-bufs
+              (map (lambda (d)
+                     (map (lambda (a) (list-ref (list-ref args a) d))
+                          (%xla-range 0 nargs)))
+                   (%xla-range 0 ndev)))
+            (per-dev-outs (pjrt-execute-spmd! eid per-dev-bufs))
+            (nouts (length (car per-dev-outs))))
+       ;; Transpose `[dev][out]` -> `[out][dev]` so each output is a shard-buffer list matching `xla-shard-put`!
+       (map (lambda (o)
+              (map (lambda (d) (list-ref (list-ref per-dev-outs d) o))
+                   (%xla-range 0 ndev)))
+            (%xla-range 0 nouts))))
+    ;; Standard Tensor path (single-device)
+    ((not mesh)
+     (pjrt-run! eid args))
+    ;; Standard Tensor path (multi-device Shardy SPMD)
+    (else
+     (let* ((ndev (dict-ref mesh 'num-devices))
+            (nargs (length args))
+            ;; Shard each logical input tensor across the mesh devices
+            (sharded-by-arg
+              (let loop ((i 0) (xs args) (acc '()))
+                (if (null? xs)
+                    (reverse acc)
+                    (let ((sh (if in-shs (list-ref in-shs i) #f)))
+                      (loop (+ i 1) (cdr xs) (cons (xla-shard-tensor (car xs) mesh sh) acc))))))
+            ;; Transpose [arg][dev] -> [dev][arg]
+            (per-dev-args
+              (map (lambda (d)
+                     (map (lambda (a) (list-ref (list-ref sharded-by-arg a) d))
+                          (%xla-range 0 nargs)))
+                   (%xla-range 0 ndev)))
+            (per-dev-outs (pjrt-run-spmd! eid per-dev-args))
+            (nouts (length (car per-dev-outs))))
+       ;; Unshard each output tensor back to its logical shape
+       (map (lambda (o)
+              (let ((shards (map (lambda (d) (list-ref (list-ref per-dev-outs d) o))
+                                 (%xla-range 0 ndev)))
+                    (osh (if out-shs (list-ref out-shs o) #f)))
+                (xla-unshard-tensor shards mesh osh)))
+            (%xla-range 0 nouts))))))
 
 (define (xla-jit fn . opts)
   "Compile a functional LiTorch procedure `fn` via StableHLO -> XLA (+ optional Shardy SPMD) -> PJRT.
 Caches the compiled `PJRT_LoadedExecutable` per `(input shapes, dtypes, mesh, shardings)`.
+Accepts either `Tensor` arguments (returning `Tensor`s) or persistent `xla-device-put` / `xla-shard-put`
+buffer handles (executing 100% on-device with zero host copies and returning buffer handle(s)).
 Options: `'mesh <xla-mesh>`, `'in-shardings <list>`, `'out-shardings <list>`, `'name <str>`."
   (let ((cfg (make-dict)))
     (let loop ((xs opts))
@@ -383,7 +470,11 @@ Options: `'mesh <xla-mesh>`, `'in-shardings <list>`, `'out-shardings <list>`, `'
            (fn-id (hash-string (format "~a|~a" name (time-ms)))))
       (lambda args
         (let* ((cid (%xla-ensure-client!))
-               (specs (map (lambda (t) (cons (tensor-shape t) (tensor-dtype t))) args))
+               (specs (let loop ((i 0) (xs args) (acc '()))
+                        (if (null? xs)
+                            (reverse acc)
+                            (loop (+ i 1) (cdr xs)
+                                  (cons (%xla-arg-spec (car xs) mesh (and in-shs (list-ref in-shs i))) acc)))))
                (key (%xla-spec-key fn-id specs mesh in-shs out-shs #f #f))
                (eid (%xla-compile-cached
                       cid key
@@ -399,8 +490,8 @@ Options: `'mesh <xla-mesh>`, `'in-shardings <list>`, `'out-shardings <list>`, `'
 
 (define (xla-value-and-grad fn . opts)
   "Compile `fn` (returning a scalar loss) + its EXACT reverse-mode gradients into ONE fused XLA/Shardy executable!
-Returns `(cons loss grads-list)` (or `(list loss grad0 grad1 ...)` — specifically `(list loss grads)` where
-`grads` is a list of gradient tensors matching `'argnums`, default all inputs).
+Returns `(list loss grads)` where `grads` is a list of gradient Tensors (or persistent device buffer handles
+when called with `xla-device-put` / `xla-shard-put` buffers) matching `'argnums` (default all inputs).
 Options: `'argnums <list-of-int>`, `'mesh <xla-mesh>`, `'in-shardings <list>`, `'name <str>`."
   (let ((cfg (make-dict)))
     (let loop ((xs opts))
@@ -414,7 +505,11 @@ Options: `'argnums <list-of-int>`, `'mesh <xla-mesh>`, `'in-shardings <list>`, `
            (fn-id (hash-string (format "vag|~a|~a" name (time-ms)))))
       (lambda args
         (let* ((cid (%xla-ensure-client!))
-               (specs (map (lambda (t) (cons (tensor-shape t) (tensor-dtype t))) args))
+               (specs (let loop ((i 0) (xs args) (acc '()))
+                        (if (null? xs)
+                            (reverse acc)
+                            (loop (+ i 1) (cdr xs)
+                                  (cons (%xla-arg-spec (car xs) mesh (and in-shs (list-ref in-shs i))) acc)))))
                (eff-argnums (or argnums (%xla-range 0 (length args))))
                ;; Output shardings: scalar loss is replicated (#f), each grad inherits its input's sharding!
                (out-shs (if (and mesh in-shs)
@@ -528,3 +623,6 @@ Usage:
          (rewritten (%xla-rewrite-expr expr)))
     `(define ,fname
        (,xla-value-and-grad (lambda ,params ,rewritten) 'name ,(symbol->string fname)))))
+
+;; Load generic `lib/nnlib` Module -> OpenXLA/PJRT compiler (`XlaModule`, `xla-compile-module`)
+(load (string-append *xla-pkg-dir* "/module.scm"))

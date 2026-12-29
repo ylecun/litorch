@@ -312,12 +312,41 @@
                     'rhs-contract (list batch-rank))))))
 
 (define (xla-linear x weight . rest)
-  "Affine linear layer `y = x @ W^T + b` (optional bias `b`)."
-  (let* ((wt (xla-transpose weight))
-         (y  (xla-matmul x wt)))
-    (if (and (pair? rest) (car rest))
-        (xla-add y (car rest))
-        y)))
+  "Affine linear layer `y = x @ W^T + b` (optional bias `b`).
+Supports arbitrary input rank >= 2 (`[B, In]`, `[B, T, In]`, `[..., In]`)."
+  (let* ((vx (%xla-ensure-val x 'float32))
+         (sh (%xla-val-shape vx))
+         (rk (length sh))
+         (wt (xla-transpose weight))
+         (out-dim (car (%xla-val-shape weight))))
+    (unless (>= rk 2)
+      (error "xla-linear: expects input rank >= 2, got" sh))
+    (if (= rk 2)
+        (let ((y (xla-matmul vx wt)))
+          (if (and (pair? rest) (car rest))
+              (xla-add y (car rest))
+              y))
+        (let* ((lead (%xla-list-take sh (- rk 1)))
+               (in-dim (list-ref sh (- rk 1)))
+               (m (let loop ((ds lead) (p 1))
+                    (if (null? ds) p (loop (cdr ds) (* p (car ds))))))
+               (flat (xla-reshape vx (list m in-dim)))
+               (y2d  (xla-matmul flat wt))
+               (yb   (if (and (pair? rest) (car rest))
+                         (xla-add y2d (car rest))
+                         y2d)))
+          (xla-reshape yb (append lead (list out-dim)))))))
+
+(define (xla-iota shape dim . rest)
+  "Create a tensor of `shape` filled with index coordinates `0..shape[dim]-1` along `dim` (default dtype `'int32`)."
+  (let* ((dt (if (pair? rest) (car rest) 'int32))
+         (d  (%xla-norm-axis dim (length shape))))
+    (%xla-emit! 'iota '() shape dt 'dim d)))
+
+(define (xla-slice x starts limits)
+  "Extract static sub-tensor `x[starts[0]:limits[0], ...]` (unit stride).
+Also accepts `(xla-slice x dim start end)` 4-argument shorthand."
+  (error "internal: overridden below"))
 
 (define (xla-sum x . rest)
   "Sum reduction over optional `axes` (int or list, default all) and optional `keepdims?` (default #f)."
@@ -406,6 +435,87 @@
   (let ((vx (%xla-ensure-val x 'float32)))
     (%xla-emit! 'sharding-constraint (list vx) (%xla-val-shape vx) (%xla-val-dtype vx)
                 'sharding sharding-spec)))
+
+(define (xla-slice x a1 a2 . rest)
+  "Slice tensor `x`:
+  - `(xla-slice x starts-list limits-list)` — full N-D static slice
+  - `(xla-slice x dim start end)` — single-axis slice shorthand"
+  (let* ((vx (%xla-ensure-val x 'float32))
+         (sh (%xla-val-shape vx))
+         (rk (length sh)))
+    (if (pair? rest)
+        (let* ((dim (%xla-norm-axis a1 rk))
+               (st  a2)
+               (en  (car rest))
+               (starts (let loop ((i 0) (acc '()))
+                         (if (>= i rk) (reverse acc)
+                             (loop (+ i 1) (cons (if (= i dim) st 0) acc)))))
+               (limits (let loop ((i 0) (s sh) (acc '()))
+                         (if (>= i rk) (reverse acc)
+                             (loop (+ i 1) (cdr s) (cons (if (= i dim) en (car s)) acc)))))
+               (out-sh (map - limits starts)))
+          (%xla-emit! 'slice (list vx) out-sh (%xla-val-dtype vx)
+                      'starts starts 'limits limits))
+        (let ((out-sh (map - a2 a1)))
+          (%xla-emit! 'slice (list vx) out-sh (%xla-val-dtype vx)
+                      'starts a1 'limits a2)))))
+
+(define (xla-pad x pad-val lows highs)
+  "Pad tensor `x` with scalar `pad-val` by `lows` and `highs` elements per axis (`interior = 0`)."
+  (let* ((vx (%xla-ensure-val x 'float32))
+         (dt (%xla-val-dtype vx))
+         (pv (%xla-cast-if-needed (%xla-ensure-val pad-val dt) dt))
+         (sh (%xla-val-shape vx))
+         (out-sh (map (lambda (d lo hi) (+ d lo hi)) sh lows highs)))
+    (%xla-emit! 'pad (list vx pv) out-sh dt 'lows lows 'highs highs)))
+
+(define (xla-chunk x chunks . rest)
+  "Split tensor `x` into `chunks` equal slices along `dim` (default `-1`)."
+  (let* ((vx (%xla-ensure-val x 'float32))
+         (sh (%xla-val-shape vx))
+         (rk (length sh))
+         (dim (%xla-norm-axis (if (pair? rest) (car rest) -1) rk))
+         (dlen (list-ref sh dim))
+         (step (quotient dlen chunks)))
+    (unless (= (* step chunks) dlen)
+      (error "xla-chunk: dimension size not divisible by chunks" dlen chunks))
+    (map (lambda (c)
+           (xla-slice vx dim (* c step) (* (+ c 1) step)))
+         (%xla-range 0 chunks))))
+
+(define (xla-sdpa q k v . opts)
+  "Scaled Dot-Product Attention over `[B, H, T_q, Hd]` (`'causal? #t|#f`, `'mask <val>`).
+When `'causal? #t`, synthesizes the lower-triangular mask directly in StableHLO via `stablehlo.iota`."
+  (let ((causal? #f)
+        (mask #f))
+    (let loop ((xs opts))
+      (when (pair? xs)
+        (cond ((eq? (car xs) 'causal?) (set! causal? (cadr xs)) (loop (cddr xs)))
+              ((eq? (car xs) 'mask)    (set! mask (cadr xs))    (loop (cddr xs)))
+              (else (loop (cdr xs))))))
+    (let* ((qsh (%xla-val-shape q))
+           (ksh (%xla-val-shape k))
+           (rk  (length qsh))
+           (tq  (list-ref qsh (- rk 2)))
+           (tk  (list-ref ksh (- rk 2)))
+           (hd  (list-ref qsh (- rk 1)))
+           (kt  (xla-transpose k (- rk 2) (- rk 1)))
+           (sc  (xla-mul (xla-matmul q kt) (/ 1.0 (sqrt (* 1.0 hd)))))
+           (dt  (%xla-val-dtype sc))
+           (sc-m (cond
+                   (mask (xla-add sc mask))
+                   (causal?
+                    (let* ((r (xla-iota (list tq tk) 0 'int32))
+                           (c (xla-iota (list tq tk) 1 'int32))
+                           (valid (xla-reshape (xla-le c r)
+                                               (append (map (lambda (_) 1) (%xla-range 0 (- rk 2)))
+                                                       (list tq tk))))
+                           (neg-inf (xla-const (if (eq? dt 'float16) -10000.0 -1.0e9)
+                                               (%xla-val-shape sc) dt)))
+                      (xla-where valid sc neg-inf)))
+                   (else sc)))
+           (probs (xla-softmax sc-m -1)))
+      (xla-matmul probs v))))
 
 ;; ==================== Graph Tracing Driver ====================
 

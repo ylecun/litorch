@@ -80,6 +80,7 @@ Complete manual and build guide: **[docs/README.md](docs/README.md)**.
 - **[Why Homoiconicity + Autograd? Superpowers Unlocked](docs/homoiconicity_autograd.md)** — Runnable examples of AST rewriting, differentiable program synthesis, Z3 CEGIS training, hybrid symbolic–numeric AD, and self-modifying graphs
 - **[Homoiconic Deep Learning Compiler Suite](docs/dl_compiler.md)** — Algebraic graph fusion (`dl_opt`), Z3 static shape proofs (`shape_verify`), and zero-tape OpenMP AD (`ad_compile`)
 - **[Performance & Optimization Guide](docs/optimization_guide.md)** — End-to-end training & inference optimization tutorials, architecture benchmarks (MLP, ResNet-18, Transformer, GPT), and hardware playbooks for Intel, Apple Silicon, NVIDIA, and AMD
+- **[Benchmarks: NVIDIA H200, Apple Silicon M5 & Intel Arc](docs/benchmarks.md)** — Consolidated kernel, whole-model, and multi-GPU Shardy benchmarks comparing LiTorch AOT Triton, OpenXLA/PJRT, CUDA Graphs, PyTorch Eager, and `torch.compile`
 - **[Overview, Building (Linux, macOS & Windows) & CLI/REPL Guide](docs/README.md)** — Prerequisites, build flags, WSL2/MSVC setup, REPL shortcuts, debugger, and repository map
 - **[Examples Catalog](examples/README.md)** — 35+ runnable demos organized by domain
 - **[Installable Package Catalog](docs/package_catalog.md)** — Complete directory of all 55 built-in, bundled, and `./lipip`-installable packages with descriptions & install commands

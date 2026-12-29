@@ -33,6 +33,7 @@ Always **profile before optimizing**, then climb this ladder from highest-levera
 | **5** | FP32 memory / compute bound on GPU | `(model 'to-dtype! 'bfloat16)` + C++ FP32 master-weight `optim-adamw`, `(with-autocast dev 'bfloat16 ...)`, or Hopper `FP8` (`nn-enable-fp8!`) | 1 line | **1.5×–4×** on Convs & Transformers |
 | **6** | Memory-bound norms / SwiGLU / embeddings / LLM head | `packages/triton` (`nn-enable-triton!`, `triton-fused-add-rmsnorm`, `triton-fused-add-layernorm`, `triton-tok-pos-embed`, `triton-swiglu-packed`, `triton-linear-cross-entropy`, `define-triton-fused`) | 0–1 lines | **1.6×–6.5×** on GPU |
 | **6b** | GPU host kernel-launch & autograd dispatch overhead | `torch-make-cuda-graph`, Hopper cuDNN SDPA (`torch-enable-hopper-sdp!`), & multi-tensor `optim-adamw` (`at::_fused_adamw_`) | 0–1 lines | **1.2×–6×** on CUDA |
+| **6c** | Whole-graph cross-layer fusion & multi-GPU / TPU SPMD | `packages/xla` (`xla-jit`, `xla-value-and-grad`, `xla-device-put`, Shardy `xla-mesh`) | 1 wrapper | **2×–6.9×** fwd+bwd & **3.4×** on 4×H200 NVLink |
 | **7** | Custom elementwise / mathematical subgraphs | `packages/dl_opt` (`define-optimized`, `dl-opt-matmul`) & `packages/ad_compile` (`define-native-vjp-batch`) | 1 macro | **1.5×–15×** |
 | **8** | Scalar / preprocessing / custom-op loops | `define-native` + OpenMP `parallel-for` + `define-native-autograd` + `c-inline` | 1 function | **3.5×** (OpenMP) to **76×** (vs VM/Python) |
 | **9** | Static inference latency | `(model 'eval!)`, `(no-grad ...)`, `(optimize-sequential model)`, `(ov-export-module ...)` | 2 lines | **2×–76×** vs eager CPU |
@@ -102,6 +103,8 @@ Running the same auto-tuner on an **NVIDIA H200 SXM** (`141 GB HBM3e @ 4.8 TB/s`
 ---
 
 ## 3. Benchmarks Across Common Architectures (MLP, ConvNet, Transformer, GPT)
+
+> **Standalone Benchmark Reference:** For the complete consolidated benchmark tables across **NVIDIA H200 SXM (1×H200 & 4×H200 Shardy NVLink)**, **Apple Silicon M5 (Metal / MPS)**, and **Intel Arc 140V (XPU / SPIR-V & OpenVINO)** — comparing **PyTorch Eager**, **LiTorch AOT Triton**, **LiTorch OpenXLA / PJRT (`packages/xla`)**, and **Python `torch.compile`** — see **[LiTorch Benchmarks (`docs/benchmarks.md`)](benchmarks.md)**.
 
 All primary benchmarks below were measured by running the reproducible script [`examples/core/optimization_bench.scm`](../examples/core/optimization_bench.scm):
 

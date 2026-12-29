@@ -25,7 +25,18 @@ OS="$(uname -s)"
 TARGETS=()
 
 if [ $# -eq 0 ]; then
-    TARGETS=("cpu")
+    if [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then
+        TARGETS=("mps")
+    elif [ "$OS" = "Linux" ] && command -v nvidia-smi >/dev/null 2>&1; then
+        CUDA_MAJ="$(python3 -c 'import torch; print((torch.version.cuda or "12").split(".")[0])' 2>/dev/null || echo 12)"
+        if [ "$CUDA_MAJ" = "13" ]; then
+            TARGETS=("cuda13")
+        else
+            TARGETS=("cuda12")
+        fi
+    else
+        TARGETS=("cpu")
+    fi
 else
     for arg in "$@"; do
         case "$arg" in
@@ -49,7 +60,13 @@ else
 fi
 
 # Fetch latest machine-moon/pjrt release tag (synced daily from OpenXLA/JAX releases)
-TAG="${PJRT_RELEASE_TAG:-$(curl -fsSL https://api.github.com/repos/machine-moon/pjrt/releases/latest | grep -m1 '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')}"
+# Buffer JSON first so `sed`/`head` never closes `curl` early with SIGPIPE under `set -o pipefail`.
+if [ -z "${PJRT_RELEASE_TAG:-}" ]; then
+    RELEASE_JSON="$(curl -fsSL https://api.github.com/repos/machine-moon/pjrt/releases/latest)"
+    TAG="$(printf '%s\n' "$RELEASE_JSON" | sed -nE 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+else
+    TAG="${PJRT_RELEASE_TAG}"
+fi
 BASE_URL="https://github.com/machine-moon/pjrt/releases/download/${TAG}"
 echo "[pjrt] Using OpenXLA PJRT release: ${TAG}"
 
