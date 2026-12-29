@@ -190,7 +190,7 @@ Author your model with ordinary `nnlib` containers and layers (`Sequential`, `Re
 
   (define out-triton (net x-gpu))             ; runs fused Triton kernels on PyTorch's GPU stream
   ```
-- **Automatic hardware tuning (`auto-tune-model`):** Let `packages/dl_opt` benchmark precision (`FP32` / `BF16` / Hopper `FP8`), Triton fusion, and CUDA Graphs / OpenVINO on `net` and return optimized training and inference wrappers:
+- **Automatic hardware tuning (`auto-tune-model`):** Let `packages/dl_opt` automatically benchmark PyTorch (`FP32` / `BF16` / Hopper `FP8`), AOT Triton, CUDA Graphs, OpenVINO, **and OpenXLA / PJRT (`xla-<backend>-fp32` / `xla-<backend>-bf16`, `'xla? 'auto`)** on `net` and return the fastest accuracy-verified training and inference wrappers:
   ```scheme
   (import "dl_opt")
   (define tuned     (auto-tune-model net sample-x 'mode 'both))

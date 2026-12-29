@@ -18,6 +18,7 @@
 (assert (dict-has? hw 'threads) "hw-info has 'threads")
 (assert (dict-has? hw 'triton)  "hw-info has 'triton")
 (assert (dict-has? hw 'ov-devices) "hw-info has 'ov-devices")
+(assert (dict-has? hw 'xla) "hw-info has 'xla")
 
 ;; 2. Auto-tune a Sequential ConvNet (with Conv2d+BatchNorm2d+Dropout) in 'both mode
 (define cnn
@@ -104,6 +105,101 @@
 (assert (is-a? (tuned-gpt 'train-model) AutoTunedTrain) "GPT AutoTunedTrain built")
 (assert (is-a? (tuned-gpt 'infer-model) AutoTunedInfer) "GPT AutoTunedInfer built")
 (assert-equal (((tuned-gpt 'infer-model) idx-gpt) 'shape) '(2 32 256) "GPT AutoTunedInfer output shape")
+
+;; 6. Verify OpenXLA / PJRT candidate plans (`'xla? 'auto | #t | #f`)
+(define xla-mlp
+  (Sequential
+    (Linear 32 64) (GELU) (RMSNorm 64) (Linear 64 8)))
+(define x-mlp (tensor-randn '(16 32)))
+(define y-mlp (tensor-randn '(16 8)))
+(xla-mlp 'eval!)
+(define ref-mlp (no-grad (((xla-mlp 'forward x-mlp) 'detach) 'clone)))
+
+;; `'xla? #f` must exclude all XLA candidates
+(define tuned-no-xla
+  (auto-tune-model xla-mlp x-mlp
+                   'mode     'both
+                   'xla?     #f
+                   'warmup   1
+                   'iters    2
+                   'cache?   #f
+                   'verbose? #f))
+(assert (not (any (lambda (c) (eq? (dict-ref c 'backend) 'xla))
+                  (tuned-no-xla 'train-candidates)))
+        "'xla? #f excludes XLA from train candidates")
+(assert (not (any (lambda (c) (eq? (dict-ref c 'backend) 'xla))
+                  (tuned-no-xla 'infer-candidates)))
+        "'xla? #f excludes XLA from infer candidates")
+
+;; When PJRT / XLA is installed, verify live XLA benchmarking, caching, and wrappers
+(when (dict-ref hw 'xla #f)
+  (let* ((xla-mlp2 (Sequential (Linear 32 64) (GELU) (RMSNorm 64) (Linear 64 8)))
+         (_ev2     (xla-mlp2 'eval!))
+         (ref-mlp2 (no-grad (((xla-mlp2 'forward x-mlp) 'detach) 'clone)))
+         (tuned-xla
+           (auto-tune-model xla-mlp2 x-mlp
+                            'mode      'both
+                            'targets   y-mlp
+                            'xla?      #t
+                            'warmup    1
+                            'iters     3
+                            'cache?    #t
+                            'cache-dir *test-cache-dir*
+                            'verbose?  #t))
+         (xla-tc (filter (lambda (c) (eq? (dict-ref c 'backend) 'xla))
+                         (tuned-xla 'train-candidates)))
+         (xla-ic (filter (lambda (c) (eq? (dict-ref c 'backend) 'xla))
+                         (tuned-xla 'infer-candidates))))
+    (assert (pair? xla-tc) "XLA training candidate present when PJRT is available")
+    (assert (pair? xla-ic) "XLA inference candidate present when PJRT is available")
+    (assert-equal (dict-ref (car xla-tc) 'status) 'ok "XLA train candidate passed accuracy & timing")
+    (assert-equal (dict-ref (car xla-ic) 'status) 'ok "XLA infer candidate passed accuracy & timing")
+    (assert (< (dict-ref (car xla-ic) 'max-err) 1e-2) "XLA infer max-err < 1e-2")
+
+    ;; Disk cache round-trip preserves XLA backend & xla-backend fields
+    (let ((tuned-xla-hit
+            (auto-tune-model xla-mlp2 x-mlp
+                             'mode      'both
+                             'targets   y-mlp
+                             'xla?      #t
+                             'warmup    1
+                             'iters     3
+                             'cache?    #t
+                             'cache-dir *test-cache-dir*
+                             'verbose?  #f)))
+      (assert (tuned-xla-hit 'cache-hit?) "XLA auto-tune run hits disk cache on second call"))
+
+    ;; Directly test AutoTunedInfer with XLA plan (host Tensor + persistent PJRT buffer + sync-weights!)
+    (let* ((xla-im  (AutoTunedInfer xla-mlp2 (car xla-ic) (x-mlp 'shape)))
+           (out-t   (xla-im x-mlp))
+           (err-t   (((abs (- (out-t 'to 'cpu 'float32) ref-mlp2)) 'max) 'item))
+           (bx      (xla-device-put x-mlp))
+           (bout    (xla-im bx))
+           (out-b   (xla-device-get bout))
+           (err-b   (((abs (- out-b ref-mlp2)) 'max) 'item)))
+      (xla-device-free! bx)
+      (xla-device-free! bout)
+      (assert-equal (xla-im 'backend) 'xla "AutoTunedInfer reports 'xla backend")
+      (assert-equal (out-t 'shape) '(16 8) "XLA AutoTunedInfer host output shape")
+      (assert (< err-t 1e-3) (format "XLA AutoTunedInfer matches FP32 ref (err=~a)" err-t))
+      (assert (< err-b 1e-3) (format "XLA AutoTunedInfer persistent buffer matches ref (err=~a)" err-b)))
+
+    ;; Directly test AutoTunedTrain with XLA plan (both PyTorch AdamW autograd bridge AND fused on-device xla-step!)
+    (let* ((xla-tm  (AutoTunedTrain xla-mlp2 (car xla-tc)))
+           (opt-x   (xla-tm 'make-optimizer 'type 'adamw 'lr 1e-2))
+           (mse-pt  (lambda (o t) (tensor-mean (** (- o t) 2))))
+           (l-pt0   (xla-tm 'step! opt-x x-mlp y-mlp mse-pt))
+           (l-pt1   l-pt0))
+      (assert-equal (xla-tm 'backend) 'xla "AutoTunedTrain reports 'xla backend")
+      (for (_ 0 4)
+        (set! l-pt1 (xla-tm 'step! opt-x x-mlp y-mlp mse-pt)))
+      (assert (< l-pt1 l-pt0) (format "XLA AutoTunedTrain PyTorch-opt steps reduced loss (~a -> ~a)" l-pt0 l-pt1))
+      (let* ((l-x0 (xla-tm 'xla-step! x-mlp y-mlp 5e-2))
+             (l-x1 l-x0))
+        (for (_ 0 4)
+          (set! l-x1 (xla-tm 'xla-step! x-mlp y-mlp 5e-2)))
+        (assert (< l-x1 l-x0) (format "XLA AutoTunedTrain fused xla-step! reduced loss (~a -> ~a)" l-x0 l-x1))
+        (xla-tm 'push-weights!)))))
 
 (autotune-clear-cache! *test-cache-dir*)
 (println "PASS: test_autotune.scm")

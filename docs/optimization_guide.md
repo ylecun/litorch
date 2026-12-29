@@ -57,8 +57,8 @@ Because the fastest configuration depends on **both your model architecture and 
                    'cache?  #t))            ; caches winning plan in build/autotune_cache/
 
 ;; 2. Get drop-in optimized callable wrappers:
-(define train-mod (tuned 'train-model))     ; AutoTunedTrain (device + AMP + Triton)
-(define infer-mod (tuned 'infer-model))     ; AutoTunedInfer (no-grad + folded / Triton / OpenVINO)
+(define train-mod (tuned 'train-model))     ; AutoTunedTrain (device + AMP + Triton + CUDA Graph / XLA)
+(define infer-mod (tuned 'infer-model))     ; AutoTunedInfer (no-grad + folded / Triton / OpenVINO / XLA)
 
 ;; 3. Train using the winning training configuration:
 (define opt (train-mod 'make-optimizer 'type 'adamw 'lr 1e-3))
@@ -70,10 +70,10 @@ Because the fastest configuration depends on **both your model architecture and 
 ```
 
 ### What `auto-tune-model` Does Automatically
-1. **Hardware Discovery (`autotune-hw-info`)**: Detects CPU threads/oneDNN, GPU (`xpu` / `cuda` / `mps`), AOT Triton backend, and OpenVINO devices (`NPU`, `GPU`, `CPU`).
+1. **Hardware Discovery (`autotune-hw-info`)**: Detects CPU threads/oneDNN, GPU (`xpu` / `cuda` / `mps`), AOT Triton backend, OpenXLA / PJRT (`cpu` / `cuda` / `tpu` / `rocm` / `mps`), and OpenVINO devices (`NPU`, `GPU`, `CPU`).
 2. **Non-Destructive Weight Snapshots**: Saves every parameter and BatchNorm buffer via `state-dict` before benchmarking and restores exact original weights afterward.
 3. **Numerical Accuracy Gate**: Compares every candidate's deterministic `eval!` output against the FP32 CPU reference—rejecting any candidate producing `NaN`/`Inf` or exceeding `'atol` (default `0.15` for reduced precision, strict `1e-2` for FP32).
-4. **Synchronized Median Timing**: Warms up every candidate (triggering AOT Triton/OpenVINO compilation once), calls the proper GPU synchronize primitive, and ranks candidates by median latency.
+4. **Synchronized Median Timing**: Warms up every candidate (triggering AOT Triton / OpenXLA / OpenVINO compilation once), calls the proper GPU synchronize primitive, and ranks candidates by median latency. Pass `'xla? #f` to skip OpenXLA candidates (defaults to `'auto`).
 5. **Persistent Disk Caching (`build/autotune_cache/`)**: Keys the winning plan by `(hardware-fingerprint, model-structure, input-shape, mode)` so subsequent launches instantiate the winning wrappers immediately without re-benchmarking (`(autotune-clear-cache!)` clears the cache).
 
 ### Verified Auto-Tune Results (`./litorch examples/homoiconic-ai/autotune_model_demo.scm`)
