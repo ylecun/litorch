@@ -1,4 +1,12 @@
-# LiTorch
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/litorch-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/litorch-logo-light.png">
+    <img alt="LiTorch" src="docs/assets/litorch-logo-light.png" width="220">
+  </picture>
+</p>
+
+<h1 align="center">LiTorch</h1>
 
 **Lisp malleability, Lush-style inline C++17 speed, and full PyTorch (`libtorch`) GPU/autograd power — in one interactive, homoiconic environment.**
 

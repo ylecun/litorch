@@ -96,6 +96,7 @@
   (method (close) "Close this widget." (qt-widget-close handle))
   (method (visible?) "Return #t if this widget is visible." (qt-widget-visible? handle))
   (method (set-title! t) "Set the window title string." (qt-widget-set-title! handle t) self)
+  (method (set-icon! path) "Set the window icon from an image file path." (qt-widget-set-icon! handle path) self)
   (method (title) "Return the window title string." (qt-widget-title handle))
   (method (resize! w h) "Resize widget to (w, h) pixels." (qt-widget-resize! handle w h) self)
   (method (width) "Return current width in pixels." (qt-widget-width handle))

@@ -3028,6 +3028,16 @@ Optional args: `(ide 'translate-source! [src-text] [mode-str])`."
   (method (%build-ui!)
     (setq win (Window "LiTorch IDE — Code Editor & Interactive REPL" 1380 820)
           root (VBox))
+    ;; Set LiTorch (∇λ) application & window icon if available
+    (try
+      (let* ((exe-dir (executable-dir))
+             (icon (or (and (file-exists? "docs/assets/litorch-icon-dark.png") "docs/assets/litorch-icon-dark.png")
+                       (and exe-dir (file-exists? (string-append exe-dir "/docs/assets/litorch-icon-dark.png"))
+                            (string-append exe-dir "/docs/assets/litorch-icon-dark.png")))))
+        (when icon
+          (qt-app-set-icon! icon)
+          (win.set-icon! icon)))
+      (catch _ #f))
 
     ;; ---- Top Toolbar ----
     (let ((tbar      (HBox))

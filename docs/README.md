@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/litorch-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/litorch-logo-light.png">
+    <img alt="LiTorch" src="assets/litorch-logo-light.png" width="180">
+  </picture>
+</p>
+
 # LiTorch Documentation
 
 **LiTorch** is a C++17 Scheme/OOP interpreter and two-tier compiler combining lexical scoping, an object/class system with dot-notation, a direct-threaded bytecode VM, a Lush-style C++17 transpiler (`define-native` & `define-native-autograd`), a C/C++ FFI, a first-class PyTorch (`libtorch`) `Tensor` backend, an interactive Qt 6 GUI toolkit & self-hosted IDE, built-in online documentation (`help`/`doc`/`apropos`), and a deterministic O(1) reference-counting garbage collector.

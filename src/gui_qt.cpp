@@ -14,6 +14,7 @@
 #include <QFontDatabase>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QImage>
 #include <QKeyEvent>
 #include <QLabel>
@@ -951,6 +952,16 @@ extern "C" LITORCH_EXPORT void litorch_init(litorch::EnvObj* env) {
     def("qt-widget-set-title!", [](const std::vector<Val>& args, EnvObj*) -> Val {
         unwrap_qobj<QWidget>(args.at(0), "qt-widget-set-title!")
             ->setWindowTitle(QString::fromStdString(args.at(1).as_string()->value()));
+        return Val::make_void();
+    });
+    def("qt-widget-set-icon!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        unwrap_qobj<QWidget>(args.at(0), "qt-widget-set-icon!")
+            ->setWindowIcon(QIcon(QString::fromStdString(args.at(1).as_string()->value())));
+        return Val::make_void();
+    });
+    def("qt-app-set-icon!", [](const std::vector<Val>& args, EnvObj*) -> Val {
+        ensure_app();
+        QApplication::setWindowIcon(QIcon(QString::fromStdString(args.at(0).as_string()->value())));
         return Val::make_void();
     });
     def("qt-widget-title", [](const std::vector<Val>& args, EnvObj*) -> Val {
