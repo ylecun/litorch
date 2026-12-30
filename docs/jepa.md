@@ -19,7 +19,7 @@ EBM (< Cost)
     └── XPJEPA           — Cross-Prediction training (2 encoders x->s_x, y->s_y, optional action/mask encoder,
         │                  sample-contrastive OR info-max spatial losses + auxiliary regularizers)
         ├── SiameseJEPA  — shared architecture & weights (encoder-y == encoder)
-        └── EMAJEPA      — self-distillation (DINO / I-JEPA / V-JEPA: EMA target encoder + stop-grad)
+        └── DistilJEPA      — self-distillation (DINO / I-JEPA / V-JEPA: EMA target encoder + stop-grad)
 
 HierarchicalJEPA         — multi-timescale stack of CTPJEPA levels + StateTemporalPooler + coarse-to-fine planning
 ```
@@ -76,14 +76,14 @@ Every modality field holds a canonical 5D tensor `[Batch, Sequence, Channels, He
 
 ## 4. Training Hierarchy: `XPJEPA` & `CTPJEPA`
 
-### Cross-Prediction JEPA: `XPJEPA`, `SiameseJEPA`, `EMAJEPA` ([xp_jepa.scm](../packages/jepa/xp_jepa.scm))
+### Cross-Prediction JEPA: `XPJEPA`, `SiameseJEPA`, `DistilJEPA` ([xp_jepa.scm](../packages/jepa/xp_jepa.scm))
 - **`XPJEPA` (`< JEPAbase`)**: Two encoders (`encoder` for $x \to s_x$, `encoder-y` for $y \to s_y$), optional `action-encoder` for transformations/corruptions/masks $a \to u$, `predictor` $P(s_x, u) \to \hat{s}_y$, and `cost` prediction energy.
   - **Sample-contrastive losses**: `'infonce`, `'hinge` (`'margin`), `'contrastive`, `'log-loss`.
   - **Info-max losses**: `'svreg`, `'vicreg`, `'sigreg`, `'barlow`, `'direct`.
   - **Spatial handling** (`'spatial-mode`) for 5D `[B, T, C, H, W]` representations: `'pool`, `'flatten-tokens`, `'per-position`, `'flatten-features`.
   - **Auxiliary regularizers** (`'aux-regs`): `'straightening`, `'slowness`, `'l1-sparsity`, `'l2-norm`, `'uniformity`, or custom lambdas.
 - **`SiameseJEPA` (`< XPJEPA`)**: Shared architecture & weights (`encoder-y == encoder`).
-- **`EMAJEPA` (`< XPJEPA`)**: Self-distillation (DINO / I-JEPA / V-JEPA) with EMA target encoder (`update-target!`) and stop-gradient.
+- **`DistilJEPA` (`< XPJEPA`)**: Self-distillation (DINO / I-JEPA / V-JEPA) with EMA target encoder (`update-target!`) and stop-gradient.
 
 ### Causal Temporal Prediction JEPA: `CTPJEPA` ([ctp_jepa.scm](../packages/jepa/ctp_jepa.scm))
 - **`CTPJEPA` (`< RolloutJEPA`)**: Single encoder on sequence $x \to s$ (times $0 \dots T-1$), optional action encoder, and strictly causal GPT-style predictor (`min-context` $b \ge 1$).

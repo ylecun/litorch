@@ -40,7 +40,7 @@
 ;;          'per-position, 'flatten-features), and auxiliary regularizers ('straightening,
 ;;          'slowness, 'l1-sparsity, ...).
 ;;          - `SiameseJEPA` (< XPJEPA): shared architecture & weights.
-;;          - `EMAJEPA` (< XPJEPA): self-distillation (DINO / I-JEPA / V-JEPA) with EMA target.
+;;          - `DistilJEPA` (< XPJEPA): self-distillation (DINO / I-JEPA / V-JEPA) with EMA target.
 ;;        - `CTPJEPA` (< RolloutJEPA): single encoder + strictly causal predictor with
 ;;          exact diminishing-window multi-step rollout training (times b..T-1, b+1..T-1, ...),
 ;;          anti-collapse on encoder output (SVReg, Slow-SVReg, VICReg, SIGReg, Barlow),
@@ -51,7 +51,7 @@
 ;;        `ridge-probe-r2`, `roc-auc-score`, `distance-rank-correlation`, `knn-overlap`,
 ;;        `trajectory-jaggedness`, `participation-ratio`, `effective-rank`, `evaluate-world-model`.
 
-(define __doc__ "Principled JEPA, XP-JEPA, CTP-JEPA & Hierarchical JEPA library for LiTorch: multi-modal 5D State, input-typed Cost & safety Constraints, EBM inference (L-BFGS/CG/Adam/GD/CEM/Nevergrad/Discrete/Augmented Lagrangian), JEPAbase & RolloutJEPA, XPJEPA/SiameseJEPA/EMAJEPA, diminishing-window CTPJEPA, SVReg/Slow-SVReg/VICReg/SIGReg/contrastive spatial losses (arXiv:2611.35007), HierarchicalJEPA, and Content-Geometry diagnostics.")
+(define __doc__ "Principled JEPA, XP-JEPA, CTP-JEPA & Hierarchical JEPA library for LiTorch: multi-modal 5D State, input-typed Cost & safety Constraints, EBM inference (L-BFGS/CG/Adam/GD/CEM/Nevergrad/Discrete/Augmented Lagrangian), JEPAbase & RolloutJEPA, XPJEPA/SiameseJEPA/DistilJEPA, diminishing-window CTPJEPA, SVReg/Slow-SVReg/VICReg/SIGReg/contrastive spatial losses (arXiv:2611.35007), HierarchicalJEPA, and Content-Geometry diagnostics.")
 
 (import "nnlib")
 
@@ -117,7 +117,7 @@
   DiscreteInfer CEMInfer NevergradInfer ConstrainedInfer
   ;; Core Inference & Training JEPA Hierarchy
   JEPAbase RolloutJEPA
-  XPJEPA SiameseJEPA EMAJEPA
+  XPJEPA SiameseJEPA DistilJEPA
   CTPJEPA
   StateTemporalPooler HierarchicalJEPA
   SpatioTemporal4x4x4Encoder SpatioTemporalConvStatePredictor build-video-hjepa-4x4x4

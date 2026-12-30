@@ -1,5 +1,5 @@
 ;; ============================================================================
-;; packages/jepa/xp_jepa.scm — Cross-Prediction JEPA (`XPJEPA`, `SiameseJEPA`, `EMAJEPA`)
+;; packages/jepa/xp_jepa.scm — Cross-Prediction JEPA (`XPJEPA`, `SiameseJEPA`, `DistilJEPA`)
 ;; ============================================================================
 ;;
 ;; Training hierarchy for cross-prediction JEPAs (subclasses of `JEPAbase`):
@@ -13,7 +13,7 @@
 ;;                         spatial handling ('pool | 'flatten-tokens | 'per-position | 'flatten-features)
 ;;                         and composable auxiliary regularizers ('straightening, 'l1-sparsity, ...).
 ;;       ├── SiameseJEPA — Shared architecture AND shared weights (`encoder-y == encoder`)
-;;       └── EMAJEPA     — Self-distillation (DINO / I-JEPA / V-JEPA): same architecture,
+;;       └── DistilJEPA     — Self-distillation (DINO / I-JEPA / V-JEPA): same architecture,
 ;;                         `encoder-y` updated as EMA of `encoder` with stop-gradient!
 
 (define-class XPJEPA (JEPAbase)
@@ -184,7 +184,7 @@ Options: `'action #f` (transformation/corruption/mask `a`), `'y-neg #f` (explici
     (dict-ref (apply send self 'loss-dict x y opts) 'loss))
 
   (method (update-target! . rest)
-    "No-op in base `XPJEPA`; overridden by `EMAJEPA` to update target EMA weights."
+    "No-op in base `XPJEPA`; overridden by `DistilJEPA` to update target EMA weights."
     self)
 
   (method (train-step! opt x y . opts)
@@ -211,15 +211,15 @@ Usage:
     (apply super 'init shared-enc shared-enc pred cst
            (append opts (list 'train-encoder-y? #f)))))
 
-;; ==================== Subclass 2: `EMAJEPA` (Self-Distillation: DINO / I-JEPA / V-JEPA) ====================
+;; ==================== Subclass 2: `DistilJEPA` (Self-Distillation: DINO / I-JEPA / V-JEPA) ====================
 
-(define-class EMAJEPA (XPJEPA)
+(define-class DistilJEPA (XPJEPA)
   "Self-Distillation Cross-Prediction JEPA (DINO / I-JEPA / V-JEPA style, subclass of `XPJEPA`):
 `encoder-y` has the same architecture as `encoder`, is initialized by `ema-copy!`, is excluded
 from trainable optimizer parameters, runs under stop-gradient, and is updated via EMA:
   theta_y <- m * theta_y + (1 - m) * theta_x
 Usage:
-  (define ijepa (EMAJEPA online-enc target-enc-clone predictor (StateMSECost)
+  (define ijepa (DistilJEPA online-enc target-enc-clone predictor (StateMSECost)
                   'ema-momentum 0.996 'loss-kind 'direct))"
   (fields (ema-momentum 0.996))
 

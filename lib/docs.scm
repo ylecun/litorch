@@ -112,7 +112,7 @@
                    CausalTransformerStatePredictor, CausalGRUStatePredictor, CausalConvStatePredictor
   Inference:       JEPAbase (< EBM), RolloutJEPA (< JEPAbase), LBFGSInfer, CGInfer, AdamInfer,
                    GDInfer, CEMInfer, NevergradInfer, DiscreteInfer, ConstrainedInfer (ALM)
-  Training:        XPJEPA (< JEPAbase), SiameseJEPA, EMAJEPA (DINO/I-JEPA/V-JEPA),
+  Training:        XPJEPA (< JEPAbase), SiameseJEPA, DistilJEPA (DINO/I-JEPA/V-JEPA),
                    CTPJEPA (< RolloutJEPA, exact diminishing-window rollouts), HierarchicalJEPA
   Losses:          svreg-loss, slowness-loss, slow-svreg-loss (arXiv:2611.35007), vicreg-loss,
                    sigreg-loss, barlow-twins-loss, state-info-max-loss (4 spatial modes),

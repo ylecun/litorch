@@ -1,7 +1,7 @@
 ;; tests/test_jepa.scm — Comprehensive Test Suite for the Principled JEPA Class Hierarchy
 ;; Tests: State, Cost (input-specs), Constraints (Augmented Lagrangian), EBM Inferencers
 ;;        (LBFGS/CG/Adam/GD/CEM/Nevergrad/Discrete/Constrained), JEPAbase, RolloutJEPA,
-;;        XPJEPA / SiameseJEPA / EMAJEPA (contrastive + info-max + 4 spatial modes),
+;;        XPJEPA / SiameseJEPA / DistilJEPA (contrastive + info-max + 4 spatial modes),
 ;;        CTPJEPA (exact diminishing-window rollouts, SVReg, Slow-SVReg, stop-grad toggle),
 ;;        and HierarchicalJEPA.
 
@@ -186,8 +186,8 @@
   (check (< end-dist 0.25)                        "RolloutJEPA reaches goal around obstacle")
   (check (< max-vio 0.03)                         "RolloutJEPA satisfies ForbiddenZone safety guardrail at all timesteps"))
 
-;; ==================== 5. `XPJEPA`, `SiameseJEPA`, `EMAJEPA` & Spatial Regularizers ====================
-(println "[5/11] Testing XPJEPA (Contrastive + Info-Max + 4 Spatial Modes), SiameseJEPA & EMAJEPA...")
+;; ==================== 5. `XPJEPA`, `SiameseJEPA`, `DistilJEPA` & Spatial Regularizers ====================
+(println "[5/11] Testing XPJEPA (Contrastive + Info-Max + 4 Spatial Modes), SiameseJEPA & DistilJEPA...")
 
 ;; 5a. Cross-modal XPJEPA (2 distinct encoders: x in R^6, y in R^4) with InfoNCE & SVReg
 (let* ((W-xy (tensor-randn '(6 4)))
@@ -248,20 +248,20 @@
         (check (>= lv 0.0) (format "Spatial SVReg mode '~a works on 5D [B,T,C,H,W] feature map" sm))))
     '(pool flatten-tokens per-position flatten-features)))
 
-;; 5c. SiameseJEPA (shared weights) & EMAJEPA (self-distillation w/ EMA target encoder)
+;; 5c. SiameseJEPA (shared weights) & DistilJEPA (self-distillation w/ EMA target encoder)
 (let* ((s-enc  (jepa.MLPStateEncoder 4 8 'in-modality 'x 'out-modality 's 'hidden-dim 16 'n-layers 1))
        (siam   (jepa.SiameseJEPA s-enc (jepa.MLPStatePredictor 8 8 'action-dim 2 'hidden-dim 16 'n-layers 1)
                                  (jepa.StateMSECost) 'loss-kind 'svreg 'reg-weight 3.0))
        (e-on   (jepa.MLPStateEncoder 4 8 'in-modality 'x 'out-modality 's 'hidden-dim 16 'n-layers 1 'norm? #t))
        (e-tgt  (jepa.MLPStateEncoder 4 8 'in-modality 'x 'out-modality 's 'hidden-dim 16 'n-layers 1 'norm? #t))
-       (emaj   (jepa.EMAJEPA e-on e-tgt (jepa.MLPStatePredictor 8 8 'hidden-dim 16 'n-layers 1)
+       (emaj   (jepa.DistilJEPA e-on e-tgt (jepa.MLPStatePredictor 8 8 'hidden-dim 16 'n-layers 1)
                              (jepa.StateMSECost) 'ema-momentum 0.95))
        (opt-e  (optim-adam (emaj 'parameters) 0.015))
        (l0 0.0) (l1 0.0))
   (check (eq? (field siam 'encoder) (field siam 'encoder-y))
          "SiameseJEPA shares exact encoder instance & weights")
   (check (= (emaj 'num-parameters) (+ (e-on 'num-parameters) ((field emaj 'predictor) 'num-parameters)))
-         "EMAJEPA excludes target encoder-y from trainable parameters")
+         "DistilJEPA excludes target encoder-y from trainable parameters")
   (for* (st 0 40)
     (let* ((x  (tensor-randn '(16 1 4)))
            (y  (x 'add ((tensor-randn '(16 1 4)) 'mul 0.1)))
@@ -269,7 +269,7 @@
            (lv ((dict-ref ld 'loss) 'item)))
       (when (= st 0) (set! l0 lv))
       (set! l1 lv)))
-  (check (< l1 (* 0.5 l0)) "EMAJEPA self-distillation training loss drops >50%"))
+  (check (< l1 (* 0.5 l0)) "DistilJEPA self-distillation training loss drops >50%"))
 
 ;; ==================== 6. `CTPJEPA` (< `RolloutJEPA`): Exact Diminishing-Window Rollouts ====================
 (println "[6/11] Testing CTPJEPA Exact Diminishing-Window Rollout Geometry (b=1 & b=3)...")
