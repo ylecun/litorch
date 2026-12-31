@@ -29,15 +29,19 @@
 ;;   ./litorch examples/deep-learning/diffusion_gui_demo.scm --steps 240       ; Target training steps
 ;;   ./litorch examples/deep-learning/diffusion_gui_demo.scm --save out.png    ; Headless train & save PNG
 ;;   ./litorch examples/deep-learning/diffusion_gui_demo.scm --smoke-test      ; Headless GUI + recording test
+;;   ./litorch examples/deep-learning/diffusion_gui_demo.scm --device cuda     ; Use an NVIDIA GPU (auto picks the best backend)
 
 (import "nnlib" as 'nn)
 (import "diffusion" as 'diff)
 (import "plot" as 'plt)
 (import "gui" as 'gui)
-(import "os" as 'os)
 
 (define *ffmpeg-bin*
   (if (regular-file? ".opt/ffmpeg/bin/ffmpeg") ".opt/ffmpeg/bin/ffmpeg" "ffmpeg"))
+(define *python-bin*
+  (if (eq? (os-platform) 'windows) "python" "python3"))
+(define *smoke-dir*
+  (string-append (system-temp-dir) "/litorch_diffusion_smoke"))
 
 ;; ==================== CLI Arguments ====================
 
@@ -54,6 +58,13 @@
 (define *init-preset*   (%arg-val *args* "--dataset" "circle"))
 (define *target-steps*  (let ((s (string->number (%arg-val *args* "--steps" "200"))))
                           (if (and s (>= s 10)) (inexact->exact (round s)) 200)))
+(define *device-name*   (%arg-val *args* "--device" "auto"))
+(define *device*
+  (if (equal? *device-name* "auto")
+      (torch-default-device)
+      (string->symbol *device-name*)))
+(unless (memq *device* (torch-devices))
+  (error (format "Unsupported device '~a'. Available: ~a" *device-name* (torch-devices))))
 
 (torch-manual-seed! 42)
 
@@ -61,6 +72,21 @@
 (define (fmt2 x) (/ (round (* x 100.0)) 100.0))
 (define (fmt3 x) (/ (round (* x 1000.0)) 1000.0))
 (define (clamp-val v lo hi) (max lo (min hi v)))
+
+(define (%demo-dirname path)
+  (let loop ((i (- (string-length path) 1)))
+    (cond ((< i 0) "")
+          ((or (eq? (string-ref path i) #\/) (eq? (string-ref path i) #\\))
+           (substring path 0 i))
+          (else (loop (- i 1))))))
+
+(define (%demo-slash-path s)
+  (let loop ((i 0) (chars '()))
+    (if (>= i (string-length s))
+        (string-join (reverse chars) "")
+        (let ((c (string-ref s i)))
+          (loop (+ i 1)
+                (cons (if (eq? c #\\) "/" (substring s i (+ i 1))) chars))))))
 
 (define (pad4 n)
   (let ((s (number->string (inexact->exact (round n)))))
@@ -96,7 +122,7 @@
       (if (> n 0)
           (setq *data-tensor*
                 (tensor (map (lambda (p) (list (* 1.0 (car p)) (* 1.0 (cdr p)))) *data-pts*)
-                        'dtype 'float32))
+                        'dtype 'float32 'device *device*))
           (setq *data-tensor* #f)))
     (setq *data-dirty?* #f)))
 
@@ -188,10 +214,10 @@
   (if (not *data-tensor*)
       #f
       (let* ((n   (*data-tensor* 'size 0))
-             (idx ((tensor-randint 0 n (list b)) 'to 'int64))
+             (idx ((tensor-randint 0 n (list b) 'device *device*) 'to 'int64))
              (pts (*data-tensor* 'index-select 0 idx)))
         (if (> *jitter* 0.0)
-            (pts 'add ((tensor-randn (list b 2)) 'mul *jitter*))
+            (pts 'add ((tensor-randn (list b 2) 'device *device*) 'mul *jitter*))
             pts))))
 
 (load-preset! *init-preset*)
@@ -242,22 +268,26 @@
     (setq *scalar-ebm* (build-scalar-ebm dp wd ac)
           *ebm-vf*     (diff.EnergyGradientEBM *scalar-ebm*)
           *dsm-loss*   (diff.DenoisingScoreMatchingLoss *scalar-ebm* 'sigma 0.25)
-          *opt-ebm*    (optim-adam (*scalar-ebm* 'parameters) 0.005))
-    (setq *dae*     (diff.DenoisingAutoencoder (build-time-mlp dp wd ac) 'sigma 0.25)
-          *opt-dae* (optim-adam (*dae* 'parameters) 0.003))
+          *dae*        (diff.DenoisingAutoencoder (build-time-mlp dp wd ac) 'sigma 0.25))
     (setq *ddpm*     (diff.DDPM (build-time-mlp dp wd ac)
-                                'num-steps 60 'schedule 'cosine 'pred-type 'v)
-          *opt-ddpm* (optim-adam (*ddpm* 'parameters) 0.004))
+                                'num-steps 60 'schedule 'cosine 'pred-type 'v))
     (setq *edm*     (diff.EDMDiffusion (build-time-mlp dp wd ac)
-                                       'sigma-min 0.01 'sigma-max 4.0 'sigma-data 0.7)
-          *opt-edm* (optim-adam (*edm* 'parameters) 0.003))
+                                       'sigma-min 0.01 'sigma-max 4.0 'sigma-data 0.7))
     (setq *fm*     (diff.FlowMatching (build-time-mlp dp wd ac)
-                                      'path 'ot-cfm 'sigma-min 0.001)
-          *opt-fm* (optim-adam (*fm* 'parameters) 0.004))
+                                      'path 'ot-cfm 'sigma-min 0.001))
     (setq *cm*     (diff.ConsistencyModel (build-time-mlp dp wd ac)
                                           'sigma-min 0.002 'sigma-max 2.2 'sigma-data 0.7
-                                          'num-scales 10 'ema-decay 0.94)
-          *opt-cm* (optim-adam (*cm* 'parameters) 0.004))
+                                          'num-scales 10 'ema-decay 0.94))
+    ;; Move every network and its buffers before constructing optimizers so
+    ;; each optimizer owns references to the device-resident parameters.
+    (for-each (lambda (m) (m 'to! *device*))
+              (list *ebm-vf* *dae* *ddpm* *edm* *fm* *cm*))
+    (setq *opt-ebm*  (optim-adam (*scalar-ebm* 'parameters) 0.005)
+          *opt-dae*  (optim-adam (*dae* 'parameters) 0.003)
+          *opt-ddpm* (optim-adam (*ddpm* 'parameters) 0.004)
+          *opt-edm*  (optim-adam (*edm* 'parameters) 0.003)
+          *opt-fm*   (optim-adam (*fm* 'parameters) 0.004)
+          *opt-cm*   (optim-adam (*cm* 'parameters) 0.004))
     (setq *step-count*   0
           *fm-logp-Z*    #f
           *fm-logp-step* -1)
@@ -305,14 +335,14 @@
 (define *ng* 24)
 (define *nq* 11)
 
-(define *g1d* (tensor-linspace (- *lim*) *lim* *ng*))
+(define *g1d* (tensor-linspace (- *lim*) *lim* *ng* 'device *device*))
 (define *Xg*  ((*g1d* 'view (list 1 *ng*)) 'expand (list *ng* *ng*)))
 (define *Yg*  ((*g1d* 'view (list *ng* 1)) 'expand (list *ng* *ng*)))
 (define *grid-pts*
   (tensor-cat (list (*Xg* 'reshape (list (* *ng* *ng*) 1))
                     (*Yg* 'reshape (list (* *ng* *ng*) 1))) 1))
 
-(define *q1d* (tensor-linspace (- (* 0.92 *lim*)) (* 0.92 *lim*) *nq*))
+(define *q1d* (tensor-linspace (- (* 0.92 *lim*)) (* 0.92 *lim*) *nq* 'device *device*))
 (define *Xq*  ((*q1d* 'view (list 1 *nq*)) 'expand (list *nq* *nq*)))
 (define *Yq*  ((*q1d* 'view (list *nq* 1)) 'expand (list *nq* *nq*)))
 (define *qx*  (*Xq* 'reshape (list (* *nq* *nq*))))
@@ -422,8 +452,8 @@
 
 (define (update-figure-axes!)
   (*fig* 'suptitle!
-    (format "Diffusion, Flow Matching & EBM Studio — Step ~a/~a (~a pts, ~ax~a ~a)"
-            *step-count* *target-steps* (length *data-pts*) *arch-depth* *arch-width* *arch-act*))
+    (format "Diffusion, Flow Matching & EBM Studio — Step ~a/~a (~a pts, ~ax~a ~a, ~a)"
+            *step-count* *target-steps* (length *data-pts*) *arch-depth* *arch-width* *arch-act* *device*))
 
   (let ((Z  (no-grad ((*scalar-ebm* 'energy *grid-pts*) 'reshape (list *ng* *ng*))))
         (uv (compress-quiver ((*ebm-vf* 'score *q-pts*) 'detach))))
@@ -494,6 +524,8 @@
 
 ;; ==================== Headless Save-Only vs Interactive Qt 6 Studio ====================
 
+(println (format "[diffusion_gui_demo] Device: ~a (available: ~a)" *device* (torch-devices)))
+
 (if *save-path*
     (begin
       (println (format "Headless training (~a, ~a steps) -> ~a ..." *preset-name* *target-steps* *save-path*))
@@ -515,9 +547,9 @@
 (define *rec-msg*       "")
 
 (define (ensure-parent-dir! path)
-  (let ((dir (os.path-dirname path)))
+  (let ((dir (%demo-dirname path)))
     (when (and (string? dir) (> (string-length dir) 0) (not (string=? dir ".")))
-      (try (os.mkdir-p dir) (catch _ #f)))))
+      (try (mkdir-p dir) (catch _ #f)))))
 
 (define (strip-ext s)
   (let ((n (string-length s)))
@@ -529,29 +561,27 @@
       (else s))))
 
 (define (assemble-gif! out-gif frame-paths)
-  (let ((res (os.run
+  (let ((res (exec-argv
                (append
-                 (list "python3" "-c"
+                 (list *python-bin* "-c"
                        "import sys; from PIL import Image; imgs=[Image.open(p) for p in sys.argv[2:]]; imgs[0].save(sys.argv[1], save_all=True, append_images=imgs[1:], duration=140, loop=0)"
                        out-gif)
                  frame-paths))))
-    (= (field res 'status) 0)))
+    (= (car res) 0)))
 
 (define (to-abs-path p)
-  (if (and (> (string-length p) 0) (eq? (string-ref p 0) #\/))
-      p
-      (string-append (os.pwd) "/" p)))
+  (%demo-slash-path (canonical-path p)))
 
 (define (assemble-mp4! out-mp4 frame-paths)
   (let* ((list-file (string-append out-mp4 ".frames.txt"))
          (lines     (map (lambda (p) (format "file '~a'\nduration 0.14\n" (to-abs-path p)))
                          frame-paths)))
     (write-file list-file (apply string-append lines))
-    (let ((res (os.run (list *ffmpeg-bin* "-y" "-f" "concat" "-safe" "0" "-i" list-file
+    (let ((res (exec-argv (list *ffmpeg-bin* "-y" "-f" "concat" "-safe" "0" "-i" list-file
                              "-vf" "pad=ceil(iw/2)*2:ceil(ih/2)*2"
                              "-c:v" "libx264" "-pix_fmt" "yuv420p" "-r" "8" out-mp4))))
-      (try (os.rm list-file) (catch _ #f))
-      (= (field res 'status) 0))))
+      (try (remove-path! list-file) (catch _ #f))
+      (= (car res) 0))))
 
 ;; ==================== Interactive Qt 6 Studio Window ====================
 
@@ -940,7 +970,8 @@
       (*depth-combo* 'set-current-index! 2)
       (*width-combo* 'set-current-index! 2)
       (*act-combo*   'set-current-index! 1)
-      (*file-edit*   'set-text! "/tmp/diff_smoke_run")
+      (mkdir-p *smoke-dir*)
+      (*file-edit*   'set-text! (string-append *smoke-dir* "/diff_smoke_run"))
       (setq *rec-mode* 'gif)
       (init-all-models!)
       (resample-all!)
@@ -954,7 +985,7 @@
       (rec-stop!)
       (update-status-labels!)
       ((gui.Application) 'process-events)
-      (*win* 'save-screenshot! "/tmp/diffusion_studio_window.png")
+      (*win* 'save-screenshot! (string-append *smoke-dir* "/diffusion_studio_window.png"))
       (*win* 'close)
       (println "[diffusion_gui_demo] Smoke test passed!" *rec-msg*))
     (begin

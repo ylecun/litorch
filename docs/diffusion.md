@@ -270,10 +270,13 @@ Enforces the exact boundary condition $f_\theta(x, \sigma_\min) = x$ and trains 
 
 # Interactive Qt 6 Drawing Pad, Live Training & Vector-Field Studio
 # (draw custom 2D manifolds / spray samples, restart training & watch all 6 fields evolve live!)
+# The default `--device auto` picks CUDA/XPU/MPS when available, otherwise CPU.
 ./litorch examples/deep-learning/diffusion_gui_demo.scm
 ./litorch examples/deep-learning/diffusion_gui_demo.scm --dataset moons
 ./litorch examples/deep-learning/diffusion_gui_demo.scm --no-autostart
 ./litorch examples/deep-learning/diffusion_gui_demo.scm --save diffusion_fields.png
+./litorch examples/deep-learning/diffusion_gui_demo.scm --device cuda   # force an NVIDIA GPU
+./litorch examples/deep-learning/diffusion_gui_demo.scm --device cpu    # force CPU
 
 # Run the 9-section automated test suite
 ./litorch tests/test_diffusion.scm
