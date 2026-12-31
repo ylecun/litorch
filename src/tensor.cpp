@@ -3830,7 +3830,34 @@ std::string trace_tensor_to_json_impl(const Val& v, const TraceConfig& cfg) {
     return out;
 }
 
+#if defined(_WIN32)
+// PyTorch's Windows wheels ship the CUDA backend as a separate torch_cuda.dll.
+// MSVC may omit the otherwise-unreferenced import library from the final load
+// order, so explicitly preload the backend from torch_cpu.dll's directory (as
+// torch/__init__.py does for Python) before any CUDA API query.
+static void preload_windows_cuda_backend() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        HMODULE cpu = ::GetModuleHandleW(L"torch_cpu.dll");
+        if (!cpu) return;
+        wchar_t module_path[MAX_PATH];
+        DWORD n = ::GetModuleFileNameW(cpu, module_path, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) return;
+        std::wstring cuda_path(module_path, n);
+        const size_t slash = cuda_path.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) return;
+        cuda_path.resize(slash + 1);
+        cuda_path += L"torch_cuda.dll";
+        ::LoadLibraryExW(cuda_path.c_str(), nullptr,
+                         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    });
+}
+#endif
+
 void install_hooks_once() {
+#if defined(_WIN32)
+    preload_windows_cuda_backend();
+#endif
     TorchHooks hooks{};
     hooks.tensor_dispatch = &tensor_dispatch_impl;
     hooks.optimizer_dispatch = &optimizer_dispatch_impl;

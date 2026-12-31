@@ -1,6 +1,7 @@
 # Compiled binaries & build artifacts
 /litorch
 build/
+/build-win*/
 *.o
 *.so
 

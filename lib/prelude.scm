@@ -272,8 +272,8 @@ Usage: `(define-constant PI 3.141592653589793 [\"docstring\"])`."
   (let ((n (string-length path)))
     (let loop ((i (- n 1)))
       (cond ((< i 0) "")
-            ((eq? (string-ref path i) #\/)
-             (if (= i 0) "/" (substring path 0 i)))
+            ((or (eq? (string-ref path i) #\/) (eq? (string-ref path i) #\\))
+             (if (= i 0) (substring path 0 1) (substring path 0 i)))
             (else (loop (- i 1)))))))
 
 (define (%path-join dir file)
