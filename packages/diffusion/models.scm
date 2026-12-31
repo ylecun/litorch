@@ -777,6 +777,12 @@ between `f_theta(x + sigma_{n+1} * eps, sigma_{n+1})` and the stop-grad EMA targ
     (ema 'update!)
     self)
 
+  (method (to! dev)
+    "Move the consistency network and its EMA shadow weights to `dev`."
+    (super 'to! dev)
+    (ema 'to! dev)
+    self)
+
   (method (denoise x sigma . rest)
     "Boundary-conditioned consistency map `f_theta(x, sigma) -> x_0` with `f_theta(x, sigma_min) == x`."
     (let* ((cond-v (if (pair? rest) (car rest) #f))
