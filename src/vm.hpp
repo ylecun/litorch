@@ -10,12 +10,12 @@ namespace litorch {
 
 enum class Op : uint8_t {
     // Constants & literals
-    CONST = 0,          // B: const index -> push constants[B]
+    OP_CONST = 0,       // B: const index -> push constants[B]
     INT16,              // B (signed int16) -> push Val::make_int(s16)
     NIL,                // push '()
-    TRUE,               // push #t
-    FALSE,              // push #f
-    VOID,               // push #<void>
+    OP_TRUE,            // push #t
+    OP_FALSE,           // push #f
+    OP_VOID,            // push #<void>
     POP,                // pop 1
     DUP,                // duplicate top
 

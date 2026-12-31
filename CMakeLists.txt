@@ -82,7 +82,32 @@ set(LITORCH_TORCH_INCLUDE_DIRS "")
 set(LITORCH_TORCH_LIBS "")
 set(LITORCH_TORCH_LIB_DIR "")
 
-if(TORCH_PREFIX AND EXISTS "${TORCH_PREFIX_NORM}/include/torch/torch.h")
+if(WIN32 AND TORCH_PREFIX_NORM AND EXISTS "${TORCH_PREFIX_NORM}/lib/torch_cpu.lib")
+    # Python LibTorch wheels on Windows ship import libraries in lib/ and headers
+    # under torch/csrc/api/include. Their TorchConfig also calls
+    # enable_language(CUDA), which requires a full CUDA Visual Studio toolset
+    # even though LiTorch has no .cu sources. Link the wheel directly instead.
+    set(LITORCH_HAS_TORCH ON)
+    set(LITORCH_TORCH_INCLUDE_DIRS
+        "${TORCH_PREFIX_NORM}/include"
+        "${TORCH_PREFIX_NORM}/include/torch/csrc/api/include"
+    )
+    set(LITORCH_TORCH_LIB_DIR "${TORCH_PREFIX_NORM}/lib")
+    find_library(_LT_TORCH     NAMES torch     PATHS "${LITORCH_TORCH_LIB_DIR}" NO_DEFAULT_PATH)
+    find_library(_LT_TORCH_CPU NAMES torch_cpu PATHS "${LITORCH_TORCH_LIB_DIR}" NO_DEFAULT_PATH)
+    find_library(_LT_C10       NAMES c10       PATHS "${LITORCH_TORCH_LIB_DIR}" NO_DEFAULT_PATH)
+    if(_LT_TORCH AND _LT_TORCH_CPU AND _LT_C10)
+        set(LITORCH_TORCH_LIBS "${_LT_TORCH};${_LT_TORCH_CPU};${_LT_C10}")
+        find_library(_LT_TORCH_CUDA NAMES torch_cuda PATHS "${LITORCH_TORCH_LIB_DIR}" NO_DEFAULT_PATH)
+        find_library(_LT_C10_CUDA   NAMES c10_cuda   PATHS "${LITORCH_TORCH_LIB_DIR}" NO_DEFAULT_PATH)
+        if(_LT_TORCH_CUDA AND _LT_C10_CUDA)
+            list(APPEND LITORCH_TORCH_LIBS "${_LT_TORCH_CUDA}" "${_LT_C10_CUDA}")
+            message(STATUS "LiTorch: Windows PyTorch wheel includes CUDA libraries")
+        endif()
+    else()
+        set(LITORCH_HAS_TORCH OFF)
+    endif()
+elseif(TORCH_PREFIX AND EXISTS "${TORCH_PREFIX_NORM}/include/torch/torch.h")
     set(LITORCH_HAS_TORCH ON)
     set(LITORCH_TORCH_INCLUDE_DIRS
         "${TORCH_PREFIX_NORM}/include"
@@ -203,7 +228,7 @@ set(CORE_LIB_SRCS
 add_library(litorch_core SHARED ${CORE_LIB_SRCS})
 target_compile_definitions(litorch_core PRIVATE LITORCH_BUILDING_CORE)
 if(TORCH_PREFIX_NORM)
-    target_compile_definitions(litorch_core PRIVATE "LITORCH_TORCH_PREFIX=\"${TORCH_PREFIX_NORM}\"")
+    target_compile_definitions(litorch_core PUBLIC "LITORCH_TORCH_PREFIX=\"${TORCH_PREFIX_NORM}\"")
 endif()
 target_include_directories(litorch_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

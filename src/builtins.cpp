@@ -1549,7 +1549,7 @@ void register_builtins(EnvObj* env) {
                  !ec && it != std::filesystem::recursive_directory_iterator();
                  it.increment(ec)) {
                 if (it->is_directory(ec)) {
-                    std::string p = it->path().lexically_normal().string();
+                    std::string p = it->path().lexically_normal().generic_string();
                     if (!p.empty() && p.find("/.") == std::string::npos) {
                         dirs.push_back(std::move(p));
                     }

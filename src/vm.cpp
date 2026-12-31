@@ -1015,7 +1015,7 @@ private:
 
     void compile_seq(const Val& seq, bool in_tail) {
         if (seq.is_nil()) {
-            emit(Op::VOID);
+            emit(Op::OP_VOID);
             return;
         }
         if (!is_local_scope()) {
@@ -1092,7 +1092,7 @@ private:
             auto it = seq_def_slots.find(sym);
             if (it != seq_def_slots.end()) return it->second;
             uint16_t s = add_local(sym, true);
-            emit(Op::VOID);
+            emit(Op::OP_VOID);
             emit(Op::SET_LOCAL_POP, s);
             emit(Op::BOX_LOCAL, s);
             seq_def_slots[sym] = s;
@@ -1110,7 +1110,7 @@ private:
 
         // 3. Compile remaining body forms (also allowing mid-sequence internal defines)
         if (body_forms.empty()) {
-            emit(Op::VOID);
+            emit(Op::OP_VOID);
         } else {
             for (size_t i = 0; i < body_forms.size(); ++i) {
                 bool is_last = (i + 1 == body_forms.size());
@@ -1124,7 +1124,7 @@ private:
                 if (parse_internal_def_form(f, mid)) {
                     mid.slot = alloc_seq_def_slot(mid.name);
                     emit_internal_def_init(mid);
-                    if (is_last) emit(Op::VOID);
+                    if (is_last) emit(Op::OP_VOID);
                 } else {
                     compile_expr(f, in_tail && is_last);
                     if (!is_last) emit(Op::POP);
@@ -1213,13 +1213,13 @@ private:
 
     void emit_literal(const Val& v) {
         if (v.is_nil()) { emit(Op::NIL); return; }
-        if (v.is_void()) { emit(Op::VOID); return; }
-        if (v.is_bool()) { emit(v.as_bool() ? Op::TRUE : Op::FALSE); return; }
+        if (v.is_void()) { emit(Op::OP_VOID); return; }
+        if (v.is_bool()) { emit(v.as_bool() ? Op::OP_TRUE : Op::OP_FALSE); return; }
         if (v.is_int() && v.as_int() >= -32768 && v.as_int() <= 32767) {
             emit_s16(Op::INT16, static_cast<int16_t>(v.as_int()));
             return;
         }
-        emit(Op::CONST, add_const(v));
+        emit(Op::OP_CONST, add_const(v));
     }
 
     void compile_dot_chain(const std::vector<SymbolObj*>& parts, size_t count) {
@@ -1306,7 +1306,7 @@ private:
                     if (items.size() == 3) {
                         compile_expr(items[2], true);
                     } else {
-                        emit(Op::VOID);
+                        emit(Op::OP_VOID);
                     }
                 } else {
                     size_t je = emit_s16(Op::JUMP, 0);
@@ -1314,7 +1314,7 @@ private:
                     if (items.size() == 3) {
                         compile_expr(items[2], false);
                     } else {
-                        emit(Op::VOID);
+                        emit(Op::OP_VOID);
                     }
                     patch_jump(je);
                 }
@@ -1333,7 +1333,7 @@ private:
                 compile_seq(rest.as_cons()->cdr(), in_tail);
                 size_t je = emit_s16(Op::JUMP, 0);
                 patch_jump(jf);
-                emit(Op::VOID);
+                emit(Op::OP_VOID);
                 patch_jump(je);
                 return;
             }
@@ -1342,7 +1342,7 @@ private:
                 if (!rest.is_cons()) throw LispError("unless: missing condition");
                 compile_expr(rest.as_cons()->car(), false);
                 size_t jf = emit_s16(Op::JUMP_IF_FALSE, 0);
-                emit(Op::VOID);
+                emit(Op::OP_VOID);
                 size_t je = emit_s16(Op::JUMP, 0);
                 patch_jump(jf);
                 compile_seq(rest.as_cons()->cdr(), in_tail);
@@ -1352,7 +1352,7 @@ private:
 
             if (h == S.and_s) {
                 auto items = list_to_vec(rest, "and");
-                if (items.empty()) { emit(Op::TRUE); return; }
+                if (items.empty()) { emit(Op::OP_TRUE); return; }
                 std::vector<size_t> exits;
                 for (size_t i = 0; i + 1 < items.size(); ++i) {
                     compile_expr(items[i], false);
@@ -1365,7 +1365,7 @@ private:
 
             if (h == S.or_s) {
                 auto items = list_to_vec(rest, "or");
-                if (items.empty()) { emit(Op::FALSE); return; }
+                if (items.empty()) { emit(Op::OP_FALSE); return; }
                 std::vector<size_t> exits;
                 for (size_t i = 0; i + 1 < items.size(); ++i) {
                     compile_expr(items[i], false);
@@ -1390,12 +1390,12 @@ private:
                     compile_expr(items[1], false);
                     emit(Op::CALL, 3);
                     emit(Op::POP);
-                    emit(Op::VOID);
+                    emit(Op::OP_VOID);
                     return;
                 }
                 compile_expr(items[1], false);
                 emit_var_set(ts, true);
-                emit(Op::VOID);
+                emit(Op::OP_VOID);
                 return;
             }
 
@@ -1718,7 +1718,7 @@ private:
             size_t prev_loc_sz = locals_.size();
             uint16_t prev_slot = next_slot_;
             uint16_t lslot = add_local(loop_name, true);
-            emit(Op::VOID);
+            emit(Op::OP_VOID);
             emit(Op::SET_LOCAL_POP, lslot);
             emit(Op::BOX_LOCAL, lslot);
 
@@ -1823,7 +1823,7 @@ private:
             init_exprs.push_back(pair[1]);
             uint16_t s = add_local(pair[0].as_symbol(), true);  // always boxed for mutual recursion
             slots.push_back(s);
-            emit(Op::VOID);
+            emit(Op::OP_VOID);
             emit(Op::SET_LOCAL_POP, s);
             emit(Op::BOX_LOCAL, s);
         }
@@ -1891,7 +1891,7 @@ private:
                 patch_jump(jf);
             }
         }
-        if (!has_else) emit(Op::VOID);
+        if (!has_else) emit(Op::OP_VOID);
         for (size_t j : end_jumps) patch_jump(j);
     }
 
@@ -1938,7 +1938,7 @@ private:
         }
         if (!has_else) {
             emit(Op::CLEAR_LOCALS, key_slot, 1);
-            emit(Op::VOID);
+            emit(Op::OP_VOID);
         }
         for (size_t j : end_jumps) patch_jump(j);
         --next_slot_;
@@ -2381,7 +2381,7 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
             #define VM_CASE(NAME) case Op::NAME:
 #endif
 
-            VM_CASE(CONST) {
+            VM_CASE(OP_CONST) {
                 stack[sp++] = proto->constants[decode_b(instr)];
                 VM_DISPATCH_FAST();
             }
@@ -2390,9 +2390,9 @@ Val vm_call(VmClosureObj* entry_cl, const std::vector<Val>& args, InstanceObj* b
                 VM_DISPATCH_FAST();
             }
             VM_CASE(NIL) { stack[sp++] = Val::nil(); VM_DISPATCH_FAST(); }
-            VM_CASE(TRUE) { stack[sp++].assign_bool_nonheap(true); VM_DISPATCH_FAST(); }
-            VM_CASE(FALSE) { stack[sp++].assign_bool_nonheap(false); VM_DISPATCH_FAST(); }
-            VM_CASE(VOID) { stack[sp++] = Val::make_void(); VM_DISPATCH_FAST(); }
+            VM_CASE(OP_TRUE) { stack[sp++].assign_bool_nonheap(true); VM_DISPATCH_FAST(); }
+            VM_CASE(OP_FALSE) { stack[sp++].assign_bool_nonheap(false); VM_DISPATCH_FAST(); }
+            VM_CASE(OP_VOID) { stack[sp++] = Val::make_void(); VM_DISPATCH_FAST(); }
             VM_CASE(POP) { if (stack[--sp].is_heap()) stack[sp] = Val::nil(); VM_DISPATCH_FAST(); }
             VM_CASE(DUP) { stack[sp] = stack[sp - 1]; ++sp; VM_DISPATCH_FAST(); }
 
@@ -3479,7 +3479,7 @@ std::string disassemble_instruction(const ProtoObj* p, size_t i) {
     int16_t s = decode_s16(ins);
     std::string out = kNames[static_cast<size_t>(op)];
     switch (op) {
-        case Op::CONST:
+        case Op::OP_CONST:
         case Op::CLOSURE:
         case Op::EXEC_SPECIAL:
             out += " #" + std::to_string(b) + " (" + p->constants[b].to_repr() + ")";

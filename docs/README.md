@@ -203,6 +203,9 @@ vcpkg install libffi:x64-windows
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install torch
+# On Windows PyPI's default wheel can be CPU-only. For CUDA install a CUDA wheel
+# from PyTorch's index instead, e.g. (tested with an RTX 3090):
+pip install "torch==2.14.1+cu130" --index-url https://download.pytorch.org/whl/cu130 --extra-index-url https://pypi.org/simple
 
 # 3. Configure & build from "x64 Native Tools Command Prompt for VS 2022" (or PowerShell)
 $TORCH_PREFIX = python -c "import torch, os; print(os.path.dirname(torch.__file__))"
@@ -212,6 +215,7 @@ cmake -B build-win -G "Visual Studio 17 2022" -A x64 `
 cmake --build build-win --config Release -j
 
 # 4. Run LiTorch & tests (LibTorch DLLs are copied next to litorch.exe automatically)
+.\build-win\Release\litorch.exe -e "(println (torch-devices))"   # prints (cpu cuda) on a CUDA build
 .\build-win\Release\litorch.exe tests\test_scheme.scm
 .\build-win\Release\litorch.exe tests\test_tensor.scm
 .\build-win\Release\litorch.exe
@@ -219,6 +223,7 @@ cmake --build build-win --config Release -j
 
 > **Native Windows notes:**
 > - **Built-in Win32 REPL**: Pumps Qt 6 events every 10 ms while waiting for keystrokes (with Up/Down history stored in `%USERPROFILE%\.litorch_history` and `Ctrl-C` break-REPL support) — no GNU Readline needed.
+> - **CUDA on native Windows**: CMake links the pip wheel's `torch_cuda` libraries directly (no `.cu` compilation or CUDA Visual Studio toolset required), and LiTorch preloads `torch_cuda.dll` on startup. Use a clean Python venv: an old Miniconda base may carry an older app-local `msvcp140.dll` that shadows the runtime required by current PyTorch wheels.
 > - **Native Audio & MIDI (`packages/music`)**: Automatically detects `(os-platform)` = `'windows` and loads the built-in WinMM backend (`litorch_music_win32.dll`, zero external dependencies).
 > - **Optional Qt 6 GUI / IDE & FFmpeg Video**: Pass `-DCMAKE_PREFIX_PATH="C:/Qt/6.x.x/msvc2022_64"` (or install `qtbase`/`ffmpeg` via `vcpkg`) and CMake automatically builds `litorch_qt.dll`, `litorch_gl3d.dll`, and `litorch_video_win32.dll`.
 > - **Inline C++17 (`define-native` / `define-native-autograd`)**: Run from a Visual Studio *x64 Native Tools* prompt so `cl.exe` is on `PATH`; `lib/compiler.scm` automatically emits `LITORCH_EXPORT` DLLs and links against `litorch_core.lib` / `litorch_torch.lib`.

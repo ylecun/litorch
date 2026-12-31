@@ -290,14 +290,19 @@
 (define (%plt-to-list x)
   "Convert PyTorch Tensor (auto-detached), vector, or list into flat Scheme list of float64 numbers."
   (cond
-    ((tensor? x) ((tensor-to ((x 'detach) 'reshape (list (x 'numel))) 'float64) '->list))
+    ((tensor? x)
+     (let* ((cpu  ((x 'detach) 'to 'cpu))
+            (vals (tensor-to (cpu 'reshape (list (x 'numel))) 'float64)))
+       (vals '->list)))
     ((vector? x) (map (lambda (v) (* 1.0 v)) (vector->list x)))
     ((list? x)   (map (lambda (v) (* 1.0 v)) x))
     (else        (list (* 1.0 x)))))
 
 (define (%plt-to-2d-tensor x)
   "Convert 2D list or tensor to detached float64 tensor."
-  (if (tensor? x) (tensor-to (x 'detach) 'float64) (tensor x 'dtype 'float64)))
+  (if (tensor? x)
+      (tensor-to ((x 'detach) 'to 'cpu) 'float64)
+      (tensor x 'dtype 'float64)))
 
 (define (%plt-parse-kw opts)
   "Parse alternating `'key val` options into a dict."

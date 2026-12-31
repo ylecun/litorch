@@ -250,6 +250,11 @@ Usage:
             (loop (cdr shs) (cdr ps))))))
     self)
 
+  (method (to! dev)
+    "Move the EMA shadow tensors to `dev` (used when the parent model changes device)."
+    (setq shadow (no-grad (map (lambda (s) (s 'to dev)) shadow)))
+    self)
+
   (method (copy-to! target-mod)
     "Copy EMA shadow weights into `target-mod`."
     (no-grad

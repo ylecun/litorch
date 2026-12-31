@@ -335,7 +335,11 @@
                std::vector<uint8_t> raw(static_cast<size_t>(nbytes));
                std::FILE* f = std::fopen(v_path.c_str(), \"rb\");
                if (!f) throw litorch::LispError(\"safetensors: cannot open file: \" + v_path);
+               #if defined(_WIN32)
+               if (::_fseeki64(f, static_cast<__int64>(hc.data_base + m.start), SEEK_SET) != 0 ||
+#else
                if (::fseeko(f, off_t(hc.data_base + m.start), SEEK_SET) != 0 ||
+#endif
                    std::fread(raw.data(), 1, size_t(nbytes), f) != size_t(nbytes)) {
                    std::fclose(f);
                    throw litorch::LispError(\"safetensors: read error for FP8 tensor \" + v_key);
@@ -371,7 +375,11 @@
        if (nbytes > 0) {
            std::FILE* f = std::fopen(v_path.c_str(), \"rb\");
            if (!f) throw litorch::LispError(\"safetensors: cannot open file: \" + v_path);
-           if (::fseeko(f, off_t(hc.data_base + m.start), SEEK_SET) != 0 ||
+           #if defined(_WIN32)
+               if (::_fseeki64(f, static_cast<__int64>(hc.data_base + m.start), SEEK_SET) != 0 ||
+#else
+               if (::fseeko(f, off_t(hc.data_base + m.start), SEEK_SET) != 0 ||
+#endif
                std::fread(t.data_ptr(), 1, size_t(nbytes), f) != size_t(nbytes)) {
                std::fclose(f);
                throw litorch::LispError(\"safetensors: read error for tensor \" + v_key);
